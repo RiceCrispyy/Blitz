@@ -37,3 +37,6 @@ No blocker for Linux offline compilation. The umbrella `cargo test` command time
 
 ## Immediate borrowed call-result dereference boundary
 Safe scalar reference-return calls with identifiable parameter provenance are supported only as immediate dereference expressions. Arbitrary reference return values, nested record layouts, and general escape/region joins require further development. Raw pointers are deliberately excluded from safe direct-call dereference. No external toolchain blocker; Windows native execution remains unavailable.
+
+## Nested record follow-up (2026-12-03)
+Static record references now support nested scalar projections. General nested local record values, writable nested projections, and ABI-accurate nested struct alignment still need architectural work; current eight-byte leaf slots are a restricted calling convention, not arbitrary Rust struct layout. Windows-native runtime verification requires an actual Windows environment. No Rust toolchain blocker remains in this session.

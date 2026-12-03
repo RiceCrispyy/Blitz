@@ -1153,3 +1153,31 @@ fn direct_borrowed_reference_call_dereference_x86() {
     ] {assert!(ir::compile_source(source).is_err(),"accepted invalid call dereference: {source}");}
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn nested_static_record_projection_x86() {
+    let source = "struct Inner{a:i32,b:i32} struct Outer{head:Inner,tail:i32} static DATA:Outer=Outer{head:Inner{a:19,b:23},tail:5}; fn get(x:&'static Outer)->&'static i32{&x.head.a} fn main()->i32{let p=get(&DATA);*p+DATA.head.b}";
+    let dir=std::env::temp_dir().join(format!("blitz-nested-record-{}",std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let mut module=ir::compile_source(source).expect("nested static record should compile");
+    for optimized in [false,true] {
+        if optimized { optimizer::optimize(&mut module); }
+        let exe=dir.join(if optimized {"optimized"} else {"unoptimized"});
+        fs::write(&exe,native::executable(&module).unwrap()).unwrap();
+        fs::set_permissions(&exe,fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
+    }
+    let reference=dir.join("reference.rs");
+    let reference_exe=dir.join("reference");
+    fs::write(&reference,format!("{} fn main(){{std::process::exit(answer());}}",source.replace("fn main()->i32", "fn answer()->i32"))).unwrap();
+    assert!(Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&reference).arg("-o").arg(&reference_exe).status().unwrap().success());
+    assert_eq!(Command::new(&reference_exe).status().unwrap().code(),Some(42));
+    for invalid in [
+        "struct Node{next:Node} fn main()->i32{0}",
+        "struct A{b:B} struct B{a:A} fn main()->i32{0}",
+        "struct Inner{a:i32} struct Outer{head:Inner} static DATA:Outer=Outer{head:Inner{a:42}}; fn main()->i32{DATA.head.missing}",
+    ] {
+        assert!(ir::compile_source(invalid).is_err(),"should reject: {invalid}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

@@ -74,6 +74,14 @@ fn aggregate_reference(t:&str,records:&HashMap<String,HashMap<String,Type>>)->Re
 }
 fn aggregate_matches(a:&Aggregate,t:&str,m:bool)->Result<bool,String>{Ok(match a{Aggregate::Record(_,w,r)=>r==t&&(!m||*w),Aggregate::Array(v,w,s)=>t.starts_with('[')&&array_annotation(t)?==(v[0].1,s.clone())&&(!m||*w)})}
 fn aggregate_slots(a:&Aggregate)->Vec<(usize,Type)>{match a{Aggregate::Record(v,..)=>{let mut k:Vec<_>=v.keys().collect();k.sort();k.into_iter().map(|k|v[k]).collect()},Aggregate::Array(v,..)=>v.clone()}}
+// Record layouts are expanded to scalar leaves when source types are read.
+// The aggregate convention uses a checked eight-byte slot per leaf.
+fn record_leaf_layout(name:&str,records:&HashMap<String,HashMap<String,Type>>)->Result<HashMap<String,(usize,Type)>,String>{
+    let fields=records.get(name).ok_or("unknown record layout")?;
+    if fields.is_empty()||fields.len()>256{return Err("invalid record layout".into());}
+    let mut keys:Vec<_>=fields.keys().cloned().collect();keys.sort();
+    Ok(keys.into_iter().enumerate().map(|(i,k)|{let t=fields[&k];(k,(i*8,t))}).collect())
+}
 fn boxed_inner(t:&str)->Option<&str>{t.strip_prefix("Box<").and_then(|v|v.strip_suffix('>'))}
 fn box_layout(t:&str,records:&HashMap<String,HashMap<String,Type>>)->Result<Option<Aggregate>,String>{
     let Some(inner)=boxed_inner(t) else{return Ok(None)};
@@ -248,12 +256,10 @@ impl Lowerer<'_> {
                 ]),false,repr)));
             }
         }
-        if let Some(fields)=self.records.get(&data.ty){
-            let mut keys:Vec<_>=fields.keys().cloned().collect();keys.sort();
-            if keys.len()!=data.words.len(){return Err("static record layout mismatch".into());}
-            return Ok(Some(Aggregate::Record(keys.into_iter().enumerate().map(|(i,k)|{
-                let t=fields[&k];(k,(i*8,t))
-            }).collect(),false,data.ty.clone())));
+        if self.records.contains_key(&data.ty){
+            let fields=record_leaf_layout(&data.ty,self.records)?;
+            if fields.len()!=data.words.len(){return Err("static record layout mismatch".into());}
+            return Ok(Some(Aggregate::Record(fields,false,data.ty.clone())));
         }
         if data.ty.starts_with('['){
             let (t,shape)=array_annotation(&data.ty)?;
@@ -264,9 +270,8 @@ impl Lowerer<'_> {
         Ok(None)
     }
     fn aggregate_type_layout(&self,inner:&str)->Result<Aggregate,String>{
-        if let Some(fields)=self.records.get(inner){
-            let mut keys:Vec<_>=fields.keys().cloned().collect();keys.sort();
-            return Ok(Aggregate::Record(keys.into_iter().enumerate().map(|(i,k)|{let t=fields[&k];(k,(i*8,t))}).collect(),false,inner.into()));
+        if self.records.contains_key(inner){
+            return Ok(Aggregate::Record(record_leaf_layout(inner,self.records)?,false,inner.into()));
         }
         let (t,shape)=array_annotation(inner)?;
         let len=shape.iter().try_fold(1usize,|a,n|a.checked_mul(*n)).ok_or("aggregate size overflow")?;
@@ -1401,7 +1406,22 @@ fn heap_signature(name:&str)->Option<(&'static [Type],Type)>{Some(match name{
     "$heap$blitz_store_f64"=>(&[Type::Usize,Type::F64],Type::Unit),
     _=>return None,
 })}
-pub fn compile_source(source:&str)->Result<Module,String>{{let mut program=frontend::parse_program(source)?;let statics=crate::module_constants::expand(&mut program)?;crate::float_constants::fold(&mut program)?;crate::wide_constants::fold(&mut program)?;crate::wide_runtime::lower(&mut program)?;let mut records=HashMap::new();for r in program.records{let mut fields=HashMap::new();for (name,ty) in r.fields{let ty=Type::parse(&ty)?;if ty==Type::Unit||fields.insert(name,ty).is_some(){return Err("invalid or duplicate struct field".into());}}if fields.is_empty()||records.insert(r.name,fields).is_some(){return Err("empty or duplicate struct".into());}}lower_records(&program.functions,&records,&statics)}}
+pub fn compile_source(source:&str)->Result<Module,String>{{let mut program=frontend::parse_program(source)?;let statics=crate::module_constants::expand(&mut program)?;crate::float_constants::fold(&mut program)?;crate::wide_constants::fold(&mut program)?;crate::wide_runtime::lower(&mut program)?;let mut raw=HashMap::new();for r in program.records{if r.fields.is_empty()||raw.insert(r.name,r.fields).is_some(){return Err("empty or duplicate struct".into());}}
+    fn flatten(name:&str,raw:&HashMap<String,Vec<(String,String)>>,active:&mut HashSet<String>)->Result<HashMap<String,Type>,String>{
+        if !active.insert(name.to_owned()){return Err("recursive record definition".into());}
+        let fields=raw.get(name).ok_or("unknown record")?;
+        let mut result=HashMap::new();let mut seen=HashSet::new();
+        for (field,ty) in fields{
+            if !seen.insert(field){return Err("duplicate struct field".into());}
+            if raw.contains_key(ty){for (leaf,t) in flatten(ty,raw,active)?{
+                if result.insert(format!("{field}.{leaf}"),t).is_some(){return Err("duplicate nested field".into());}
+            }}else{let t=Type::parse(ty)?;if t==Type::Unit{return Err("unit struct field".into());}result.insert(field.clone(),t);}
+            if result.len()>256{return Err("record layout exceeds 256 slots".into());}
+        }
+        active.remove(name);Ok(result)
+    }
+    let mut records=HashMap::new();for name in raw.keys(){records.insert(name.clone(),flatten(name,&raw,&mut HashSet::new())?);}
+    lower_records(&program.functions,&records,&statics)}}
 
 #[cfg(test)] mod tests {
     use super::*;
