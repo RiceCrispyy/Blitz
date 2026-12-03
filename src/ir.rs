@@ -413,11 +413,12 @@ impl Lowerer<'_> {
         let indices:Vec<_>=indices.split('[').collect();
         if indices.len()>=shape.len(){return Ok(None);}
         let mut flat=0usize;
-        for (index,len) in indices.iter().zip(&shape){let index=index_literal(index)?;if index>=*len{return Err("static subarray projection out of bounds".into());}flat=flat*len+index;}
+        for (index,len) in indices.iter().zip(&shape){let index=index_literal(index)?;if index>=*len{return Err("static subarray projection out of bounds".into());}flat=flat.checked_mul(*len).and_then(|v|v.checked_add(index)).ok_or("static subarray projection overflow")?;}
         let remaining=shape[indices.len()..].to_vec();
-        let count=remaining.iter().product::<usize>();
-        let start=flat*count;
-        let slots=values.get(start..start+count).ok_or("static subarray projection out of bounds")?.to_vec();
+        let count=remaining.iter().try_fold(1usize,|a,n|a.checked_mul(*n)).ok_or("static subarray size overflow")?;
+        let start=flat.checked_mul(count).ok_or("static subarray projection overflow")?;
+        let end=start.checked_add(count).ok_or("static subarray projection overflow")?;
+        let slots=values.get(start..end).ok_or("static subarray projection out of bounds")?.to_vec();
         Ok(Some((name.into(),Aggregate::Array(slots,false,remaining))))
     }
     fn inferred_static_projection_scalar(&self,target:&str)->Result<Option<Type>,String>{
@@ -859,12 +860,12 @@ impl Lowerer<'_> {
         let mut declared=HashSet::new();
         let saved_protected=self.protected_boxes.clone();if nested&&!branch{self.protected_boxes.extend(self.boxes.keys().cloned());}
         let saved_boxes=if nested{Some(self.boxes.clone())}else{None};let saved_box_slots=if nested{Some(self.box_slots.clone())}else{None};let saved_box_layouts=if nested{Some(self.box_layouts.clone())}else{None};
-        let saved_refs=if nested{Some((self.references.clone(),self.aggregate_refs.clone(),self.reborrows.clone(),self.heap_field_loans.clone()))}else{None};
+        let saved_refs=if nested{Some((self.references.clone(),self.aggregate_refs.clone(),self.reborrows.clone(),self.heap_field_loans.clone(),self.static_aggregate_bindings.clone()))}else{None};
         // One pass over each block computes the final statement mentioning each
         // binding. A loop/branch counts as a single indivisible outer statement.
         let mut last_use=HashMap::new();
         for (index,stmt) in statements.iter().enumerate(){let mut names=HashSet::new();loan_stmt(stmt,&mut names);for name in names{last_use.insert(name,index);}}
-        let persistent:HashSet<String>=if let Some((refs,aggregates,_,_))=&saved_refs{refs.keys().chain(aggregates.keys()).cloned().collect()}else{self.tail_loan_uses.clone()};
+        let persistent:HashSet<String>=if let Some((refs,aggregates,_,_,_))=&saved_refs{refs.keys().chain(aggregates.keys()).cloned().collect()}else{self.tail_loan_uses.clone()};
         for (index,stmt) in statements.iter().enumerate() {
             let live=self.references.keys().chain(self.aggregate_refs.keys()).filter(|n|persistent.contains(*n)||last_use.get(*n).is_some_and(|i|*i>=index)).cloned().collect();
             self.expire_reference_loans(live);
@@ -872,7 +873,7 @@ impl Lowerer<'_> {
             match stmt {
                 Stmt::Let(name,ty,expr)|Stmt::LetMut(name,ty,expr)=>{
                     if self.boxes.contains_key(name)||self.references.contains_key(name)||self.aggregate_refs.contains_key(name)||self.references.contains_key(&format!("$raw${name}")){return Err("owned or reference binding shadowing unsupported".into());}
-                    let inferred_static = if ty.is_none() && (matches!(expr,Expr::If(..)) || matches!(expr,Expr::Borrow(n,false) if self.static_projection_layout(n)?.is_some())) {
+                    let inferred_static = if ty.is_none() && (matches!(expr,Expr::If(..)) || matches!(expr,Expr::Borrow(n,false) if self.static_projection_layout(n)?.is_some() || self.inferred_static_projection_scalar(n)?.is_some())) {
                         self.inferred_static_inner(expr)?.map(|inner|format!("&'static {inner}"))
                     } else { None };
                     let static_annotation = ty.as_deref().or(inferred_static.as_deref());
@@ -1156,7 +1157,7 @@ impl Lowerer<'_> {
         if !nested{self.expire_reference_loans(self.tail_loan_uses.clone());}
         let exit_boxes=self.boxes.iter().filter(|(n,_)|saved_boxes.as_ref().is_none_or(|b|b.contains_key(*n))).map(|(n,v)|(n.clone(),*v)).collect();
         if let Some(boxes)=saved_boxes{if !terminated{self.free_boxes_except(&boxes.keys().cloned().collect());}self.boxes=boxes;}if let Some(slots)=saved_box_slots{self.box_slots=slots;}if let Some(layouts)=saved_box_layouts{self.box_layouts=layouts;}
-        if let Some((refs,aggregates,reborrows,heap_field_loans))=saved_refs{self.references=refs;self.aggregate_refs=aggregates;self.reborrows=reborrows;self.heap_field_loans=heap_field_loans;self.static_aggregate_bindings.retain(|name|self.aggregate_refs.contains_key(name));}
+        if let Some((refs,aggregates,reborrows,heap_field_loans,static_bindings))=saved_refs{self.references=refs;self.aggregate_refs=aggregates;self.reborrows=reborrows;self.heap_field_loans=heap_field_loans;self.static_aggregate_bindings=static_bindings;}
         self.protected_boxes=saved_protected;
         Ok((terminated,exit_boxes))
     }

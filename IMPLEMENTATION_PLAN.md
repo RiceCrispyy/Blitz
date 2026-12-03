@@ -50,3 +50,9 @@ Do not increment a milestone until its documented acceptance requirements are ve
 - [x] Verify expanded cross-backend/rustc cases, all 159 regression functions, and optimized build.
 - [ ] Integrate static aggregate shape/type constraints more fully into inference; expand wide-reference inference and nested record layout/projections.
 - [ ] Implement safe shorter-lived conditional reference joins and broader region analysis; only promote version after milestone acceptance.
+
+## Projection/provenance increment
+- [x] Infer static scalar leaf borrows and forward through function returns.
+- [x] Use checked static subarray arithmetic; restore static provenance with nested block reference state.
+- [x] Add cross-backend and rustc positives plus lifetime/bounds negatives; verify full regression and optimized build.
+- [ ] Extend wide frontend reference-kind inference; recursively nested record layouts and safe shorter-lived joins.

@@ -1036,6 +1036,8 @@ fn conditional_static_scalar_returns_cross_backend(){
 #[test]
 fn reconstructed_static_conditional_forwarding(){
     let cases=[
+        ("static A:[[[i32;2];2];2]=[[[19,23],[3,4]],[[5,6],[7,8]]];fn relay(p:&'static [[i32;2];2])->&'static i32{let q=&p[0][1];q}", "let slab=&A[0];let leaf=&slab[0][0];let r=relay(slab);*leaf+*r"),
+        ("struct Pair{a:i32,b:i32} static A:Pair=Pair{a:19,b:23};fn relay(p:&'static Pair)->&'static i32{let q=&p.b;q}", "let a=&A.a;let b=relay(&A);*a+*b"),
         ("static A:[[i32;2];2]=[[19,23],[3,4]];static B:[[i32;2];2]=[[1,2],[3,4]];fn row(p:&'static [[i32;2];2])->&'static [i32;2]{&p[0]}", "let p=if true {&A[0]}else{&B[1]};let q=row(&A);p[0]+q[1]"),
         ("struct Pair{a:i32,b:i32} static A:Pair=Pair{a:19,b:23};", "let p=if true {&A.a}else{&A.b};let q=if false {&A.a}else{&A.b};*p+*q"),
         ("static A:i32=19;static B:i32=23;fn get()->&'static i32{&A}", "let a=if true {get()}else{&B};let b=if false {a}else{&B};*a+*b"),
@@ -1064,6 +1066,9 @@ fn reconstructed_static_conditional_forwarding(){
         assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42),"rustc result {i}");
     }
     for bad in [
+        "static A:[[[i32;2];2];2]=[[[1,2],[3,4]],[[5,6],[7,8]]];fn bad()->&'static i32{let p=&A[0];let q=&p[2][0];q}fn main()->i32{0}",
+        "fn bad(p:&[[i32;2];2])->&'static i32{let q=&p[0][0];q}fn main()->i32{0}",
+        "struct Pair{a:i32,b:i32} fn bad(p:&Pair)->&'static i32{let q=&p.b;q}fn main()->i32{0}",
         "static A:[[i32;2];2]=[[1,2],[3,4]];fn main()->i32{let r=if true {&A[0]}else{&A[2]};r[0]}",
         "static A:[[i32;2];2]=[[1,2],[3,4]];fn bad(p:&[[i32;2];2])->&'static [i32;2]{&p[0]}fn main()->i32{0}",
         "static A:i32=1;fn main()->i32{let x=2;let r=if true {&A}else{&x};*r}",

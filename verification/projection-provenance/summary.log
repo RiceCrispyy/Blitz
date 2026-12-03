@@ -1,0 +1,12 @@
+All nine suites: 159 passed, 0 failed
+verification/projection-provenance/lib.log:test result: ok. 35 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+verification/projection-provenance/casts.log:test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.31s
+verification/projection-provenance/cli.log:test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.83s
+verification/projection-provenance/compound.log:test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 19.51s
+verification/projection-provenance/differential.log:test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.75s
+verification/projection-provenance/graph.log:test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.16s
+verification/projection-provenance/inference.log:test result: ok. 71 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 22.83s
+verification/projection-provenance/ir.log:test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+verification/projection-provenance/native.log:test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s
+Cargo check passed; optimized build passed; version 0.4.47
+Combined command timed out after compound; remaining suites rerun separately.

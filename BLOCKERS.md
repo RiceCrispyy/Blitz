@@ -25,3 +25,6 @@ The missing Rust toolchain blocker is resolved: user-supplied components install
 
 ## Conditional inference increment
 No new external build blocker. Offline Rust 1.85.1 remains operational. Remaining nested record, wide frontend and shorter-lived reference inference work is an implementation limitation, not an external blocker. Official archive checksum authentication and physical ARM64 remain outstanding.
+
+## Projection/provenance increment
+No new external blocker. Direct dereferencing of function call results remains unsupported by frontend; test fixtures use explicit intermediate bindings. Combined regression execution timed out and remaining suites were completed separately. Original later archives, official archive checksum authentication and physical ARM64 execution remain outstanding.

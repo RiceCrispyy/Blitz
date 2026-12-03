@@ -1,0 +1,10 @@
+   Compiling blitz v0.4.47 (/mnt/data/blitz-work/blitz)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.18s
+     Running tests/ir.rs (target/debug/deps/ir-bbb8f86187ac7fb5)
+
+running 2 tests
+test cli_lowers_forward_calls ... ok
+test cli_reports_semantic_error ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
