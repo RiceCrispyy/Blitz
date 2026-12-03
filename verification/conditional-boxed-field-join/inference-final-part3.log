@@ -1,0 +1,34 @@
+
+running 15 tests
+test owned_box_lexical_scope_and_loop_cleanup ... ok
+test owned_box_pointee_borrowing ... ok
+test owned_box_reassignment_and_aggregate_storage ... ok
+test owned_box_temporary_cleanup_and_nested_borrows ... warning: unused return value of `Box::<T>::new` that must be used
+ --> /tmp/blitz-box-temp-289801/ref.rs:1:163
+  |
+1 | ...er()->i32{let a=Box::new(21);let mut n=0;while n<4200{make();Box::new(1);n+=1;}combine(&*a,read(&*a))} fn main(){std::process::exit(an...
+  |                                                                 ^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_must_use)]` on by default
+help: use `let _ = ...` to ignore the resulting value
+  |
+1 | fn make()->Box<i32>{Box::new(1)} fn read(r:&i32)->i32{*r} fn combine(r:&i32,x:i32)->i32{*r+x} fn answer()->i32{let a=Box::new(21);let mut n=0;while n<4200{make();let _ = Box::new(1);n+=1;}combine(&*a,read(&*a))} fn main(){std::process::exit(answer());}
+  |                                                                                                                                                                   +++++++
+
+warning: 1 warning emitted
+
+ok
+test owned_heap_projection_safety_and_bounds ... ok
+test owned_scalar_boxes_move_and_drop ... ok
+test projected_reborrows_and_disjoint_loans ... ok
+test projected_scalar_borrows ... ok
+test raw_pointer_identity_and_lexical_scopes ... ok
+test raw_pointer_parameters ... ok
+test raw_pointer_returns ... ok
+test reconstructed_static_conditional_forwarding ... ok
+test record_calls_execution ... ok
+test record_copy_and_assignment ... ok
+test reference_function_parameters ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 70 filtered out; finished in 4.70s
+

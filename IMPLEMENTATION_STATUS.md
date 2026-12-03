@@ -188,3 +188,9 @@ This is not general Rust NLL inference. See `verification/conditional-bindings/`
 - Mixed pointee types, mutability mismatch, non-boolean conditions and mutable reference-binding declarations are rejected. Heap/nested projected direct borrows are not covered by this increment.
 - `cargo check --locked --offline`, `cargo build --locked --offline --release`, and the targeted native x86-64/rustc comparison passed. Regression suites: library 46, casts 2, CLI 16, compound 2, differential 7 (run individually following combined-command timeout), graph 2, inference 84, IR 2, native 22: **183/183 passed**.
 - Package version remains 0.4.47; no Windows native behavioral verification is claimed.
+
+## 2026-12-03 — Conditional boxed nested-field borrow joins (verified increment)
+
+`src/ir.rs` now permits a conditional local scalar reference to select a direct borrow of a nested field in either boxed `#[repr(C)]` record. Each arm carries its physical byte address, referent type, allocation origin, mutability, and field offset into the conditional alias set. A selected reference and a synthetic alternative loan retain both possible field/origin pairs for conservative conflict checks, and named-reference arms retain their existing parent-loan edges. This remains a restricted reference-join implementation, not general path-sensitive/NLL analysis.
+
+`tests/inference.rs::conditional_boxed_nested_field_borrow_x86` exercises both branches, optimized and unoptimized native x86-64, rustc differential behavior, neighboring-field preservation after a mutable `u16` write, and four negative type/mutability/conflicting-alias cases. Offline Cargo check and optimized release compilation passed. Regression suites: library 46, casts 2, CLI 16, compound 2, differential 7, graph 2, inference 85 (six serial chunks), IR 2, native 22 = **184/184 passed**. Package version remains 0.4.47; no Windows execution claimed. Logs: `verification/conditional-boxed-field-join/`.

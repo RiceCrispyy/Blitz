@@ -120,3 +120,7 @@ conservative loan-union analysis and lifetime escape rejection.
 ## Next after conditional direct-borrow binding support
 
 Extend conditional reference provenance to field projections with explicit parent-loan descriptors; then improve path-sensitive region joins while preserving conservative escape rejection. Verify native Linux x86-64 with rustc differential testing before widening ABI support.
+
+## Next after conditional boxed-field joins
+
+Extend region-safe conditional reference joining to named projected reborrows (including aliases of the same allocation with differing offsets). Exercise loan expiration and conflicts under nested blocks and branches before relaxing any conservative rejections. General path-sensitive lifetime inference, full aggregate ABI, and Windows execution remain separate milestones.

@@ -186,3 +186,9 @@ and alias-origin retention, without weakening borrow restrictions.
 ## 2026-12-03 — Conditional direct-borrow bindings checkpoint
 
 Production source `src/ir.rs` now supports selecting a reference from direct borrows of two scalar locals, or between a named reference and direct borrow, retaining both origin slots. Targeted test `conditional_direct_borrow_origins_x86` in `tests/inference.rs` checks optimized and unoptimized native x86-64, rustc comparison and invalid cases. All nine regression suites passed (183 tests total); differential was run individually after a combined-run command timeout. Offline Cargo check and release build pass. See `verification/conditional-direct-borrows/` for logs. Next: lifetime-sensitive projected direct borrows, path-sensitive region joins, and general NLL support. Maintain existing scalar-slot/byte-layout separation.
+
+## 2026-12-03 — Conditional boxed nested-field borrowing checkpoint
+
+From `4d35787`, `src/ir.rs` now lowers conditional local references to boxed `repr(C)` nested scalar fields using byte-addressed pointers and unioned field-loan metadata. `tests/inference.rs::conditional_boxed_nested_field_borrow_x86` verifies both selections on optimized/unoptimized Linux x86-64, rustc equivalence, adjacent-field safety, and rejection of mismatched types, immutable mutation, and borrow conflicts on either potential referent. All nine suites passed **184/184**, with inference in six bounded serial chunks; offline Cargo check and release build succeeded. See `verification/conditional-boxed-field-join/`.
+
+Continue by testing conditional joins involving named projected reborrows and dynamic aggregate aliases, then advance region analysis. Do not infer Windows behavior, C FFI or general NLL support from this increment. Retain the existing offline Rust 1.85.1 toolchain and `AGENTS.md`.

@@ -1,0 +1,20 @@
+
+running 15 tests
+test reference_function_returns ... ok
+test region_union_mutable_reborrow_forwarding ... ok
+test repr_c_boxed_record_byte_addressed_x86 ... ok
+test repr_c_boxed_whole_record_reference_bundle_x86 ... ok
+test repr_c_nested_record_x86_regression ... ok
+test repr_c_nested_returned_field_region_x86 ... ok
+test repr_c_packed_scalar_mutable_call_stores_x86 ... ok
+test runtime_float_casts ... ok
+test runtime_float_execution ... ok
+test runtime_float_remainder_and_inference ... ok
+test runtime_wide_execution ... ok
+test scalar_last_use_loan_expiration ... ok
+test shared_regions_and_outlives_constraints ... ok
+test sized_heap_and_packed_scalar_storage ... ok
+test stack_arguments_execution ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 70 filtered out; finished in 5.46s
+

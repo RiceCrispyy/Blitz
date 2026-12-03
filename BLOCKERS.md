@@ -110,3 +110,7 @@ remains unverified.
 ## Conditional direct-borrow reference bindings
 
 Supported for ordinary scalar locals, including named/direct mixed arms, with conservative union-of-origins access checks. Direct borrows of heap/nested aggregate projections are not handled by this path and require their own type-width, lifetime and parent-loan descriptors. General non-lexical lifetime analysis is not implemented. Windows native execution remains unverified.
+
+## Conditional boxed-field join limits (2026-12-03)
+
+Narrow direct projected borrows are supported for named boxed `repr(C)` record fields with known byte offsets and scalar types. General dynamic indexed heap field projections, whole aggregate conditional bundles, and precise path-sensitive NLL joins are still unsupported. Windows native execution and C ABI interoperability remain unverified. No blocker prevents continuing Linux-first implementation.

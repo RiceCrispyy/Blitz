@@ -1560,3 +1560,44 @@ fn conditional_direct_borrow_origins_x86() {
     ] {assert!(ir::compile_source(invalid).is_err(),"accepted invalid borrow: {invalid}");}
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn conditional_boxed_nested_field_borrow_x86() {
+    let source = r#"#[repr(C)] struct Inner { small:u16, large:u32 }
+        #[repr(C)] struct Outer { head:u8, inner:Inner, tail:u16 }
+        fn bump(x:&mut u16) { *x+=2; }
+        fn run(choose:bool)->i32 {
+            let mut a=Box::new(Outer{head:19,inner:Inner{small:18,large:0x12345678},tail:3});
+            let mut b=Box::new(Outer{head:1,inner:Inner{small:5,large:0x12345678},tail:1});
+            { let selected=if choose { &mut a.inner.small } else { &mut b.inner.small }; bump(selected); }
+            if a.inner.large==0x12345678 && b.inner.large==0x12345678 {
+                if choose { a.head as i32+a.inner.small as i32+a.tail as i32 }
+                else { b.head as i32+b.inner.small as i32+b.tail as i32+33 }
+            } else { 0 }
+        }
+        fn main()->i32{run(true)}"#;
+    let dir=std::env::temp_dir().join(format!("blitz-conditional-heap-field-{}",std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    for (label,program) in [("first",source.to_string()),("second",source.replace("run(true)","run(false)"))] {
+        let mut module=ir::compile_source(&program).expect("conditional boxed field borrow compiles");
+        for optimized in [false,true] {
+            if optimized {optimizer::optimize(&mut module);}
+            let exe=dir.join(format!("{label}-{optimized}"));
+            fs::write(&exe,native::executable(&module).unwrap()).unwrap();
+            fs::set_permissions(&exe,fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
+        }
+        let reference=dir.join(format!("{label}.rs"));
+        fs::write(&reference,program.replace("fn main()->i32{run(true)}","fn main(){std::process::exit(run(true));}").replace("fn main()->i32{run(false)}","fn main(){std::process::exit(run(false));}")).unwrap();
+        let rustc_exe=dir.join(format!("{label}-rustc"));
+        assert!(Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&reference).arg("-o").arg(&rustc_exe).status().unwrap().success());
+        assert_eq!(Command::new(&rustc_exe).status().unwrap().code(),Some(42));
+    }
+    for invalid in [
+        source.replace("&mut b.inner.small","&mut b.inner.large"),
+        source.replace("let mut b=Box::new", "let b=Box::new"),
+        source.replace("bump(selected);", "let conflict=&mut a.inner.small; bump(selected); bump(conflict);"),
+        source.replace("bump(selected);", "let conflict=&mut b.inner.small; bump(selected); bump(conflict);"),
+    ] {assert!(ir::compile_source(&invalid).is_err(),"accepted invalid boxed projection borrow");}
+    fs::remove_dir_all(dir).unwrap();
+}

@@ -1,0 +1,15 @@
+
+running 10 tests
+test static_aggregate_parameters_execution ... ok
+test static_aggregate_return_execution ... ok
+test static_aggregate_storage_execution ... ok
+test static_direct_reads_use_persistent_storage ... ok
+test static_pages_are_read_only_in_arm_guest ... ok
+test static_wide_binary_storage_execution ... ok
+test static_wide_typed_reference_execution ... ok
+test tuple_execution ... ok
+test whole_local_aggregate_references_and_scoped_borrows ... ok
+test wide_constant_execution ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 75 filtered out; finished in 3.49s
+

@@ -1,0 +1,44 @@
+
+running 15 tests
+test aggregate_backward_constraints ... ok
+test aggregate_reborrowing_and_last_use ... ok
+test aggregate_reference_parameters ... warning: field `b` is never read
+ --> /tmp/blitz-aggregate-param-283565/ref.rs:1:19
+  |
+1 | struct Pair{a:i32,b:i32} fn update(p:&mut Pair,v:&mut [i32;2]){p.a+=2;v[1]+=4;} fn forward(p:&mut Pair,v:&mut [i32;2]){update(p,v);} fn r...
+  |        ----       ^
+  |        |
+  |        field in this struct
+  |
+  = note: `#[warn(dead_code)]` on by default
+
+warning: 1 warning emitted
+
+ok
+test aggregate_reference_returns ... warning: field `b` is never read
+ --> /tmp/blitz-aggregate-return-283565/ref.rs:1:19
+  |
+1 | struct Pair{a:i32,b:i32} fn update(p:&mut Pair)->&mut Pair{p.a+=2;p} fn array(v:&[i32;2])->&[i32;2]{return v;} fn answer()->i32{let mut p...
+  |        ----       ^
+  |        |
+  |        field in this struct
+  |
+  = note: `#[warn(dead_code)]` on by default
+
+warning: 1 warning emitted
+
+ok
+test aggregate_region_unions ... ok
+test array_parameters_execution ... ok
+test array_returns_execution ... ok
+test array_value_copies ... ok
+test borrowed_array_dynamic_bounds ... ok
+test borrowed_array_dynamic_indexing ... ok
+test bounded_raw_pointer_offsets ... ok
+test conditional_boxed_nested_field_borrow_x86 ... ok
+test conditional_direct_borrow_origins_x86 ... ok
+test conditional_local_reference_origin_union_x86 ... ok
+test conditional_reference_return_regions_x86 ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 70 filtered out; finished in 5.48s
+

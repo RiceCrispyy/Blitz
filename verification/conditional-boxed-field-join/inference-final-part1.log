@@ -1,0 +1,20 @@
+
+running 15 tests
+test conditional_static_scalar_returns_cross_backend ... ok
+test contextual_inference_execution ... ok
+test contextual_ranges_and_conflicts ... ok
+test direct_borrowed_reference_call_dereference_x86 ... ok
+test direct_static_reference_call_dereference_x86 ... ok
+test explicit_and_repeated_arrays ... ok
+test explicit_lifetimes_and_projected_return_provenance ... ok
+test float_constant_execution ... ok
+test heap_allocation_foundations ... ok
+test isize_execution ... ok
+test later_scalar_constraints ... ok
+test lexical_scalar_reborrowing_and_disjoint_fields ... ok
+test local_raw_pointers ... ok
+test local_scalar_references ... ok
+test mixed_region_origins ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 70 filtered out; finished in 5.03s
+

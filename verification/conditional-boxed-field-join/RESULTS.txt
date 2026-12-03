@@ -1,0 +1,5 @@
+Baseline: 4d35787
+Verification: 184 passed, 0 failed, 9 suites. Inference 85 tests split into six disjoint groups.
+Native x86-64 optimized/unoptimized and rustc comparisons in test conditional_boxed_nested_field_borrow_x86.
+Cargo check --locked --offline: passed. Release build: passed.
+Version: blitz 0.4.47; no release promotion.

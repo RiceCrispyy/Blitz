@@ -1,0 +1,20 @@
+
+running 15 tests
+test module_constants_execution ... ok
+test module_float_constants_execution ... ok
+test module_static_parameter_provenance ... ok
+test module_static_storage_execution ... ok
+test module_wide_constants_execution ... ok
+test multidimensional_arrays ... ok
+test narrow_integer_edges ... ok
+test narrow_integer_execution ... ok
+test nested_local_record_assignment_x86 ... ok
+test nested_local_record_literal_x86 ... ok
+test nested_static_record_projection_x86 ... ok
+test owned_aggregate_box_borrowing ... ok
+test owned_aggregate_box_function_transfer ... ok
+test owned_box_balanced_conditional_moves ... ok
+test owned_box_function_transfer ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 70 filtered out; finished in 3.29s
+
