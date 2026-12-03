@@ -1032,3 +1032,42 @@ fn conditional_static_scalar_returns_cross_backend(){
         assert!(ir::compile_source(source).is_err(),"illegal static lifetime upgrade: {source}");
     }
 }
+
+#[test]
+fn reconstructed_static_conditional_forwarding(){
+    let cases=[
+        ("static A:i32=19;static B:i32=23;fn get()->&'static i32{&A} fn read(r:&'static i32)->i32{*r}","let r:&'static i32=if true {get()} else {&B};*r+read(if false {&A} else {&B})"),
+        ("struct Pair{a:i32,b:i32} static A:Pair=Pair{a:19,b:23};static B:Pair=Pair{a:1,b:2};fn pass(p:&'static Pair)->&'static Pair{p} fn pick(f:bool)->&'static Pair{if f {pass(&A)} else {&B}}", "let p:&'static Pair=if false {&B} else {pick(true)};let r=pass(if true {p} else {&B});r.a+r.b"),
+        ("static A:u128=0x10000000000000013u128;static B:u128=0x20000000000000017u128;fn pass(p:&'static u128)->&'static u128{p} fn pick(f:bool)->&'static u128{if f {pass(&A)} else {&B}}", "let a:&'static u128=if true {pick(true)} else {&B};let b=pass(if false {&A} else {pick(false)});if *a==0x10000000000000013u128 && *b==0x20000000000000017u128 {42}else{1}"),
+        ("static A:[[i32;2];2]=[[19,2],[3,23]];static B:[[i32;2];2]=[[1,2],[3,4]];fn pick(f:bool)->&'static [[i32;2];2]{if f {&A} else {&B}} fn leaf(p:&'static [[i32;2];2])->&'static i32{&p[1][1]} fn direct()->&'static i32{&A[0][0]}", "let a=direct();let b=leaf(pick(true));*a+*b"),
+        ("static A:i32=19;static B:i32=23;fn pick(a:bool,b:bool)->&'static i32{if a {if b {&A}else{&B}}else{&B}}", "let a=pick(true,true);let b=pick(true,false);*a+*b"),
+        ("struct Pair{a:i32,b:i32} static A:Pair=Pair{a:19,b:23};fn direct()->&'static i32{&A.a} fn relay(p:&'static Pair)->&'static Pair{&*p} fn leaf(p:&'static Pair)->&'static i32{&p.b}","let a=direct();let b=leaf(relay(&A));*a+*b"),
+    ];
+    let dir=std::env::temp_dir().join(format!("blitz-reconstructed-static-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+    for (i,(prefix,body)) in cases.iter().enumerate(){
+        let mut m=ir::compile_source(&format!("{prefix}fn main()->i32{{{body}}}")).unwrap_or_else(|e|panic!("case {i}: {e}"));
+        for optimized in [false,true]{
+            if optimized{optimizer::optimize(&mut m);}
+            assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),50000),Ok(42),"VM {i}");
+            assert_eq!(arm64::Cpu::default().run_elf(&arm_codegen::executable(&m).unwrap(),50000),Ok(42),"ELF {i}");
+            let p=dir.join(format!("native-{i}-{optimized}"));fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!(Command::new(&p).status().unwrap().code(),Some(42),"native {i}");
+        }
+        let src=dir.join(format!("reference-{i}.rs"));let exe=dir.join(format!("reference-{i}"));
+        fs::write(&src,format!("{prefix}fn answer()->i32{{{body}}}fn main(){{std::process::exit(answer());}}")).unwrap();
+        assert!(Command::new("rustc").arg(&src).arg("-Awarnings").arg("-o").arg(&exe).status().unwrap().success(),"rustc {i}");
+        assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42),"rustc result {i}");
+    }
+    for bad in [
+        "static A:i32=1;fn read(r:&'static i32)->i32{*r}fn main()->i32{let x=2;read(if true {&A}else{&x})}",
+        "static A:i32=1;fn main()->i32{let x=2;let r:&'static i32=if true {&A}else{&x};*r}",
+        "struct Pair{a:i32,b:i32} static A:Pair=Pair{a:1,b:2};fn bad()->&'static i32{let p=Pair{a:3,b:4};if true {&A.a}else{&p.a}}fn main()->i32{0}",
+        "static W:u128=1u128;fn bad()->&'static u64{&W.lo}fn main()->i32{0}",
+        "static A:u128=1u128;fn bad(f:bool)->&'static u128{let x=2u128;if f {&A}else{&x}}fn main()->i32{0}",
+        "static A:[i32;2]=[1,2];fn bad(p:&[i32;2])->&'static [i32;2]{if true {&A}else{p}}fn main()->i32{0}",
+        "fn bad(p:&[[i32;2];2])->&'static i32{&p[1][1]}fn main()->i32{0}",
+        "static A:[[i32;2];2]=[[1,2],[3,4]];fn bad()->&'static i32{&A[2][0]}fn main()->i32{0}",
+        "static A:i32=1;fn get(b:Box<i32>)->&'static i32{&A}fn bad(f:bool)->&'static i32{let b=Box::new(2);if f {get(b)}else{&A}}fn main()->i32{0}",
+    ]{assert!(ir::compile_source(bad).is_err(),"accepted invalid static provenance: {bad}");}
+    fs::remove_dir_all(dir).unwrap();
+}

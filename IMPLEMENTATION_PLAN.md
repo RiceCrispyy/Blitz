@@ -28,3 +28,13 @@ Do not increment a milestone until its documented acceptance requirements are ve
 - [ ] Restore Rust toolchain; compile and run cross-backend tests; diagnose and fix any failures.
 - [ ] Retrieve and reconcile missing 0.4.48/0.4.49 updates if a newer checkpoint becomes accessible.
 - [ ] Complete and verify remaining static aggregate, wide-reference and path-sensitive ownership features before release promotion.
+
+## Recovery continuation (work in progress; acceptance still open)
+
+- [x] Preserve accepted recovery ZIP and import its source into local Git history.
+- [x] Execute toolchain discovery, package availability and official distribution access checks; preserve actual failures.
+- [x] Modify production lowering for typed conditional scalar/aggregate static values, static arguments, aggregate/wide forwarding, scalar multidimensional projections and conservative branch ownership protection; add positive/negative regression cases. **Source implementation only; not verified.**
+- [x] Provide a reproducible verification script and environment restoration instructions.
+- [ ] Restore a permitted Rust 1.85.1-compatible environment and run `bash scripts/verify-recovery.sh`; fix compile or behavior failures without weakening tests. First check the newly authored static aggregate conditional merge and inference, then the complete prior suite.
+- [ ] Add inferred (unannotated) conditional reference bindings, remaining nested subaggregate/record projections, and broader region/provenance analysis; verify and checkpoint incrementally.
+- [ ] Reconcile original 0.4.48/0.4.49 source if it becomes available, then meet release criteria before advancing version.

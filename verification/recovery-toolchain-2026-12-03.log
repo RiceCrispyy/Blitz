@@ -1,0 +1,68 @@
++ uname -a
+Linux 9da9a7a3eb57 6.18.64 #1 SMP Fri Nov 20 00:21:14 UTC 2026 x86_64 GNU/Linux
++ command -v cargo
++ command -v rustc
++ command -v rustup
++ printf '%s\n' /opt/apply_patch/bin:/opt/imagemagick/bin:/opt/pyvenv/bin:/usr/local/swift/usr/bin:/usr/local/go/bin:/opt/nvm/versions/node/v22.16.0/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/root/.sdkman/candidates/kotlin/current/bin
+/opt/apply_patch/bin:/opt/imagemagick/bin:/opt/pyvenv/bin:/usr/local/swift/usr/bin:/usr/local/go/bin:/opt/nvm/versions/node/v22.16.0/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/root/.sdkman/candidates/kotlin/current/bin
++ ls -la /home/oai/.cargo/bin /home/oai/.rustup/toolchains /tmp/blitz-toolchain /usr/local/cargo /usr/local/rustup /usr/share/cargo /usr/lib/rustlib /root/.cargo /root/.rustup
+ls: cannot access '/home/oai/.cargo/bin': No such file or directory
+ls: cannot access '/home/oai/.rustup/toolchains': No such file or directory
+ls: cannot access '/tmp/blitz-toolchain': No such file or directory
+ls: cannot access '/usr/local/cargo': No such file or directory
+ls: cannot access '/usr/local/rustup': No such file or directory
+ls: cannot access '/usr/share/cargo': No such file or directory
+ls: cannot access '/usr/lib/rustlib': No such file or directory
+ls: cannot access '/root/.cargo': No such file or directory
+ls: cannot access '/root/.rustup': No such file or directory
++ id
+uid=0(root) gid=0(root) groups=0(root)
++ find / -xdev -type f '(' -name rustc -o -name cargo -o -name rustup -o -name 'rustc*.deb' -o -name 'rust-*.tar*' ')'
++ apt-cache policy rustc cargo
++ ls -la /var/cache/apt/archives
+total 12
+drwxr-xr-x 3 root root 62 Sep 11 22:06 .
+drwxr-xr-x 3 root root 47 Jan 29  2026 ..
+-rw-r----- 1 root root  0 Jan 29  2026 lock
+drwx------ 2 _apt root 27 Sep 11 22:06 partial
++ curl -IL --connect-timeout 5 --max-time 10 https://static.rust-lang.org/dist/channel-rust-stable.toml
+  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current
+                                 Dload  Upload   Total   Spent    Left  Speed
+  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0curl: (6) Could not resolve host: static.rust-lang.org
++ apt-get update -o Acquire::Retries=0 -o Acquire::http::Timeout=5 -o Acquire::https::Timeout=5
+Err:1 http://deb.debian.org/debian trixie InRelease
+  Temporary failure resolving 'deb.debian.org'
+Err:2 http://deb.debian.org/debian trixie-updates InRelease
+  Temporary failure resolving 'deb.debian.org'
+Err:3 http://deb.debian.org/debian-security trixie-security InRelease
+  Temporary failure resolving 'deb.debian.org'
+Reading package lists...
+W: Failed to fetch http://deb.debian.org/debian/dists/trixie/InRelease  Temporary failure resolving 'deb.debian.org'
+W: Failed to fetch http://deb.debian.org/debian/dists/trixie-updates/InRelease  Temporary failure resolving 'deb.debian.org'
+W: Failed to fetch http://deb.debian.org/debian-security/dists/trixie-security/InRelease  Temporary failure resolving 'deb.debian.org'
+W: Some index files failed to download. They have been ignored, or old ones used instead.
++ apt-get install --simulate rustc cargo
+Reading package lists...
+Building dependency tree...
+Reading state information...
+E: Unable to locate package rustc
+E: Unable to locate package cargo
++ cargo check --offline
+bash: line 101: cargo: command not found
++ cargo test --offline --test inference reconstructed_static_conditional_forwarding -- --test-threads=1
+bash: line 102: cargo: command not found
++ cargo test --offline --test native conditional_static_reference_provenance -- --test-threads=1
+bash: line 103: cargo: command not found
++ cargo test --offline -- --test-threads=1
+bash: line 104: cargo: command not found
++ cargo build --release --offline
+bash: line 105: cargo: command not found
++ rustc --version
+bash: line 106: rustc: command not found
+
+Additional supported download route attempted:
+container download https://static.rust-lang.org/dist/channel-rust-1.85.1.toml
+ERROR: download failed because url not viewed in conversation before.
+Public URL retrieval attempted: https://static.rust-lang.org/dist/channel-rust-1.85.1.toml
+Result: URL is not accessible via this tool (Internal Error). No toolchain bytes recovered.
+No further network workarounds attempted.

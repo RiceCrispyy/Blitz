@@ -12,3 +12,10 @@ The outstanding v0.4.48 tasks are implementation work, not environmental blocker
 
 - Current container has neither `cargo` nor `rustc`; `cargo check --offline` exits with command not found. Newly changed source is unverified.
 - Latest Library/Project source artifacts exposed to this session are v0.4.47. The reported v0.4.48/0.4.49 source and v0.4.49 checkpoint were not recoverable. This does not negate the user's previous verification; it only limits this execution environment.
+
+## Actual toolchain recovery diagnostics — 2026-12-03 continuation
+
+- Linux x86-64, root UID in this isolated container; PATH lacks a Rust location. `command -v cargo`, `rustc`, `rustup` found nothing. The historical `/tmp/blitz-toolchain`, home and system Rust installation directories do not exist. Root-filesystem search (`find / -xdev ...`) found no matching executable or offline Rust archive.
+- `apt-cache policy rustc cargo` produced no package entries; `/var/cache/apt/archives` has no package files. `apt-get update` reported temporary failure resolving `deb.debian.org` on all configured Debian repositories; `apt-get install --simulate rustc cargo` reported unable to locate both packages.
+- Official Rust distribution probe `curl -IL ... https://static.rust-lang.org/dist/channel-rust-stable.toml` failed with exit 6 (could not resolve host). Supported public retrieval of the pinned official channel manifest was inaccessible. No network restriction bypass attempted; no packages or toolchain binaries installed.
+- All new Cargo commands were blocked by `cargo: command not found`; `rustc --version` also failed. The verification script exits 127 at its Cargo version check. This blocks compilation and runtime acceptance, not source editing. Supply an authorized offline toolchain or use a Rust-enabled Linux x86-64 environment to continue. Exact command output is in `verification/recovery-toolchain-2026-12-03.log` and `verification/recovery-script-attempt.log`.
