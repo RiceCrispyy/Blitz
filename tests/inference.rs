@@ -1415,3 +1415,68 @@ fn repr_c_nested_returned_field_region_x86() {
     ] { assert!(ir::compile_source(bad).is_err(),"accepted invalid nested return: {bad}"); }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn conditional_reference_return_regions_x86() {
+    let source = r#"fn select<'a>(left:&'a i32,right:&'a i32,which:bool)->&'a i32 {
+        if which { left } else { right }
+    }
+    fn run()->i32 {
+        let left=19; let right=23;
+        let a=select(&left,&right,true);
+        let b=select(&left,&right,false);
+        *a+*b
+    }
+    fn main()->i32 { run() }"#;
+    let dir=std::env::temp_dir().join(format!("blitz-cond-region-{}",std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let mut module=ir::compile_source(source).expect("conditional reference return must compile");
+    for optimized in [false,true] {
+        if optimized { optimizer::optimize(&mut module); }
+        let exe=dir.join(if optimized{"optimized"}else{"unoptimized"});
+        fs::write(&exe,native::executable(&module).unwrap()).unwrap();
+        fs::set_permissions(&exe,fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
+    }
+    let reference=dir.join("rustc.rs");
+    fs::write(&reference,source.replace("fn main()->i32 { run() }","fn main(){std::process::exit(run());}")).unwrap();
+    let exe=dir.join("rustc");
+    assert!(Command::new("rustc").arg("--edition=2024").arg(&reference).arg("-o").arg(&exe).status().unwrap().success());
+    assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
+    // Conditional projected return paths must preserve the region of every
+    // possible aggregate input, not just the arm selected at runtime.
+    let nested = r#"#[repr(C)] struct Inner{small:u16,large:u32}
+        #[repr(C)] struct Outer{head:u8,inner:Inner,tail:u16}
+        fn pick<'a>(a:&'a mut Outer,b:&'a mut Outer,choose:bool)->&'a mut u16 {
+            if choose { &mut a.inner.small } else { &mut b.inner.small }
+        }
+        fn add(x:&mut u16){*x+=2;}
+        fn run()->i32 {
+            let mut a=Box::new(Outer{head:19,inner:Inner{small:18,large:0x12345678},tail:3});
+            let mut b=Box::new(Outer{head:1,inner:Inner{small:5,large:0x12345678},tail:1});
+            { let x=&mut *a;let y=&mut *b;let selected=pick(x,y,true);add(selected); }
+            if a.inner.large==0x12345678 {a.head as i32+a.inner.small as i32+a.tail as i32} else {0}
+        }
+        fn main()->i32{run()}"#;
+    let mut module=ir::compile_source(nested).expect("conditional projected reference return must compile");
+    for optimized in [false,true] {
+        if optimized { optimizer::optimize(&mut module); }
+        let exe=dir.join(if optimized{"nested-optimized"}else{"nested-unoptimized"});
+        fs::write(&exe,native::executable(&module).unwrap()).unwrap();
+        fs::set_permissions(&exe,fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
+    }
+    let reference=dir.join("nested-rustc.rs");
+    fs::write(&reference,nested.replace("fn main()->i32{run()}","fn main(){std::process::exit(run());}")).unwrap();
+    let exe=dir.join("nested-rustc");
+    assert!(Command::new("rustc").arg("--edition=2024").arg(&reference).arg("-o").arg(&exe).status().unwrap().success());
+    assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
+    for invalid in [
+        "fn choose<'a>(x:&'a i32)->&'a i32 { if true { x } else { let y=1; &y } }",
+        "fn choose<'a>(x:&'a i32)->&'a i32 { if true { x } else { &0 } }",
+        "fn choose<'a>(x:&'a i32)->&'a i32 { if 1 { x } else { x } }",
+    ] {
+        assert!(ir::compile_source(invalid).is_err(),"accepted invalid conditional reference return: {invalid}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

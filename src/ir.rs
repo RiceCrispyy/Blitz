@@ -1437,6 +1437,23 @@ impl Lowerer<'_> {
         Ok((terminated,exit_boxes))
     }
     fn emit_return(&mut self, expr: Option<&Expr>) -> Result<(),String> {
+        // A reference-returning conditional must validate each possible origin.
+        // Emit one checked return per arm rather than selecting an unchecked
+        // pointer and allowing the selected arm to erase its provenance.
+        if (self.reference_returns.contains_key(self.name) && !self.static_returns.contains_key(self.name))
+            || (self.aggregate_returns.contains_key(self.name) && !self.static_aggregate_returns.contains_key(self.name)) {
+            if let Some(Expr::If(condition, yes, no)) = expr {
+                let (predicate, ty) = self.expression(condition)?;
+                if ty != Type::Bool { return Err("reference return condition must be bool".into()); }
+                let otherwise = self.next_label;
+                self.next_label += 1;
+                self.operations.push(Op::BranchFalse { value: predicate, label: otherwise });
+                self.emit_return(Some(yes))?;
+                self.operations.push(Op::Label { label: otherwise });
+                self.emit_return(Some(no))?;
+                return Ok(());
+            }
+        }
         self.emit_return_value(expr)?;
         let ret=self.operations.pop().ok_or("missing return")?;
         self.free_boxes_except(&HashSet::new());self.operations.push(ret);Ok(())

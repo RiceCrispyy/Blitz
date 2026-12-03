@@ -1,0 +1,5 @@
+All nine suites: 181 passed, 0 failed
+Cargo check: passed
+Optimized release: passed
+blitz version: 0.4.47
+Native Windows: not executed

@@ -94,3 +94,6 @@ Windows execution and general region-sensitive aggregate reference returns
 remain unfinished. Existing ABI restrictions outside boxed aggregates remain.
 
 2026-12-03: Named aggregate reference-return binding is guarded against conflicting active reborrows, but region-sensitive return provenance remains limited; dynamic/conditional aggregate projections and precise disjoint-field lifetime tracking need further implementation. Physical Windows native validation and full external C ABI are not established.
+
+## Conditional reference return follow-up (2026-12-03)
+Non-static `if` reference returns now validate their arms independently, but general `if` reference-valued *bindings*, precise NLL region joins, and alias-conflict propagation through arbitrary nested branches remain incomplete. Static conditional returns must continue to use their ownership-move protection. Native Windows validation remains unavailable.
