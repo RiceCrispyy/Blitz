@@ -74,18 +74,68 @@ fn aggregate_reference(t:&str,records:&HashMap<String,HashMap<String,Type>>)->Re
 }
 fn aggregate_matches(a:&Aggregate,t:&str,m:bool)->Result<bool,String>{Ok(match a{Aggregate::Record(_,w,r)=>r==t&&(!m||*w),Aggregate::Array(v,w,s)=>t.starts_with('[')&&array_annotation(t)?==(v[0].1,s.clone())&&(!m||*w)})}
 fn aggregate_slots(a:&Aggregate)->Vec<(usize,Type)>{match a{Aggregate::Record(v,..)=>{let mut k:Vec<_>=v.keys().collect();k.sort();k.into_iter().map(|k|v[k]).collect()},Aggregate::Array(v,..)=>v.clone()}}
-// Record layouts are expanded to scalar leaves when source types are read.
-// The aggregate convention uses a checked eight-byte slot per leaf.
-fn record_leaf_layout(name:&str,records:&HashMap<String,HashMap<String,Type>>)->Result<HashMap<String,(usize,Type)>,String>{
+// The current internal aggregate ABI stores one scalar in each aligned 8-byte
+// slot. Preserve a recursive descriptor so nested field boundaries and offsets
+// are checked in one place, rather than independently inferred by each caller.
+// This is NOT a Rust repr(Rust) or repr(C) external-memory layout.
+#[derive(Default)]
+struct RecordStorageNode {
+    children: std::collections::BTreeMap<String, RecordStorageNode>,
+    scalar: Option<Type>,
+}
+#[derive(Debug)]
+struct RecordStorageLayout {
+    leaves: HashMap<String,(usize,Type)>,
+    size: usize,
+    align: usize,
+}
+fn align_storage(offset:usize,align:usize)->Result<usize,String>{
+    if align==0||!align.is_power_of_two(){return Err("invalid aggregate alignment".into());}
+    offset.checked_add(align-1).map(|v|v & !(align-1)).ok_or("aggregate layout overflow".into())
+}
+fn record_storage_node(node:&RecordStorageNode,prefix:&str,base:usize,out:&mut HashMap<String,(usize,Type)>)->Result<usize,String>{
+    if let Some(t)=node.scalar {
+        if !node.children.is_empty(){return Err("conflicting nested record fields".into());}
+        if t==Type::Unit{return Err("unit record leaf unsupported".into());}
+        let aligned=align_storage(base,8)?;
+        if out.insert(prefix.into(),(aligned,t)).is_some(){return Err("duplicate record leaf".into());}
+        return aligned.checked_add(8).ok_or("aggregate layout overflow".into());
+    }
+    if node.children.is_empty(){return Err("empty nested record layout".into());}
+    let mut next=base;
+    for (name,child) in &node.children {
+        let field=if prefix.is_empty(){name.clone()}else{format!("{prefix}.{name}")};
+        next=record_storage_node(child,&field,next,out)?;
+    }
+    align_storage(next,8)
+}
+fn record_storage_layout(name:&str,records:&HashMap<String,HashMap<String,Type>>)->Result<RecordStorageLayout,String>{
     let fields=records.get(name).ok_or("unknown record layout")?;
     if fields.is_empty()||fields.len()>256{return Err("invalid record layout".into());}
-    let mut keys:Vec<_>=fields.keys().cloned().collect();keys.sort();
-    Ok(keys.into_iter().enumerate().map(|(i,k)|{let t=fields[&k];(k,(i*8,t))}).collect())
+    let mut root=RecordStorageNode::default();
+    for (path,t) in fields {
+        let mut current=&mut root;
+        for component in path.split('.') {
+            if component.is_empty(){return Err("invalid nested record field".into());}
+            if current.scalar.is_some(){return Err("conflicting nested record fields".into());}
+            current=current.children.entry(component.into()).or_default();
+        }
+        if current.scalar.replace(*t).is_some()||!current.children.is_empty(){return Err("conflicting nested record fields".into());}
+    }
+    let mut leaves=HashMap::new();
+    let size=record_storage_node(&root,"",0,&mut leaves)?;
+    if leaves.len()>256{return Err("aggregate exceeds 256 slots".into());}
+    Ok(RecordStorageLayout{leaves,size,align:8})
+}
+fn record_leaf_layout(name:&str,records:&HashMap<String,HashMap<String,Type>>)->Result<HashMap<String,(usize,Type)>,String>{
+    let layout=record_storage_layout(name,records)?;
+    if layout.size>256*8||layout.size%layout.align!=0{return Err("invalid record storage size or alignment".into());}
+    Ok(layout.leaves)
 }
 fn boxed_inner(t:&str)->Option<&str>{t.strip_prefix("Box<").and_then(|v|v.strip_suffix('>'))}
 fn box_layout(t:&str,records:&HashMap<String,HashMap<String,Type>>)->Result<Option<Aggregate>,String>{
     let Some(inner)=boxed_inner(t) else{return Ok(None)};
-    if let Some(fields)=records.get(inner){let mut keys:Vec<_>=fields.keys().cloned().collect();keys.sort();if keys.is_empty()||keys.len()>256{return Err("invalid boxed record size".into());}return Ok(Some(Aggregate::Record(keys.into_iter().enumerate().map(|(i,k)|{let t=fields[&k];(k,(i*8,t))}).collect(),false,inner.into())));}
+    if records.contains_key(inner){return Ok(Some(Aggregate::Record(record_leaf_layout(inner,records)?,false,inner.into())));}
     if inner.starts_with('['){let (t,shape)=array_annotation(inner)?;let count=shape.iter().try_fold(1usize,|a,b|a.checked_mul(*b)).unwrap_or(usize::MAX);if count==0||count>256||t==Type::Unit{return Err("invalid boxed array shape".into());}return Ok(Some(Aggregate::Array((0..count).map(|i|(i*8,t)).collect(),false,shape)));}Ok(None)
 }
 fn box_type(t:&str)->Result<Option<Type>,String>{if let Some(inner)=t.strip_prefix("Box<").and_then(|v|v.strip_suffix('>')){let t=Type::parse(inner)?;if t==Type::Unit{return Err("Box requires non-unit scalar".into());}Ok(Some(t))}else{Ok(None)}}
@@ -1594,5 +1644,40 @@ mod usize_tests {
         crate::optimizer::optimize(&mut m);
         assert!(m.procedures[0].operations.iter().any(|op|matches!(op,Op::UnsignedConstant{value,ty:Type::Usize,..} if *value==u64::MAX/3)));
         for s in ["fn f()->usize{1u64}","fn f()->usize{1usize+1u64}","fn f()->usize{-1usize}","fn f()->usize{18446744073709551616usize}"] {assert!(compile_source(s).is_err(),"{s}");}
+    }
+}
+
+#[cfg(test)]
+mod record_storage_layout_tests {
+    use super::*;
+    #[test]
+    fn nested_record_storage_offsets_are_aligned_and_ordered() {
+        let mut records=HashMap::new();
+        records.insert("Outer".to_string(),HashMap::from([
+            ("tail".to_string(),Type::I64),
+            ("middle.z".to_string(),Type::U8),
+            ("middle.a.value".to_string(),Type::I16),
+            ("head".to_string(),Type::Bool),
+        ]));
+        let layout=record_storage_layout("Outer",&records).unwrap();
+        assert_eq!((layout.size,layout.align),(32,8));
+        assert_eq!(layout.leaves["head"],(0,Type::Bool));
+        assert_eq!(layout.leaves["middle.a.value"],(8,Type::I16));
+        assert_eq!(layout.leaves["middle.z"],(16,Type::U8));
+        assert_eq!(layout.leaves["tail"],(24,Type::I64));
+        let Aggregate::Record(boxed,_,_)=box_layout("Box<Outer>",&records).unwrap().unwrap() else{panic!("expected record")};
+        assert_eq!(boxed,layout.leaves);
+    }
+    #[test]
+    fn invalid_nested_layouts_are_rejected() {
+        let mut records=HashMap::new();
+        for (name,fields) in [
+            ("collision",vec![("a",Type::I32),("a.b",Type::U8)]),
+            ("empty",vec![("a..b",Type::I32)]),
+            ("unit",vec![("a",Type::Unit)]),
+        ] {
+            records.insert(name.to_string(),fields.into_iter().map(|(k,t)|(k.to_string(),t)).collect());
+            assert!(record_storage_layout(name,&records).is_err(),"{name}");
+        }
     }
 }

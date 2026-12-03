@@ -47,3 +47,5 @@ Nested local construction from nested literals and matching named record values 
 ## Nested local sub-record assignment follow-up (2026-12-03)
 
 Implemented and verified nested local record assignment, including multi-level destinations, snapshot-safe self-assignment and nominal type checks. Remaining architecture work: general alignment-aware aggregate memory descriptors, by-reference sub-record mutation, and ABI-compatible nested record passing. Windows execution has not been tested. No Rust toolchain blocker.
+
+- Recursive record storage descriptors currently use 8-byte internal slots; natural scalar alignment, `repr(C)` padding, Rust target ABI guarantees and by-reference general local records are not implemented. No native Windows verification is available. Preserve the internal representation until a tested ABI migration is implemented.
