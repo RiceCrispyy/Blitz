@@ -2334,7 +2334,40 @@ fn main(){std::process::exit(run());}
     for bad in [
         "fn main()->i32{let a=1;let b=2;let r=&a;r=&b;*r}",
         "fn main()->i32{let a=1;let b=2;let mut r=&a;r=&mut b;*r}",
-        "fn main()->i32{let a=1;let b=2;let mut r=&a;if true{r=&b;}*r}",
+        "fn main()->i32{let a=1;let b=2;let mut r=&a;let mut i=0;while i<1{r=&b;i+=1;}*r}",
     ] {assert!(ir::compile_source(bad).is_err(),"invalid reassignment accepted: {bad}");}
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn conditional_mutable_reference_binding_joins_x86() {
+    let source=r#"fn run(choice:bool)->i32 {
+        let left=7i32;let right=19i32;let other=23i32;
+        let mut carried=&left;
+        if choice { carried=&right; } else { carried=&other; }
+        *carried
+    }
+    fn main()->i32 {run(true)+run(false)}"#;
+    let dir=std::env::temp_dir().join(format!("blitz-conditional-rebind-{}",std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let module=ir::compile_source(source).expect("conditional mutable reference binding should lower");
+    for optimized in [false,true] {
+        let mut variant=module.clone();if optimized{optimizer::optimize(&mut variant);}
+        let binary=dir.join(format!("native-{optimized}"));
+        fs::write(&binary,native::executable(&variant).unwrap()).unwrap();
+        fs::set_permissions(&binary,fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(Command::new(&binary).status().unwrap().code(),Some(42));
+    }
+    let reference=dir.join("reference.rs");
+    fs::write(&reference,source.replace("fn main()->i32 {run(true)+run(false)}","fn main(){std::process::exit(run(true)+run(false));}")).unwrap();
+    let binary=dir.join("reference");
+    assert!(Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&reference).arg("-o").arg(&binary).status().unwrap().success());
+    assert_eq!(Command::new(&binary).status().unwrap().code(),Some(42));
+    let conflict=r#"fn main()->i32 {
+        let mut left=7;let right=19;let mut carried=&left;
+        if left==7 {carried=&right;}
+        left=23;*carried
+    }"#;
+    assert!(ir::compile_source(conflict).is_err(),"conditional join lost a possible borrowed origin");
     fs::remove_dir_all(dir).unwrap();
 }
