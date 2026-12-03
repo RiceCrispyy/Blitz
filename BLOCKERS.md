@@ -174,3 +174,6 @@ non-lexical lifetime/region inference remain unsupported or conservative.
 Windows native runtime verification has not been performed.
 
 - Mutable reference-binding declarations and reassignment (`let mut r = &x; r = &y`) are still rejected by Blitz. The loop-edge origin transfer analyzer now preserves possible predecessors, but runtime lowering support is required before the capability can be claimed. A rustc differential boundary test records this limitation.
+
+### Remaining reference-binding control-flow limitation (2026-12-03)
+Straight-line mutable scalar reference-binding declarations and assignments now work; `r = &other` in a nested `if`/`while` body is deliberately rejected (`reference reassignment inside branches or loops requires region-value joins`) pending predecessor/backedge provenance handling. Conditional mutable-reference declaration, non-scalar mutable aggregate rebinding, and full Rust NLL remain incomplete. Linux native tested; Windows execution unverified.

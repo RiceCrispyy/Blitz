@@ -1,0 +1,2 @@
+PASS whole_local_aggregate_references_and_scoped_borrows
+PASS wide_constant_execution

@@ -2303,3 +2303,38 @@ fn loop_carried_reference_reassignment_frontend_boundary_x86() {
     assert_eq!(Command::new(&rust_exe).status().unwrap().code(),Some(42));
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn mutable_shared_reference_binding_reassignment_x86() {
+    let source = r#"fn main()->i32{
+        let left=11i32; let right=31i32;
+        let mut carried=&left;
+        let first=*carried;
+        carried=&right;
+        if first+*carried==42 {42}else{0}
+    }"#;
+    let dir=std::env::temp_dir().join(format!("blitz-rebind-{}",std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let module=ir::compile_source(source).expect("mutable reference binding should lower");
+    for opt in [false,true] {
+        let mut compiled=module.clone();
+        if opt {optimizer::optimize(&mut compiled);}
+        let path=dir.join(format!("native-{opt}"));
+        fs::write(&path,native::executable(&compiled).unwrap()).unwrap();
+        fs::set_permissions(&path,fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(Command::new(&path).status().unwrap().code(),Some(42));
+    }
+    let reference=dir.join("reference.rs");
+    fs::write(&reference,source.replace("fn main()->i32{","fn run()->i32{")+"
+fn main(){std::process::exit(run());}
+").unwrap();
+    let exe=dir.join("rustc-reference");
+    assert!(Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&reference).arg("-o").arg(&exe).status().unwrap().success());
+    assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
+    for bad in [
+        "fn main()->i32{let a=1;let b=2;let r=&a;r=&b;*r}",
+        "fn main()->i32{let a=1;let b=2;let mut r=&a;r=&mut b;*r}",
+        "fn main()->i32{let a=1;let b=2;let mut r=&a;if true{r=&b;}*r}",
+    ] {assert!(ir::compile_source(bad).is_err(),"invalid reassignment accepted: {bad}");}
+    fs::remove_dir_all(dir).unwrap();
+}

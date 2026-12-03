@@ -184,3 +184,6 @@ conflicting mutation on optimized/unoptimized Linux x86-64 against rustc.
 Keep Windows native testing separate and ARM64 in maintenance mode.
 
 - Next: add properly typed mutable reference bindings and reassignment lowering, honoring referent lifetime and conditional predecessor origin unions. Verify optimized/unoptimized Linux x86-64 and negative conflicting-borrow cases before promoting this frontend capability.
+
+### Next: conditional and loop reference-value joins
+Extend mutable scalar-reference rebinding to nested conditionals and loops through predecessor-specific runtime pointer values and conservative region-origin unions. Preserve active child-reborrow relationships, heap-field offsets and proven static provenance, add positive/negative rustc differential tests, then rerun all nine suites and release checks. Straight-line reference rebinding is implemented and verified separately; do not claim full NLL or branch/loop reassignment support.

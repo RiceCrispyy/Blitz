@@ -285,3 +285,6 @@ fixed-point solver for mutable reference values or complete Rust NLL.
 
 ### 2026-12-03 — Verified loop-edge assignment transfer increment
 Loop-edge analysis records conservative predecessor-origin unions for header-visible reference assignments and carries them through conditional joins without leaking branch-local declarations. This is integrated into the production loop-edge liveness analysis. A unit test covers both predecessors, and an x86-64/rustc boundary test documents unsupported mutable reference bindings. All nine regression suites passed (212/212), offline Cargo check and optimized release passed. Runtime mutable reference reassignment and general fixed-point CFG regions remain unimplemented.
+
+### Verified increment: straight-line mutable scalar reference bindings (2026-12-03)
+Production IR lowering accepts `let mut` scalar references and subsequent matching, straight-line reference assignments, preserving conservative origin metadata and stable pointer storage. This does not yet support reassignments inside conditional or loop blocks; those require path-sensitive region-value joins. Targeted x86-64/rustc and negative tests passed; all nine test suites 213/213, offline Cargo check and optimized release passed; executable 0.4.47. Evidence: `verification/mutable-reference-rebinding/`.
