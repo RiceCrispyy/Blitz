@@ -1181,3 +1181,29 @@ fn nested_static_record_projection_x86() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn nested_local_record_literal_x86() {
+    let source = "struct Leaf{value:i32} struct Middle{leaf:Leaf,extra:i32} struct Root{middle:Middle,tail:i32} fn main()->i32{let l=Leaf{value:19};let m=Middle{leaf:l,extra:20};let mut r=Root{middle:m,tail:3};r.middle.leaf.value+r.middle.extra+r.tail}";
+    let dir=std::env::temp_dir().join(format!("blitz-nested-local-{}",std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let mut module=ir::compile_source(source).expect("nested local record must compile");
+    for optimized in [false,true] {
+        if optimized {optimizer::optimize(&mut module);}
+        let exe=dir.join(if optimized{"optimized"}else{"unoptimized"});
+        fs::write(&exe,native::executable(&module).unwrap()).unwrap();
+        fs::set_permissions(&exe,fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
+    }
+    let reference=dir.join("reference.rs");let reference_exe=dir.join("reference");
+    fs::write(&reference,format!("{} fn main(){{std::process::exit(answer());}}",source.replace("fn main()->i32", "fn answer()->i32"))).unwrap();
+    assert!(Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&reference).arg("-o").arg(&reference_exe).status().unwrap().success());
+    assert_eq!(Command::new(&reference_exe).status().unwrap().code(),Some(42));
+    for invalid in [
+        "struct A{x:i32} struct B{x:i32} struct Root{a:A} fn main()->i32{let b=B{x:42};let r=Root{a:b};r.a.x}",
+        "struct A{x:i32} struct Root{a:A} fn main()->i32{let r=Root{a:A{}};r.a.x}",
+        "struct A{x:i32} struct Root{a:A} fn main()->i32{let r=Root{a:A{x:1,x:2}};r.a.x}",
+        "struct A{x:i32} struct Root{a:A} fn main()->i32{let r=Root{a:42};r.a.x}",
+    ]{assert!(ir::compile_source(invalid).is_err(),"should reject {invalid}");}
+    fs::remove_dir_all(dir).unwrap();
+}

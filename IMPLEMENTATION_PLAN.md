@@ -66,3 +66,10 @@ Implement non-static call-result dereferencing only after deriving and validatin
 - [x] Verify 161/161 regressions, offline Cargo check, optimized release build and executable version.
 - [ ] Implement general nested record layouts and references with explicit memory descriptors.
 - [ ] Implement shorter-lived conditional joins with proper region analysis; Windows native execution remains unverified.
+
+## Nested local record construction increment (verified)
+- [x] Preserve declared nested record field identities during lowering.
+- [x] Construct deeply nested local records from local record bindings and nested literals.
+- [x] Reject nominally incompatible nested records, missing/duplicate fields and wrong scalar shapes.
+- [x] Verify unoptimized/optimized Linux native execution, rustc comparison, all 163 regression functions and offline optimized build.
+- [ ] Support safe assignment to nested local record sub-records and add general alignment-aware recursive layout descriptors.

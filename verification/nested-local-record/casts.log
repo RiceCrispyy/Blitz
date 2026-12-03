@@ -1,0 +1,10 @@
+   Compiling blitz v0.4.47 (/mnt/data/blitz-work/blitz)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.44s
+     Running tests/casts.rs (target/debug/deps/casts-a5b1e6629daa5cd1)
+
+running 2 tests
+test all_integer_casts_against_rustc ... ok
+test cast_folding_and_precedence ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.31s
+

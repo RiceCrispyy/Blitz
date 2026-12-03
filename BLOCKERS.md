@@ -40,3 +40,6 @@ Safe scalar reference-return calls with identifiable parameter provenance are su
 
 ## Nested record follow-up (2026-12-03)
 Static record references now support nested scalar projections. General nested local record values, writable nested projections, and ABI-accurate nested struct alignment still need architectural work; current eight-byte leaf slots are a restricted calling convention, not arbitrary Rust struct layout. Windows-native runtime verification requires an actual Windows environment. No Rust toolchain blocker remains in this session.
+
+## Nested local records (2026-12-03)
+Nested local construction from nested literals and matching named record values is implemented and verified on Linux x86-64. The record leaf layout remains eight-byte scalar slots with lexically sorted fields, not the Rust ABI representation. General nested sub-record assignment, aligned layout descriptors and Windows native execution remain open. The original 0.4.48/0.4.49 archives remain unrecovered.

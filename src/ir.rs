@@ -115,6 +115,7 @@ struct Lowerer<'a> {
     raw_returns: &'a HashSet<String>,
     inferred: HashMap<usize,Type>,
     records: &'a HashMap<String,HashMap<String,Type>>,
+    record_declarations: &'a HashMap<String,HashMap<String,String>>,
     aggregates: HashMap<String,Aggregate>,
     signatures: &'a HashMap<String, (Vec<Type>, Type)>,
     parameter_shapes: &'a HashMap<String,Vec<Vec<usize>>>,
@@ -610,11 +611,43 @@ impl Lowerer<'_> {
     fn deref_binding(&self,n:&str)->Option<&(usize,Type,bool,usize)>{if let Some(n)=n.strip_prefix("$unsafe$"){self.references.get(&format!("$raw${n}")).or_else(||self.references.get(n))}else{self.references.get(n)}}
     fn check_borrow_access(&self,slot:usize,write:bool)->Result<(),String>{if self.references.values().any(|r|r.3==slot&&(write||r.2)){Err("conflicting access to borrowed storage".into())}else{Ok(())}}
     fn is_record(&self,e:&Expr)->bool {match e {Expr::Record(..)=>true,Expr::Name(n)=>matches!(self.aggregates.get(n),Some(Aggregate::Record(..))),Expr::Call(n,_)=>self.record_returns.contains_key(n),_=>false}}
+    // Expand nested record literals to the scalar-leaf representation used by the IR.
+    // The parent record's declared nested type is checked before copying any slots;
+    // sharing a leaf shape alone does not make two record types interchangeable.
+    fn record_literal_leaves(&mut self, record:&str, fields:&[(String,Expr)], prefix:&str,
+        declared:&HashMap<String,HashMap<String,String>>, out:&mut HashMap<String,(usize,Type)>) -> Result<(),String> {
+        let expected=declared.get(record).ok_or("unknown nested struct")?;
+        let mut seen=HashSet::new();
+        for (field,expr) in fields {
+            if !seen.insert(field.as_str()){return Err("duplicate nested struct field".into());}
+            let annotation=expected.get(field).ok_or("unknown nested struct field")?;
+            let path=format!("{prefix}{field}");
+            if declared.contains_key(annotation) {
+                match expr {
+                    Expr::Record(actual,values) if actual==annotation => {
+                        self.record_literal_leaves(actual,values,&format!("{path}."),declared,out)?;
+                    }
+                    Expr::Name(_) | Expr::Call(..) => {
+                        let (actual,values)=self.record_snapshot(expr)?;
+                        if &actual!=annotation{return Err("nested struct field type mismatch".into());}
+                        for (leaf,value) in values {if out.insert(format!("{path}.{leaf}"),value).is_some(){return Err("duplicate nested leaf".into());}}
+                    }
+                    _=>return Err("nested struct field requires matching record".into()),
+                }
+            } else {
+                let ty=Type::parse(annotation)?;
+                let (value,actual)=self.contextual(expr,Some(ty))?;
+                if actual!=ty||out.insert(path,(value,ty)).is_some(){return Err("nested struct field type mismatch".into());}
+            }
+        }
+        if seen.len()!=expected.len(){return Err("missing nested struct fields".into());}
+        Ok(())
+    }
     // Every record owns independent scalar slots, including immutable bindings.
     fn record_snapshot(&mut self,e:&Expr)->Result<(String,HashMap<String,(usize,Type)>),String>{
         let (record,values)=match e {
             Expr::Name(n)=>match self.aggregates.get(n){Some(Aggregate::Record(v,_,r))=>(r.clone(),v.clone()),_=>return Err("expected struct value".into())},
-            Expr::Record(r,fields)=>{let expected=self.records.get(r).ok_or("unknown struct")?.clone();let mut values=HashMap::new();for (f,e) in fields{let t=*expected.get(f).ok_or("unknown field")?;let (v,actual)=self.contextual(e,Some(t))?;if actual!=t||values.insert(f.clone(),(v,t)).is_some(){return Err("invalid or duplicate struct field".into());}}if values.len()!=expected.len(){return Err("missing struct fields".into());}(r.clone(),values)},
+            Expr::Record(r,fields)=>{let mut values=HashMap::new();self.record_literal_leaves(r,fields,"",self.record_declarations,&mut values)?;if values.len()!=self.records.get(r).ok_or("unknown struct")?.len(){return Err("invalid nested struct layout".into());}(r.clone(),values)},
             Expr::Call(n,args)=>{let r=self.record_returns.get(n).ok_or("expected struct return")?.clone();let mut keys:Vec<_>=self.records[&r].keys().cloned().collect();keys.sort();let mut inputs=self.call_inputs(n,args)?;let mut slots=vec![];for _ in &keys{let id=self.assign();self.operations.push(Op::UnsignedConstant{id,value:0,ty:Type::Usize});slots.push(id);}slots.reverse();let pointer=self.assign();self.operations.push(Op::Address{id:pointer,base:slots[0]});inputs.push(pointer);self.operations.push(Op::Call{id:None,name:n.clone(),args:inputs});let mut values=HashMap::new();for (k,slot) in keys.into_iter().zip(slots){let t=self.records[&r][&k];let id=self.assign();self.operations.push(Op::Cast{id,value:slot,from:Type::Usize,to:t,raw:true});values.insert(k,(id,t));}(r,values)},
             _=>return Err("expected struct value".into())
         };let mut out=HashMap::new();let mut keys:Vec<_>=values.keys().collect();keys.sort();for k in keys{let (value,t)=values[k];self.check_borrow_access(value,false)?;let id=self.assign();self.operations.push(Op::Copy{id,value});out.insert(k.clone(),(id,t));}Ok((record,out))
@@ -1271,14 +1304,14 @@ impl Lowerer<'_> {
     }
 }
 
-pub fn lower(functions: &[Function]) -> Result<Module,String> { lower_records(functions,&HashMap::new(),&HashMap::new()) }
+pub fn lower(functions: &[Function]) -> Result<Module,String> { lower_records(functions,&HashMap::new(),&HashMap::new(),&HashMap::new()) }
 fn arithmetic_op(id:usize,operator:char,lhs:usize,rhs:usize,ty:Type)->Result<Op,String>{
     if matches!(ty,Type::F32|Type::F64){if operator=='%'{return Ok(Op::Call{id:Some(id),name:if ty==Type::F32{"$blitz_frem32"}else{"$blitz_frem64"}.into(),args:vec![lhs,rhs]});}if !matches!(operator,'+'|'-'|'*'|'/'){return Err("invalid floating-point operator".into());}}
     Ok(Op::Binary{id,operator,lhs,rhs})
 }
 const STATIC_ORIGIN: usize = usize::MAX - 1;
 
-fn lower_records(functions:&[Function],records:&HashMap<String,HashMap<String,Type>>,statics:&HashMap<String,crate::module_constants::StaticData>)->Result<Module,String>{
+fn lower_records(functions:&[Function],records:&HashMap<String,HashMap<String,Type>>,record_declarations:&HashMap<String,HashMap<String,String>>,statics:&HashMap<String,crate::module_constants::StaticData>)->Result<Module,String>{
     let mut static_aggregate_returns=HashMap::new();
     let mut static_returns=HashMap::new();let mut static_params=HashSet::new();for f in functions{for (i,l) in f.param_lifetimes.iter().enumerate(){if l.as_deref()==Some("static"){if let Some((_,m))=aggregate_reference(&f.params[i].1,records)?{
                     if m{return Err("only shared static aggregate parameters supported".into());}
@@ -1354,7 +1387,7 @@ fn lower_records(functions:&[Function],records:&HashMap<String,HashMap<String,Ty
         for (i,(name,_)) in f.params.iter().enumerate(){if let Some(t)=box_params[&f.name][i]{let index=physical.len();physical.push(Type::Usize);operations.push(Op::Parameter{id:index,index});boxes.insert(name.clone(),Some((index,t,false)));if let Some(inner)=box_param_layouts.get(&(f.name.clone(),i)){box_layouts.insert(name.clone(),box_layout(&format!("Box<{inner}>"),records)?.unwrap());}continue;}if let Some((inner,m))=&aggregate_params[&f.name][i]{let mut slot=|t:Type|{let index=physical.len();physical.push(Type::Usize);operations.push(Op::Parameter{id:index,index});(index,t)};let a=if let Some(fields)=records.get(inner){let mut keys:Vec<_>=fields.keys().cloned().collect();keys.sort();Aggregate::Record(keys.into_iter().map(|k|{let t=fields[&k];(k,slot(t))}).collect(),*m,inner.clone())}else{let (t,shape)=array_annotation(inner)?;Aggregate::Array((0..shape.iter().product::<usize>()).map(|_|slot(t)).collect(),*m,shape)};aggregate_refs.insert(name.clone(),a);continue;}if let Some((t,m))=reference_params[&f.name][i]{let index=physical.len();physical.push(Type::Usize);operations.push(Op::Parameter{id:index,index});references.insert(if raw_params.contains(&(f.name.clone(),i)){format!("$raw${name}")}else{name.clone()},(index,t,m,if static_params.contains(&(f.name.clone(),i)){STATIC_ORIGIN}else{usize::MAX}));continue;}if let Some(r)=&record_params[&f.name][i]{let mut keys:Vec<_>=records[r].keys().cloned().collect();keys.sort();let mut values=HashMap::new();for k in keys{let t=records[r][&k];let index=physical.len();physical.push(t);operations.push(Op::Parameter{id:index,index});values.insert(k,(index,t));}aggregates.insert(name.clone(),Aggregate::Record(values,false,r.clone()));continue;}let shape=&parameter_shapes[&f.name][i];let ty=params[i];if shape.is_empty(){let index=physical.len();physical.push(ty);scope.insert(name.clone(),(index,ty,false));operations.push(Op::Parameter{id:index,index});}else{let start=physical.len();let count=shape.iter().product::<usize>();let mut values=vec![];for j in 0..count{let index=start+j;physical.push(ty);operations.push(Op::Parameter{id:start+count-1-j,index});values.push((start+count-1-j,ty));}aggregates.insert(name.clone(),Aggregate::Array(values,false,shape.clone()));}}
         let return_pointer=if return_shapes[&f.name].is_empty()&&!record_returns.contains_key(&f.name)&&!aggregate_returns.contains_key(&f.name){None}else{let id=physical.len();physical.push(Type::Usize);operations.push(Op::Parameter{id,index:id});Some(id)};
         let static_aggregate_bindings:HashSet<String>=f.params.iter().enumerate().filter(|(i,_)|static_params.contains(&(f.name.clone(),*i))&&aggregate_params[&f.name][*i].is_some()).map(|(_,p)|p.0.clone()).collect();
-        let projection_return_origin=reference_returns.get(&f.name).map(|v|region_origins.get(&f.name).cloned().unwrap_or_else(||vec![v.2])).unwrap_or_default().into_iter().filter(|i|aggregate_params[&f.name][*i].is_some()).map(|i|f.params[i].0.clone()).collect();let scalar_return_origin=reference_returns.get(&f.name).map(|v|region_origins.get(&f.name).cloned().unwrap_or_else(||vec![v.2])).unwrap_or_default().into_iter().filter_map(|i|references.get(&if raw_returns.contains(&f.name){format!("$raw${}",f.params[i].0)}else{f.params[i].0.clone()}).map(|r|r.0)).collect();let box_slots=boxes.iter().filter_map(|(n,v)|v.map(|b|(n.clone(),b))).collect();let mut tail_loan_uses=HashSet::new();if let Some(e)=&f.tail{loan_expr(e,&mut tail_loan_uses);}let mut l=Lowerer{statics,static_aggregate_bindings,static_aggregate_returns:&static_aggregate_returns,static_returns:&static_returns,static_params:&static_params,region_origins:&region_origins,scalar_return_origin,projection_return_origin,tail_loan_uses,box_layouts,box_slots,boxes,box_param_layouts:&box_param_layouts,box_return_layouts:&box_return_layouts,box_params:&box_params,box_returns:&box_returns,protected_boxes:HashSet::new(),aggregate_returns:&aggregate_returns,aggregate_origin:aggregate_returns.get(&f.name).map(|v|region_origins.get(&f.name).cloned().unwrap_or_else(||vec![v.2])).unwrap_or_default().into_iter().map(|i|f.params[i].0.clone()).collect(),aggregate_params:&aggregate_params,raw_returns:&raw_returns,raw_params:&raw_params,reference_returns:&reference_returns,record_params:&record_params,record_returns:&record_returns,return_pointer,return_shapes:&return_shapes,inferred:infer_locals(f,&inference_signatures,records,&inference_shapes,&inference_records)?,records,aggregates,signatures:&signatures,parameter_shapes:&parameter_shapes,name:&f.name,result,variables:scope,references,reborrows:HashMap::new(),heap_field_loans:HashMap::new(),aggregate_refs,reference_params:&reference_params,borrowing:aggregate_params.values().any(|v|v.iter().any(Option::is_some))||reference_params.values().any(|v|v.iter().any(Option::is_some))||has_borrows(&f.statements),next_id:physical.len(),next_label:0,loops:Vec::new(),operations};
+        let projection_return_origin=reference_returns.get(&f.name).map(|v|region_origins.get(&f.name).cloned().unwrap_or_else(||vec![v.2])).unwrap_or_default().into_iter().filter(|i|aggregate_params[&f.name][*i].is_some()).map(|i|f.params[i].0.clone()).collect();let scalar_return_origin=reference_returns.get(&f.name).map(|v|region_origins.get(&f.name).cloned().unwrap_or_else(||vec![v.2])).unwrap_or_default().into_iter().filter_map(|i|references.get(&if raw_returns.contains(&f.name){format!("$raw${}",f.params[i].0)}else{f.params[i].0.clone()}).map(|r|r.0)).collect();let box_slots=boxes.iter().filter_map(|(n,v)|v.map(|b|(n.clone(),b))).collect();let mut tail_loan_uses=HashSet::new();if let Some(e)=&f.tail{loan_expr(e,&mut tail_loan_uses);}let mut l=Lowerer{statics,static_aggregate_bindings,static_aggregate_returns:&static_aggregate_returns,static_returns:&static_returns,static_params:&static_params,region_origins:&region_origins,scalar_return_origin,projection_return_origin,tail_loan_uses,box_layouts,box_slots,boxes,box_param_layouts:&box_param_layouts,box_return_layouts:&box_return_layouts,box_params:&box_params,box_returns:&box_returns,protected_boxes:HashSet::new(),aggregate_returns:&aggregate_returns,aggregate_origin:aggregate_returns.get(&f.name).map(|v|region_origins.get(&f.name).cloned().unwrap_or_else(||vec![v.2])).unwrap_or_default().into_iter().map(|i|f.params[i].0.clone()).collect(),aggregate_params:&aggregate_params,raw_returns:&raw_returns,raw_params:&raw_params,reference_returns:&reference_returns,record_params:&record_params,record_returns:&record_returns,return_pointer,return_shapes:&return_shapes,inferred:infer_locals(f,&inference_signatures,records,&inference_shapes,&inference_records)?,records,record_declarations,aggregates,signatures:&signatures,parameter_shapes:&parameter_shapes,name:&f.name,result,variables:scope,references,reborrows:HashMap::new(),heap_field_loans:HashMap::new(),aggregate_refs,reference_params:&reference_params,borrowing:aggregate_params.values().any(|v|v.iter().any(Option::is_some))||reference_params.values().any(|v|v.iter().any(Option::is_some))||has_borrows(&f.statements),next_id:physical.len(),next_label:0,loops:Vec::new(),operations};
         let (terminated,_)=l.statements(&f.statements,false,false)?;
         if terminated {
             if f.tail.is_some() {return Err(format!("function '{}': unreachable tail expression",f.name));}
@@ -1367,7 +1400,7 @@ fn lower_records(functions:&[Function],records:&HashMap<String,HashMap<String,Ty
         if procedures.iter().any(|p|p.operations.iter().any(|op|matches!(op,Op::Call{name:n,..} if n==name))) {
             // Internal helper uses exact power-of-two scaling and subtraction; no libm dependency.
             let source=format!("fn frem(a:{ty},b:{ty})->{ty}{{let z=0.0{ty};if a-a!=z || b!=b || b==z {{return z/z;}} let mut x=if a<z{{-a}}else{{a}};let y=if b<z{{-b}}else{{b}};if x<y || x==z{{return a;}}let mut d=y;while d<=x-d{{d=d+d;}}while d>y{{if x>=d{{x=x-d;}}d=d/2.0{ty};}}if x>=y{{x=x-y;}}if a<z{{-x}}else{{x}}}}");
-            let parsed=frontend::parse_program(&source)?;let mut helper=lower_records(&parsed.functions,&HashMap::new(),&HashMap::new())?.procedures.remove(0);helper.name=name.into();procedures.push(helper);
+            let parsed=frontend::parse_program(&source)?;let mut helper=lower_records(&parsed.functions,&HashMap::new(),&HashMap::new(),&HashMap::new())?.procedures.remove(0);helper.name=name.into();procedures.push(helper);
         }
     }
     let mut names:Vec<_>=statics.keys().collect();names.sort();for n in names{procedures.push(Procedure{name:format!("$static${n}"),params:vec![],result:Type::Usize,operations:vec![Op::StaticAddress{id:0,words:statics[n].words.clone(),align:statics[n].align},Op::Return{value:Some(0)}]});}
@@ -1420,8 +1453,9 @@ pub fn compile_source(source:&str)->Result<Module,String>{{let mut program=front
         }
         active.remove(name);Ok(result)
     }
+    let declarations:HashMap<String,HashMap<String,String>>=raw.iter().map(|(name,fields)|(name.clone(),fields.iter().cloned().collect())).collect();
     let mut records=HashMap::new();for name in raw.keys(){records.insert(name.clone(),flatten(name,&raw,&mut HashSet::new())?);}
-    lower_records(&program.functions,&records,&statics)}}
+    lower_records(&program.functions,&records,&declarations,&statics)}}
 
 #[cfg(test)] mod tests {
     use super::*;
