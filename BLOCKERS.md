@@ -172,3 +172,5 @@ are closed to a fixed point at the loop header. General mutable reference
 reassignment across loop iterations, dynamic field indices and complete
 non-lexical lifetime/region inference remain unsupported or conservative.
 Windows native runtime verification has not been performed.
+
+- Mutable reference-binding declarations and reassignment (`let mut r = &x; r = &y`) are still rejected by Blitz. The loop-edge origin transfer analyzer now preserves possible predecessors, but runtime lowering support is required before the capability can be claimed. A rustc differential boundary test records this limitation.

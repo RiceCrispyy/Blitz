@@ -182,3 +182,5 @@ supported reference reassignments, terminating with a monotone finite-set
 fixed point. Test distinct branch origins, alias reassignment, loop exit and
 conflicting mutation on optimized/unoptimized Linux x86-64 against rustc.
 Keep Windows native testing separate and ARM64 in maintenance mode.
+
+- Next: add properly typed mutable reference bindings and reassignment lowering, honoring referent lifetime and conditional predecessor origin unions. Verify optimized/unoptimized Linux x86-64 and negative conflicting-borrow cases before promoting this frontend capability.

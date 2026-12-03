@@ -444,16 +444,18 @@ fn loan_loop_edges(body:&[Stmt])->LoopLoanEdges {
                         read_expr(cond,&mut path);
                         for arm in [yes,no] {
                             for mut outcome in paths(arm,path.clone()) {
-                                // Branch-local declarations are out of scope
-                                // after the join, but their reads still count.
+                                // Branch-local declarations cannot escape the
+                                // join. An assignment to a header-visible
+                                // reference, however, must carry its new
+                                // origins even when it was not in the incoming
+                                // local-alias map.
+                                let branch_locals:HashSet<_>=outcome.shadowed
+                                    .difference(&path.shadowed).cloned().collect();
                                 outcome.shadowed=path.shadowed.clone();
-                                // Assignments to an alias already visible at
-                                // the join may have occurred in either arm.
-                                // Retain both origins conservatively.
                                 let mut joined=path.aliases.clone();
                                 for (name,origins) in outcome.aliases {
-                                    if let Some(existing)=joined.get_mut(&name) {
-                                        existing.extend(origins);
+                                    if !branch_locals.contains(&name) {
+                                        joined.entry(name).or_default().extend(origins);
                                     }
                                 }
                                 outcome.aliases=joined;
@@ -468,10 +470,23 @@ fn loan_loop_edges(body:&[Stmt])->LoopLoanEdges {
                         path.aliases.insert(name.clone(),origins);
                         next.push(path);
                     }
-                    Stmt::Assign(name,value) if path.shadowed.contains(name)=>{
+                    Stmt::Assign(name,value)=>{
+                        // A reference binding visible at the loop header may be
+                        // reassigned on an iteration or a conditional predecessor.
+                        // Keep its old and new possible origins: dropping either
+                        // would incorrectly release a live loan on a backedge.
                         read_expr(value,&mut path);
+                        // Preserve the original conservative target read as
+                        // well as the assignment's incoming origins.
+                        if !path.shadowed.contains(name) {path.reads.insert(name.clone());}
                         let origins=alias_origins(value,&path);
-                        path.aliases.entry(name.clone()).or_default().extend(origins);
+                        if !origins.is_empty() || path.aliases.contains_key(name) {
+                            let old=path.aliases.entry(name.clone()).or_insert_with(|| {
+                                if path.shadowed.contains(name) {HashSet::new()}
+                                else {HashSet::from([name.clone()])}
+                            });
+                            old.extend(origins);
+                        }
                         next.push(path);
                     }
                     _=>{
@@ -2437,6 +2452,21 @@ mod loop_loan_edge_tests {
         assert!(reads.contains("first_ref"));
         assert!(reads.contains("second_ref"));
         assert!(!reads.contains("alias"));
+    }
+
+    #[test]
+    fn loop_header_reference_reassignment_preserves_both_predecessors() {
+        let body=vec![
+            Stmt::If(Expr::Name("select".into()),
+                vec![Stmt::Assign("carried".into(),Expr::Name("alternate".into()))],
+                vec![]),
+            Stmt::Expr(Expr::Deref("carried".into())),
+            Stmt::Continue,
+        ];
+        let reads=loan_loop_edges(&body).continues;
+        assert!(reads.contains("carried"),"lost pre-loop origin");
+        assert!(reads.contains("alternate"),"lost assigned origin");
+        assert!(reads.contains("select"));
     }
 
     #[test]

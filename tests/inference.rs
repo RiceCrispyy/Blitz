@@ -2272,3 +2272,34 @@ fn loop_carried_conditional_reference_origins_x86() {
     assert!(!Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(dir.join("invalid.rs")).arg("-o").arg(dir.join("invalid")).status().unwrap().success());
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn loop_carried_reference_reassignment_frontend_boundary_x86() {
+    // Rust permits reassignment of a mutable reference binding. Blitz's
+    // frontend currently rejects that form, so the loop-edge origin transfer
+    // is exercised by its IR unit tests rather than claimed as runtime support.
+    let source=r#"fn run()->i32 {
+        let left=19;
+        let right=23;
+        let mut carried=&left;
+        let mut i=0;
+        let mut result=0;
+        while i<2 {
+            result+=*carried;
+            if i==0 { carried=&right; }
+            i+=1;
+        }
+        result
+    }
+    fn main()->i32 {run()}"#;
+    assert!(ir::compile_source(source).is_err(),"unsupported mutable reference binding unexpectedly accepted");
+    let dir=std::env::temp_dir().join(format!("blitz-loop-reassign-{}",std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let reference=dir.join("reference.rs");
+    fs::write(&reference,source.replace("fn main()->i32 {run()}","fn main(){std::process::exit(run());}")).unwrap();
+    let rust_exe=dir.join("rustc");
+    assert!(Command::new("rustc").args(["--edition=2024","-Awarnings"])
+        .arg(&reference).arg("-o").arg(&rust_exe).status().unwrap().success());
+    assert_eq!(Command::new(&rust_exe).status().unwrap().code(),Some(42));
+    fs::remove_dir_all(dir).unwrap();
+}
