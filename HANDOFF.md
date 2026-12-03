@@ -150,3 +150,7 @@ This only supports Blitz's internal aggregate-reference calling convention;
 it is **not** an external C ABI or general by-value record ABI.
 Next: verify narrow field references *returned* through aggregate projections
 and model conflicts across aggregate aliases and nested control flow.
+
+## Latest verified nested-return-region continuation
+
+After `d0216d9`, named aggregate references passed to a reference-returning call now check existing reborrows before the call in `src/ir.rs`. New test `repr_c_nested_returned_field_region_x86` confirms nested `repr(C)` boxed narrow field reference return and mutation across calls without corrupting a neighboring `u32`, against optimized/unoptimized native Linux x86-64 and rustc. Invalid lifetime and live conflict cases rejected. Nine regression suites pass **180/180**; release builds and reports `blitz 0.4.47`. Logs: `verification/nested-return-region/`. Continue with conditional region-origin joins and aliasing guards, preserving current behavior; Windows native execution unverified, ARM64 maintenance-only. Set PATH to `/mnt/data/blitz-rust-local/bin` before running offline Cargo.

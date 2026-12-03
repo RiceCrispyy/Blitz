@@ -161,3 +161,11 @@ passed; negative borrow and lifetime cases rejected. All nine serial suites
 passed 179/179; offline Cargo check and optimized build passed. No Windows
 behavioral verification or C ABI interoperability is claimed. See
 `verification/whole-record-bundle/`.
+
+## Nested projected-return provenance increment (2026-12-03)
+
+Extended `src/ir.rs` to check active parent reborrows when binding a scalar reference returned from a function whose selected lifetime originates in a *named aggregate reference*. This prevents unvalidated parent reuse during projected-reference return binding; this is a conservative local-region guard, not full path-sensitive lifetime inference. `tests/inference.rs::repr_c_nested_returned_field_region_x86` validates returned mutable `u16` through a nested boxed `repr(C)` record, typed mutation in a second call, adjacent `u32` preservation, unoptimized and optimized Linux native behavior, a rustc comparison, and negative cases (shared-to-mutable lifetime, returning a local, and conflicting live mutable reborrow).
+
+Validation: Rust/Cargo 1.85.1, offline `cargo check`, nine suites in bounded invocations: library 46, casts 2, CLI 16, compound 2, differential 7, graph 2, inference 81, IR 2, native 22 = **180 passed, 0 failed**. The initial combined invocation timed out during differential; differential separately passed 7/7. An initial negative fixture was incorrectly expected to fail despite unused reborrow ending under Rust NLL; the fixture was repaired to retain a live conflict. Release build passed, executable `blitz 0.4.47`. Logs in `verification/nested-return-region/`.
+
+Remaining: region-sensitive return provenance through conditional function calls and nested aggregate aliases, general byte-aligned aggregate references, C ABI and native Windows verification. No release promotion.

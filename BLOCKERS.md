@@ -92,3 +92,5 @@ internal typed leaf-address bundle ABI** by using byte offsets with scalar
 types and typed indirect stores. External repr(C) by-value passing, C FFI,
 Windows execution and general region-sensitive aggregate reference returns
 remain unfinished. Existing ABI restrictions outside boxed aggregates remain.
+
+2026-12-03: Named aggregate reference-return binding is guarded against conflicting active reborrows, but region-sensitive return provenance remains limited; dynamic/conditional aggregate projections and precise disjoint-field lifetime tracking need further implementation. Physical Windows native validation and full external C ABI are not established.

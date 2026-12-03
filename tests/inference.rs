@@ -1380,3 +1380,38 @@ fn repr_c_boxed_whole_record_reference_bundle_x86() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn repr_c_nested_returned_field_region_x86() {
+    let source = r#"#[repr(C)] struct Inner { small:u16, large:u32 }
+        #[repr(C)] struct Outer { head:u8, inner:Inner, tail:u16 }
+        fn selected<'a>(p:&'a mut Outer)->&'a mut u16 { &mut p.inner.small }
+        fn increment(x:&mut u16) { *x += 2; }
+        fn run()->i32 {
+            let mut b=Box::new(Outer{head:19,inner:Inner{small:18,large:0x12345678},tail:3});
+            { let r=&mut *b; let s=selected(r); increment(s); }
+            if b.inner.large==0x12345678 { b.head as i32+b.inner.small as i32+b.tail as i32 } else { 0 }
+        }
+        fn main()->i32 {run()}"#;
+    let dir=std::env::temp_dir().join(format!("blitz-nested-return-region-{}",std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let mut module=ir::compile_source(source).expect("nested returned reference must compile");
+    for optimized in [false,true] {
+        if optimized { optimizer::optimize(&mut module); }
+        let exe=dir.join(if optimized{"optimized"}else{"unoptimized"});
+        fs::write(&exe,native::executable(&module).unwrap()).unwrap();
+        fs::set_permissions(&exe,fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
+    }
+    let reference=dir.join("rustc.rs");
+    fs::write(&reference,source.replace("fn main()->i32 {run()}","fn main(){std::process::exit(run());}")).unwrap();
+    let exe=dir.join("rustc");
+    assert!(Command::new("rustc").arg("--edition=2024").arg(&reference).arg("-o").arg(&exe).status().unwrap().success());
+    assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
+    for bad in [
+        r#"#[repr(C)] struct P{a:u8,b:u16} fn get<'a>(p:&'a P)->&'a mut u16{&mut p.b}"#,
+        r#"#[repr(C)] struct P{a:u8,b:u16} fn get<'a>(p:&'a mut P)->&'a mut u16{let x=1; &mut x}"#,
+        r#"#[repr(C)] struct P{a:u8,b:u16} fn selected<'a>(p:&'a mut P)->&'a mut u16{&mut p.b} fn main()->i32{let mut b=Box::new(P{a:1,b:2});let r=&mut *b;let s=&mut *r;let t=selected(r);*t as i32+s.b as i32}"#,
+    ] { assert!(ir::compile_source(bad).is_err(),"accepted invalid nested return: {bad}"); }
+    fs::remove_dir_all(dir).unwrap();
+}

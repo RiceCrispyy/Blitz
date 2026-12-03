@@ -102,3 +102,5 @@ Allow whole boxed repr(C) record references via typed aggregate leaf bundles
 across calls, with optimized/unoptimized native execution and rustc comparison.
 Verified 179/179 serial regression tests. Next implement region-sensitive
 aggregate field-reference returns and further negative ownership tests.
+
+2026-12-03 verified increment: named aggregate projected-return parent reborrow validation, with nested boxed `repr(C)` returned field runtime and negative tests. Next actionable: conditional returned-reference origin tracking across aggregate aliases, then broader path-sensitive borrow/ownership analysis. Keep Linux x86-64 primary; do not promote release without complete milestone acceptance.

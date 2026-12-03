@@ -1272,7 +1272,7 @@ impl Lowerer<'_> {
                                             else{return Err("expected aggregate reference source".into());}
                                         }else{storage=aggregate_slots(self.aggregates.get(target).ok_or("expected aggregate storage")?);}
                                     },
-                                    Expr::Name(n)=>{if !self.aggregate_refs.contains_key(n){return Err("expected aggregate reference source".into());}parent=Some(n.clone());},
+                                    Expr::Name(n)=>{if !self.aggregate_refs.contains_key(n){return Err("expected aggregate reference source".into());}self.check_reference_access(n,m)?;parent=Some(n.clone());},
                                     _=>return Err("unsupported projected reference source".into()),
                                 }
                                 let inputs=self.call_inputs(callee,args)?;let pointer=self.assign();self.operations.push(Op::Call{id:Some(pointer),name:callee.clone(),args:inputs});
