@@ -1303,12 +1303,38 @@ fn repr_c_boxed_record_byte_addressed_x86() {
     for body in [
         "let mut p=Box::new(P{a:1,b:2});let r=&mut *p;0",
         "let mut p=Box::new(P{a:1,b:2});edit(&mut *p);0",
-        "let mut p=Box::new(P{a:1,b:2});edit_scalar(&mut p.a);0",
-        "let mut p=Box::new(P{a:1,b:2});let r=&mut p.a;edit_scalar(r);0",
     ] {
         let source=format!("{packed} fn edit(r:&mut P){{r.a=3;}} fn edit_scalar(x:&mut u8){{*x=4;}} fn main()->i32{{{body}}}");
         assert!(ir::compile_source(&source).is_err(),"unsafe packed borrow accepted: {body}");
     }
 
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn repr_c_packed_scalar_mutable_call_stores_x86() {
+    let prefix = r#"#[repr(C)] struct P { a:u8, b:u32, c:u16 }
+        fn edit_scalar(x:&mut u8) { *x=19; }
+        fn edit_short(x:&mut u16) { *x=20; }
+        fn run()->i32 { let mut p=Box::new(P{a:1,b:3,c:4});
+            edit_scalar(&mut p.a);
+            { let r=&mut p.c; edit_short(r); }
+            p.a as i32 + p.c as i32 + p.b as i32 }
+        fn main()->i32 { run() }"#;
+    let dir=std::env::temp_dir().join(format!("blitz-packed-call-{}",std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let mut module=ir::compile_source(prefix).expect("typed packed scalar borrow across call");
+    for optimized in [false,true] {
+        if optimized { optimizer::optimize(&mut module); }
+        let exe=dir.join(if optimized {"optimized"}else{"unoptimized"});
+        fs::write(&exe,native::executable(&module).unwrap()).unwrap();
+        fs::set_permissions(&exe,fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
+    }
+    let reference=dir.join("reference.rs");
+    fs::write(&reference,prefix.replace("fn main()->i32 { run() }","fn main(){std::process::exit(run());}")).unwrap();
+    let rustc_exe=dir.join("reference");
+    assert!(Command::new("rustc").arg("--edition=2024").arg(&reference).arg("-o").arg(&rustc_exe).status().unwrap().success());
+    assert_eq!(Command::new(&rustc_exe).status().unwrap().code(),Some(42));
     fs::remove_dir_all(dir).unwrap();
 }

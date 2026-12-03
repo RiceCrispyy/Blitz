@@ -576,8 +576,7 @@ impl Lowerer<'_> {
         let (pointer,actual)=self.aggregate_ref_place(place,true)?.ok_or("missing aggregate projection")?;
         if actual!=ty{return Err("aggregate projection type mismatch".into());}
         let value=if let Some(op)=operator{let lhs=self.assign();self.operations.push(Op::IndirectLoad{id:lhs,pointer,ty});let id=self.assign();self.operations.push(arithmetic_op(id,op,lhs,rhs,ty)?);id}else{rhs};
-        if self.box_layouts.contains_key(name){self.operations.push(Op::HeapStore{pointer,value,ty});}
-        else{self.operations.push(Op::ReturnStore{pointer,offset:0,value});}Ok(true)
+        self.operations.push(Op::HeapStore{pointer,value,ty});Ok(true)
     }
     // Projected borrows resolve to stable, independently allocated scalar slots.
     fn borrow_place(&self, name:&str)->Result<(usize,Type,bool),String>{
@@ -771,11 +770,6 @@ impl Lowerer<'_> {
     }
     fn check_heap_field_access(&self,base:usize,offset:usize,write:bool)->Result<(),String>{
         if self.references.iter().any(|(key,r)|r.3==base&&(write||r.2)&&self.heap_field_loans.get(key).is_none_or(|o|*o==offset)){return Err("conflicting heap field loan".into());}Ok(())
-    }
-    fn packed_heap_field_owner(&self,base:usize)->bool{
-        self.box_layouts.iter().any(|(name,layout)|
-            matches!(layout,Aggregate::Record(_,_,r) if self.record_bytes.contains_key(r))
-            &&self.box_binding(name).is_some_and(|(pointer,_,_)|pointer==base))
     }
     fn heap_field_borrow(&mut self,target:&str,m:bool)->Result<Option<(usize,Type,usize,usize)>,String>{
         let Some((name,field))=target.split_once('.') else{return Ok(None)};
@@ -1070,11 +1064,11 @@ impl Lowerer<'_> {
                         }
                         let (pointer,actual,mutable,base)=match arg {
                             Expr::Name(binding)=>{self.check_reference_access(binding,writable)?;let info=self.references.get(&if raw{format!("$raw${binding}")}else{binding.clone()}).copied().ok_or("expected matching reference or raw pointer argument")?;
-                                if writable&&self.heap_field_loans.contains_key(binding)&&self.packed_heap_field_owner(info.3){return Err("mutable repr(C) packed field reference argument needs byte-aware reference stores".into());}if !raw{let key=format!("$call_reborrow_{}",self.assign());self.reborrows.insert(key.clone(),(binding.clone(),writable));temporary_reborrows.push(key);}info},
+                                if !raw{let key=format!("$call_reborrow_{}",self.assign());self.reborrows.insert(key.clone(),(binding.clone(),writable));temporary_reborrows.push(key);}info},
                             Expr::Borrow(binding,mutable)=>{
                                 let target=if raw{binding.strip_prefix("$raw$").ok_or("expected raw address argument")?}else{if binding.starts_with("$raw$"){return Err("raw pointer cannot be passed as reference".into());}binding};
                                 if !raw {if let Some((pointer,t,base,offset))=self.heap_field_borrow(target,*mutable)?{
-                                    if writable&&self.packed_heap_field_owner(base){return Err("mutable repr(C) packed field reference argument needs byte-aware reference stores".into());}
+
                                     if t!=element||(writable&&!*mutable){return Err("reference argument type or mutability mismatch".into());}
                                     let key=format!("$call_borrow_{}",self.assign());self.references.insert(key.clone(),(pointer,t,*mutable,base));self.heap_field_loans.insert(key.clone(),offset);temporary_borrows.push(key);inputs.push(pointer);continue;
                                 }}
@@ -1361,7 +1355,7 @@ impl Lowerer<'_> {
                     let id=if mutable || self.borrowing{let id=self.assign();self.operations.push(Op::Copy{id,value});id}else{value};
                     self.variables.insert(name.clone(),(id,actual,mutable));
                 }
-                Stmt::DerefAssign(n,e)=>{if let Some((pointer,ty,mutable))=self.box_binding(n){if ty==Type::Unit{return Err("whole aggregate Box assignment unsupported".into());}if !mutable{return Err("immutable Box".into());}self.check_borrow_access(pointer,true)?;let (value,actual)=self.contextual(e,Some(ty))?;if self.box_binding(n).map(|v|v.0)!=Some(pointer){return Err("Box moved during assignment".into());}self.check_borrow_access(pointer,true)?;if actual!=ty{return Err("Box assignment type mismatch".into());}self.operations.push(Op::HeapStore{pointer,value,ty});continue;}self.check_reference_access(n,true)?;let (pointer,ty,mutable,_)=self.deref_binding(n).copied().ok_or("unknown local reference or raw pointer dereference outside unsafe")?;if !mutable{return Err("cannot write through shared reference".into());}let (value,actual)=self.contextual(e,Some(ty))?;if actual!=ty{return Err("reference assignment type mismatch".into());}if self.heap_field_loans.contains_key(n){self.operations.push(Op::HeapStore{pointer,value,ty});}else{self.operations.push(Op::ReturnStore{pointer,offset:0,value});}}
+                Stmt::DerefAssign(n,e)=>{if let Some((pointer,ty,mutable))=self.box_binding(n){if ty==Type::Unit{return Err("whole aggregate Box assignment unsupported".into());}if !mutable{return Err("immutable Box".into());}self.check_borrow_access(pointer,true)?;let (value,actual)=self.contextual(e,Some(ty))?;if self.box_binding(n).map(|v|v.0)!=Some(pointer){return Err("Box moved during assignment".into());}self.check_borrow_access(pointer,true)?;if actual!=ty{return Err("Box assignment type mismatch".into());}self.operations.push(Op::HeapStore{pointer,value,ty});continue;}self.check_reference_access(n,true)?;let (pointer,ty,mutable,_)=self.deref_binding(n).copied().ok_or("unknown local reference or raw pointer dereference outside unsafe")?;if !mutable{return Err("cannot write through shared reference".into());}let (value,actual)=self.contextual(e,Some(ty))?;if actual!=ty{return Err("reference assignment type mismatch".into());}self.operations.push(Op::HeapStore{pointer,value,ty});}
                 Stmt::Compound(place,operator,expr)=>{
                     if self.projected_assignment(place,expr,Some(*operator))?{continue;}
                     // Primitive compound assignment evaluates RHS before the place.

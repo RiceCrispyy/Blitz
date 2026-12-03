@@ -137,3 +137,16 @@ Starting at `59d7b6c`, native boxed `#[repr(C)]` records now derive actual heap 
 A new Linux x86-64 regression covers nested `u8`, `u16`, `u32` and `bool` fields, return-through-function, compound assignment and mutable direct field reborrowing, optimized/unoptimized native execution and rustc behavioral comparison. A unit test checks actual byte offsets and alignment; negative tests reject alias conflicts and whole-aggregate or mutable packed-reference call paths that still use scalar-slot writes. Nine existing regression suites pass **177/177** (46 library, 2 casts, 16 CLI, 2 compound, 7 differential, 2 graph, 78 inference, 2 IR, 22 native). `cargo check --locked --offline` and optimized release build pass; executable version remains 0.4.47. Results are in `verification/repr-c-boxed-byte/`.
 
 **Scope limitation:** This is a native heap field access increment, not a general C ABI implementation. By-value records, static records, Rust-repr records and aggregate reference bundles retain their prior scalar-slot lowering. Packed whole-record references and mutable packed-field calls are rejected until byte width metadata can be propagated through reference parameter IR. No native Windows execution was performed.
+
+## Verified incremental milestone — typed indirect scalar stores across calls (2026-12-03)
+
+The production IR lowerer emits typed `HeapStore` for scalar dereference writes
+and projected scalar reference writes, replacing unchecked eight-byte
+`ReturnStore` on those paths. Mutable narrow-field references into byte-layout
+boxed repr(C) records may now be passed through function arguments safely,
+subject to existing mutability/borrow checks. Native optimized and unoptimized
+x86-64 execution and rustc differential result passed for `u8`/`u16` writes
+next to a `u32` field. Whole packed aggregate borrows still rejected. Nine
+serial regression suites **178/178 passed**; offline check and optimized
+release build passed; version remains `0.4.47`. Evidence in
+`verification/packed-call-20261203/`.

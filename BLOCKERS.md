@@ -75,3 +75,11 @@ representation attributes are rejected rather than ignored.
 ## Remaining native repr(C) memory/ABI limitations (2026-12-03)
 
 Byte-addressed boxed repr(C) scalar fields now execute on Linux x86-64, but the generic aggregate-reference ABI still exposes bundles of addresses with scalar-slot stores. The compiler conservatively rejects whole-record references to packed boxed repr(C) values and mutable packed-field arguments to functions to avoid eight-byte writes into neighboring byte fields. General by-value repr(C) calls, external C symbols, real alignment guarantees for all Rust representations, static byte-addressed aggregates and native Windows execution are not yet implemented. The next actionable task is a typed indirect store/reference ABI so checked narrow-field mutation can cross function boundaries safely.
+
+## Narrow scalar-reference call stores resolved (2026-12-03)
+
+The previous `repr(C)` packed mutable scalar field-call restriction was lifted
+after changing indirect scalar writes to typed-width `HeapStore`. Regression
+coverage demonstrates no collateral writes to neighboring fields. Packed
+whole-record references remain blocked pending a typed aggregate reference ABI.
+Windows native behavior and full C ABI interoperability remain unverified.

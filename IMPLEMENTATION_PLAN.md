@@ -87,3 +87,10 @@ programs until byte-addressed tests and rustc comparisons pass.
 - [x] Verify nested source-order layout, native Linux execution (current slot ABI), and rustc matching behavior.
 - [ ] Introduce byte-addressed record loads/stores; prove native x86-64 field offsets and alignment against C layout before enabling FFI.
 - [ ] Separate Linux SysV and Windows x64 by-value aggregate ABI lowering.
+
+## Next after typed scalar-reference stores
+
+Preserve the verified typed scalar write path and tackle the remaining
+byte-width/offset metadata for whole-aggregate references before enabling
+boxed repr(C) whole-record mutable borrows. Do not conflate internal
+scalar-slot aggregate bundles with external C ABI struct pointers.

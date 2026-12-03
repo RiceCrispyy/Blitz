@@ -106,3 +106,26 @@ not been executed; ARM64 remains maintenance-only.
 ## Verified boxed repr(C) native byte field lowering (2026-12-03)
 
 Continue from the new development commit after `59d7b6c`. The declaration-ordered `RecordByteLayout` now selects byte offsets for `Box<repr(C) Record>` allocation, field stores, loads and forwarding across `Box` calls. Existing non-boxed aggregates and Rust-repr Box records retain scalar slots. Direct packed-field compound updates and direct scalar mutable field borrows now use width-aware heap stores; potentially unsafe whole packed aggregate borrows and mutable field-reference calls are rejected. No C ABI for by-value struct arguments/returns is claimed. The new regression test `repr_c_boxed_record_byte_addressed_x86` verifies optimized/unoptimized Linux native results against rustc, including negative safety tests; the library offset test is `natural_offsets_match_packed_heap_field_storage`. Nine test suites pass 177/177, offline check and release build pass. See `verification/repr-c-boxed-byte/`. Run `PATH=/mnt/data/blitz-rust-local/bin:$PATH cargo check --locked --offline` and serial inference tests. Next: carry typed pointer storage width across function parameters/references, then byte-accurate static records and C ABI object/linking. Windows runtime remains unverified, ARM64 maintenance-only; version is still `0.4.47`.
+
+## Verified width-aware mutable scalar references across calls (2026-12-03)
+
+Starting from `7fae62c`, scalar `*reference = value` lowering now emits typed
+`HeapStore` for both stack and heap pointers; scalar projected-reference writes
+use the same typed store. Previously `ReturnStore` wrote an unconditional eight
+bytes, corrupting neighboring fields of byte-addressed boxed repr(C) records.
+The compiler now admits mutable scalar field-reference parameters from boxed
+repr(C) records, including direct arguments and named reborrows. Whole-record
+references remain rejected because aggregate address bundles retain a separate
+scalar-slot convention. No external C ABI compatibility is claimed.
+
+Test `repr_c_packed_scalar_mutable_call_stores_x86` validates `u8` and `u16`
+mutations across calls, unchanged adjacent `u32` bytes, optimized/unoptimized
+native x86-64 behavior and differential rustc result (42). Existing negative
+borrow-conflict and whole-record checks remain. All nine serial regression
+suites passed **178/178** (46 library, 2 casts, 16 CLI, 2 compound, 7
+ differential, 2 graph, 79 inference, 2 IR, 22 native). Offline Cargo check
+and release build passed; executable reports `blitz 0.4.47`. Logs:
+`verification/packed-call-20261203/`. Run these suites serially because
+parallel generated-executable tests can race. Next: validate borrowed scalar
+reference provenance across more complex control flow and implement typed
+aggregate reference bundles before relaxing whole-record restrictions.
