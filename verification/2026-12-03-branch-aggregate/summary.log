@@ -1,0 +1,10 @@
+Baseline: de34089
+Change: src/ir.rs declaration-site liveness, tests in src/ir.rs and tests/inference.rs
+Toolchain: rustc 1.85.1, cargo 1.85.1 via /mnt/data/rust-prefix/bin
+cargo check --locked --offline: PASS
+Targeted library and inference regression: PASS
+Full serial suites: lib 48, casts 2, cli 16, compound 2, differential 7, graph 2, inference 95, ir 2, native 22 = 196/196
+cargo build --locked --offline --release: PASS
+Executable: blitz 0.4.47
+Platforms: Linux native x86-64 optimized/unoptimized covered by targeted regression; Windows native not run; ARM64 not retested in this increment
+Scope: declaration binding is not falsely considered a previous loan use; initializer still keeps borrowed origins live

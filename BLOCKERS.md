@@ -141,3 +141,6 @@ Conditional `&mut *named_ref` arms now retain their parent loan and pass Linux x
 
 ## Terminal-branch liveness increment
 No compiler or regression blocker for this increment: all nine suites (194/194) and optimized release passed on Linux x86-64. Scope remains incomplete for general non-lexical lifetime inference, dynamic overlapping projections and Windows native execution. `cargo fmt` is not required for validation in the offline installation.
+
+## 2026-12-03 conditional aggregate liveness status
+No toolchain blocker: offline Rust/Cargo 1.85.1 build and tests pass. The new declaration-site liveness correction and nested terminating aggregate test pass (196/196). Remaining limitation: conservative branch-sensitive region solving, especially aliases that survive conditional joins; no claim of complete Rust NLL. Native Windows not yet executed. ARM64 feature expansion deferred by platform directive.

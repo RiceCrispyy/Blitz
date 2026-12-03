@@ -151,3 +151,6 @@ Preserve the now-verified conditional named scalar reborrow branch. Extend regio
 
 ## Continuation after terminal-branch liveness
 Preserve the verified terminating-arm loan handling. Next extend branch-sensitive liveness to projected aggregate reference origins and cases with nested terminating branches, without weakening conflict rejection on paths that reach a continuation. Keep Linux x86-64 and rustc behavioral comparisons as the acceptance gate; Windows native remains unverified, ARM64 maintenance-only.
+
+## Post-de34089 verified incremental work
+Completed nested terminating aggregate borrow regression and declaration-site liveness correction (196/196, offline check, release). Next: explicit path-sensitive generated/killed loan sets for aliases across conditional joins; preserve inherited origins and reject overlapping live mutable loans. Linux x86-64 is primary; Windows native remains unverified, ARM64 maintenance-only.

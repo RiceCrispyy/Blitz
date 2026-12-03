@@ -346,7 +346,11 @@ fn loan_block_terminates(statements:&[Stmt])->bool{
     })
 }
 fn loan_stmt(s:&Stmt,live:&mut HashSet<String>){match s{
-    Stmt::Let(n,_,e)|Stmt::LetMut(n,_,e)|Stmt::Assign(n,e)|Stmt::DerefAssign(n,e)|Stmt::FieldAssign(n,_,e)=>{loan_name(n,live);loan_expr(e,live);},
+    // A declaration creates its binding; it does not read an older loan with
+    // the same name. Only the initializer contributes live reference origins.
+    // This matters when computing per-arm liveness of nested conditionals.
+    Stmt::Let(_,_,e)|Stmt::LetMut(_,_,e)=>loan_expr(e,live),
+    Stmt::Assign(n,e)|Stmt::DerefAssign(n,e)|Stmt::FieldAssign(n,_,e)=>{loan_name(n,live);loan_expr(e,live);},
     Stmt::IndexAssign(n,v,e)=>{loan_name(n,live);for i in v{loan_expr(i,live);}loan_expr(e,live);},
     Stmt::Compound(a,_,b)=>{loan_expr(a,live);loan_expr(b,live);},
     Stmt::If(c,a,b)=>{loan_expr(c,live);for s in a.iter().chain(b){loan_stmt(s,live);}},
@@ -2123,4 +2127,17 @@ mod projected_loan_range_tests {
         assert!(overlaps(usize::MAX,2,0,4).is_err());
         assert!(overlaps(0,4,usize::MAX,2).is_err());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn conditional_loan_liveness_excludes_declaration_names() {
+    let mut live=HashSet::new();
+    loan_stmt(&Stmt::Let("new_reference".into(),None,Expr::Borrow("parent.inner.small".into(),false)),&mut live);
+    assert!(live.contains("parent"),"borrowed origin must remain live");
+    assert!(!live.contains("new_reference"),"new binding must not become a phantom prior use");
+    let mut nested=HashSet::new();
+    loan_stmt(&Stmt::If(Expr::Bool(true),vec![Stmt::Let("branch_reference".into(),None,Expr::Name("parent".into()))],vec![]),&mut nested);
+    assert!(nested.contains("parent"));
+    assert!(!nested.contains("branch_reference"));
 }

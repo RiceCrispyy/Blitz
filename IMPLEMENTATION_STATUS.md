@@ -237,3 +237,6 @@ Implemented owner-sensitive expiration of `$region$` reference entries in `src/i
 
 ## 2026-12-03 — Terminal-branch lifetime precision
 Verified: branch-sensitive continuation liveness for syntactically terminating conditional arms. Actual lowering in `src/ir.rs` is exercised by a new Linux x86-64 behavioral/differential test, including a negative continuing-path case. Cargo check, optimized release, and 194/194 regression tests pass. Version remains 0.4.47, with no release promotion. Full NLL/region inference and Windows native runtime remain outstanding.
+
+## 2026-12-03 — Conditional aggregate declaration liveness (verified development)
+Corrected `loan_stmt` to count only initializer uses of new `let`/`let mut` bindings, not the declaration target as a preexisting borrowed reference. Nested branch aggregate test covers three paths and rustc comparisons; library test checks liveness collection. Offline cargo check, optimized release (`blitz 0.4.47`), and 196/196 regression tests passed. Evidence: `verification/2026-12-03-branch-aggregate/`. No release promotion; full NLL and Windows native behavior remain unverified.
