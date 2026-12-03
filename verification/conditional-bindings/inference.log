@@ -1,0 +1,128 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.01s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+running 83 tests
+test aggregate_backward_constraints ... ok
+test aggregate_reborrowing_and_last_use ... ok
+test aggregate_reference_parameters ... warning: field `b` is never read
+ --> /tmp/blitz-aggregate-param-256252/ref.rs:1:19
+  |
+1 | struct Pair{a:i32,b:i32} fn update(p:&mut Pair,v:&mut [i32;2]){p.a+=2;v[1]+=4;} fn forward(p:&mut Pair,v:&mut [i32;2]){update(p,v);} fn r...
+  |        ----       ^
+  |        |
+  |        field in this struct
+  |
+  = note: `#[warn(dead_code)]` on by default
+
+warning: 1 warning emitted
+
+ok
+test aggregate_reference_returns ... warning: field `b` is never read
+ --> /tmp/blitz-aggregate-return-256252/ref.rs:1:19
+  |
+1 | struct Pair{a:i32,b:i32} fn update(p:&mut Pair)->&mut Pair{p.a+=2;p} fn array(v:&[i32;2])->&[i32;2]{return v;} fn answer()->i32{let mut p...
+  |        ----       ^
+  |        |
+  |        field in this struct
+  |
+  = note: `#[warn(dead_code)]` on by default
+
+warning: 1 warning emitted
+
+ok
+test aggregate_region_unions ... ok
+test array_parameters_execution ... ok
+test array_returns_execution ... ok
+test array_value_copies ... ok
+test borrowed_array_dynamic_bounds ... ok
+test borrowed_array_dynamic_indexing ... ok
+test bounded_raw_pointer_offsets ... ok
+test conditional_local_reference_origin_union_x86 ... ok
+test conditional_reference_return_regions_x86 ... ok
+test conditional_static_scalar_returns_cross_backend ... ok
+test contextual_inference_execution ... ok
+test contextual_ranges_and_conflicts ... ok
+test direct_borrowed_reference_call_dereference_x86 ... ok
+test direct_static_reference_call_dereference_x86 ... ok
+test explicit_and_repeated_arrays ... ok
+test explicit_lifetimes_and_projected_return_provenance ... ok
+test float_constant_execution ... ok
+test heap_allocation_foundations ... ok
+test isize_execution ... ok
+test later_scalar_constraints ... ok
+test lexical_scalar_reborrowing_and_disjoint_fields ... ok
+test local_raw_pointers ... ok
+test local_scalar_references ... ok
+test mixed_region_origins ... ok
+test module_constants_execution ... ok
+test module_float_constants_execution ... ok
+test module_static_parameter_provenance ... ok
+test module_static_storage_execution ... ok
+test module_wide_constants_execution ... ok
+test multidimensional_arrays ... ok
+test narrow_integer_edges ... ok
+test narrow_integer_execution ... ok
+test nested_local_record_assignment_x86 ... ok
+test nested_local_record_literal_x86 ... ok
+test nested_static_record_projection_x86 ... ok
+test owned_aggregate_box_borrowing ... ok
+test owned_aggregate_box_function_transfer ... ok
+test owned_box_balanced_conditional_moves ... ok
+test owned_box_function_transfer ... ok
+test owned_box_lexical_scope_and_loop_cleanup ... ok
+test owned_box_pointee_borrowing ... ok
+test owned_box_reassignment_and_aggregate_storage ... ok
+test owned_box_temporary_cleanup_and_nested_borrows ... warning: unused return value of `Box::<T>::new` that must be used
+ --> /tmp/blitz-box-temp-256252/ref.rs:1:163
+  |
+1 | ...er()->i32{let a=Box::new(21);let mut n=0;while n<4200{make();Box::new(1);n+=1;}combine(&*a,read(&*a))} fn main(){std::process::exit(an...
+  |                                                                 ^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_must_use)]` on by default
+help: use `let _ = ...` to ignore the resulting value
+  |
+1 | fn make()->Box<i32>{Box::new(1)} fn read(r:&i32)->i32{*r} fn combine(r:&i32,x:i32)->i32{*r+x} fn answer()->i32{let a=Box::new(21);let mut n=0;while n<4200{make();let _ = Box::new(1);n+=1;}combine(&*a,read(&*a))} fn main(){std::process::exit(answer());}
+  |                                                                                                                                                                   +++++++
+
+warning: 1 warning emitted
+
+ok
+test owned_heap_projection_safety_and_bounds ... ok
+test owned_scalar_boxes_move_and_drop ... ok
+test projected_reborrows_and_disjoint_loans ... ok
+test projected_scalar_borrows ... ok
+test raw_pointer_identity_and_lexical_scopes ... ok
+test raw_pointer_parameters ... ok
+test raw_pointer_returns ... ok
+test reconstructed_static_conditional_forwarding ... ok
+test record_calls_execution ... ok
+test record_copy_and_assignment ... ok
+test reference_function_parameters ... ok
+test reference_function_returns ... ok
+test region_union_mutable_reborrow_forwarding ... ok
+test repr_c_boxed_record_byte_addressed_x86 ... ok
+test repr_c_boxed_whole_record_reference_bundle_x86 ... ok
+test repr_c_nested_record_x86_regression ... ok
+test repr_c_nested_returned_field_region_x86 ... ok
+test repr_c_packed_scalar_mutable_call_stores_x86 ... ok
+test runtime_float_casts ... ok
+test runtime_float_execution ... ok
+test runtime_float_remainder_and_inference ... ok
+test runtime_wide_execution ... ok
+test scalar_last_use_loan_expiration ... ok
+test shared_regions_and_outlives_constraints ... ok
+test sized_heap_and_packed_scalar_storage ... ok
+test stack_arguments_execution ... ok
+test static_aggregate_parameters_execution ... ok
+test static_aggregate_return_execution ... ok
+test static_aggregate_storage_execution ... ok
+test static_direct_reads_use_persistent_storage ... ok
+test static_pages_are_read_only_in_arm_guest ... ok
+test static_wide_binary_storage_execution ... ok
+test static_wide_typed_reference_execution ... ok
+test tuple_execution ... ok
+test whole_local_aggregate_references_and_scoped_borrows ... ok
+test wide_constant_execution ... ok
+
+test result: ok. 83 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 33.03s
+

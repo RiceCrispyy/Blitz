@@ -107,3 +107,12 @@ aggregate field-reference returns and further negative ownership tests.
 
 ## Next after conditional reference return verification
 Implement region-safe conditional reference-valued local bindings with tracked origins and conservative rejection of incompatible or escaping loans. Verify Linux x86-64 optimized/unoptimized and rustc, then complete serial regressions before release promotion.
+
+## Completed increment: conditional local scalar-reference joins (2026-12-03)
+
+The compiler now supports `let r = if cond { a } else { b }` for named,
+compatible scalar references while retaining both parent borrow edges and
+scalar origins. Validation: Linux native optimized/unoptimized, rustc,
+negative type/mutability cases, all 182 regressions, offline Cargo check,
+release build. Next bounded task: direct `&place` conditional arms with
+conservative loan-union analysis and lifetime escape rejection.

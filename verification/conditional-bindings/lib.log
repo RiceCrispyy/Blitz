@@ -1,0 +1,54 @@
+   Compiling blitz v0.4.47 (/mnt/data/blitz-active)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.46s
+     Running unittests src/lib.rs (target/debug/deps/blitz-93c382f29f722e3e)
+
+running 46 tests
+test arm64::tests::arithmetic ... ok
+test arm64::tests::branches ... ok
+test arm64::tests::data_segments ... ok
+test arm64::tests::guest_write ... ok
+test arm64::tests::memory_bounds ... ok
+test arm64::tests::rejects ... ok
+test arm64::tests::relocated_elf ... ok
+test arm_codegen::arm_elf_executable ... ok
+test arm_codegen::arm_elf_object ... ok
+test arm_codegen::tests::control_flow_and_division ... ok
+test arm_codegen::tests::dynamic_arrays ... ok
+test arm_codegen::tests::known_encoding ... ok
+test arm_codegen::tests::leaf_arithmetic ... ok
+test arm_codegen::tests::rejects_unsupported ... ok
+test arm_codegen::tests::stack_calls ... ok
+test arm_codegen::unsigned_division_traps_and_elf ... ok
+test arm_codegen::wide_division_traps_and_arithmetic ... ok
+test discovery::tests::ambiguous_syntax_rejected ... ok
+test discovery::tests::escaped_space ... ok
+test frontend::tests::comments_calls ... ok
+test frontend::tests::invalid ... ok
+test frontend::tests::precedence ... ok
+test frontend::tests::repr_c_record_parsing ... ok
+test ir::record_storage_layout_tests::byte_layout_rejects_invalid_nested_paths ... ok
+test ir::record_storage_layout_tests::declaration_order_layout_keeps_nested_field_order_and_padding ... ok
+test ir::record_storage_layout_tests::declaration_order_layout_rejects_recursive_and_duplicate_records ... ok
+test ir::record_storage_layout_tests::declared_byte_layout_validation_is_used_by_compiler ... ok
+test ir::record_storage_layout_tests::invalid_nested_layouts_are_rejected ... ok
+test ir::record_storage_layout_tests::natural_byte_offsets_are_separate_from_internal_slots ... ok
+test ir::record_storage_layout_tests::nested_record_storage_offsets_are_aligned_and_ordered ... ok
+test ir::repr_c_boxed_byte_layout_tests::natural_offsets_match_packed_heap_field_storage ... ok
+test ir::tests::accept_unit_and_forward_calls ... ok
+test ir::tests::integer_spellings ... ok
+test ir::tests::lowering_calls_and_precedence ... ok
+test ir::tests::reject_bad_programs ... ok
+test ir::tests::repr_attributes_reject_unsupported_forms ... ok
+test ir::tests::repr_c_nested_layout_metadata ... ok
+test ir::unsigned_tests::unsigned_ranges_and_backend_guards ... ok
+test ir::usize_tests::pointer_sized_type_is_distinct_and_folds ... ok
+test ir::wide_tests::wide_ir_preserves_values_and_rejects_narrow_codegen ... ok
+test native::tests::elf_headers_and_relocations ... ok
+test native::tests::reject_undefined_external ... ok
+test optimizer::tests::fold_and_remove_dead ... ok
+test optimizer::tests::retain_calls_and_trapping_division ... ok
+test optimizer::tests::unsigned_folding_and_traps ... ok
+test optimizer::tests::wide_folding_and_traps ... ok
+
+test result: ok. 46 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+

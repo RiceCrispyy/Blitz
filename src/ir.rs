@@ -1157,6 +1157,36 @@ impl Lowerer<'_> {
                     }
                     if !declared.insert(name.clone()) || (!nested && (self.variables.contains_key(name)||self.aggregates.contains_key(name))){return Err(format!("duplicate binding '{name}'"));}
                     if self.references.contains_key(name)||self.references.contains_key(&format!("$raw${name}"))||self.aggregate_refs.contains_key(name)||((matches!(expr,Expr::Borrow(..))||matches!(expr,Expr::Call(c,_) if self.reference_returns.contains_key(c)||self.aggregate_returns.contains_key(c)))&&(self.variables.contains_key(name)||self.aggregates.contains_key(name))){return Err("reference shadowing unsupported".into());}
+                    // An unannotated conditional between named references keeps
+                    // every possible input loan alive.  The pointer is selected at
+                    // runtime, but its provenance is the union of both branches.
+                    if let Expr::If(condition, yes, no)=expr {
+                        if let (Expr::Name(left),Expr::Name(right))=(yes.as_ref(),no.as_ref()) {
+                            if let (Some(&(lp,lt,lm,lb)),Some(&(rp,rt,rm,rb)))=(self.references.get(left),self.references.get(right)) {
+                                if lt!=rt || lm!=rm {return Err("conditional reference type or mutability mismatch".into());}
+                                if matches!(stmt,Stmt::LetMut(..)){return Err("reference binding must be immutable".into());}
+                                if let Some(annotation)=ty {if reference_type(annotation)?!=Some((lt,lm)){return Err("conditional reference annotation mismatch".into());}}
+                                self.check_reference_access(left,lm)?;
+                                self.check_reference_access(right,rm)?;
+                                let (predicate,ct)=self.expression(condition)?;
+                                if ct!=Type::Bool{return Err("conditional reference condition must be bool".into());}
+                                let selected=self.assign();
+                                let otherwise=self.next_label;self.next_label+=1;
+                                let done=self.next_label;self.next_label+=1;
+                                self.operations.push(Op::BranchFalse{value:predicate,label:otherwise});
+                                self.operations.push(Op::Copy{id:selected,value:lp});
+                                self.operations.push(Op::Jump{label:done});
+                                self.operations.push(Op::Label{label:otherwise});
+                                self.operations.push(Op::Copy{id:selected,value:rp});
+                                self.operations.push(Op::Label{label:done});
+                                self.references.insert(name.clone(),(selected,lt,lm,lb));
+                                if lb!=rb {self.references.insert(format!("$aggregate${name}${rb}"),(selected,rt,rm,rb));}
+                                self.reborrows.insert(format!("$region${name}$0"),(left.clone(),lm));
+                                if left!=right {self.reborrows.insert(format!("$region${name}$1"),(right.clone(),rm));}
+                                continue;
+                            }
+                        }
+                    }
                     if let Expr::Call(callee,args)=expr {
                         if callee.starts_with("$pointer_"){
                             if matches!(stmt,Stmt::LetMut(..))||self.variables.contains_key(name)||self.aggregates.contains_key(name){return Err("pointer offset requires new immutable binding".into());}

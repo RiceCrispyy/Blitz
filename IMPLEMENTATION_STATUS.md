@@ -172,3 +172,12 @@ Remaining: region-sensitive return provenance through conditional function calls
 
 ## 2026-12-03 — Conditional non-static reference returns
 Verified increment after b9b8d5f: both conditional return arms are separately checked through existing scalar/aggregate reference return provenance rules, including two-input lifetime joins and nested boxed repr(C) projections. The static-return path remains guarded against conditional owned-value moves. Tests: `verification/conditional-return-region/`, 181/181 suite pass, Cargo offline check and optimized release pass; executable still 0.4.47. Windows untested; no general path-sensitive borrow checker claimed.
+
+## Conditional local reference binding join — verified 2026-12-03
+
+A narrow production path in `src/ir.rs` handles conditionals selecting between
+named compatible scalar references, retaining each source loan and both scalar
+origins. Added positive/negative native x86-64 and rustc regression coverage.
+`cargo check --locked --offline` and optimized release build passed; all nine
+suites passed 182/182 (individual differential reruns after a combined timeout).
+This is not general Rust NLL inference. See `verification/conditional-bindings/`.

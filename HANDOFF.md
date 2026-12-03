@@ -160,3 +160,25 @@ After `d0216d9`, named aggregate references passed to a reference-returning call
 From `b9b8d5f`, `src/ir.rs::emit_return` independently lowers and validates each arm of a conditional return when the function returns a non-static reference or aggregate reference. A returned reference can therefore be selected from multiple eligible named input regions or from nested `repr(C)` aggregate field projections, without discarding origin checks. Static-reference conditional returns deliberately retain the existing static-specific guarded lowering: the initial change mistakenly permitted a conditional Box move, caught by `reconstructed_static_conditional_forwarding` and repaired before acceptance.
 
 `tests/inference.rs::conditional_reference_return_regions_x86` exercises two-input lifetime joins, nested projected `&mut u16` returns from boxed records, optimized/unoptimized Linux x86-64, rustc comparisons, and invalid return origins/conditions. Regression suites in `verification/conditional-return-region/` pass 181/181 (library 46, casts 2, CLI 16, compound 2, differential 7, graph 2, inference 82, IR 2, native 22). Cargo check, optimized release and `blitz 0.4.47` version passed. This does not implement general NLL path-sensitive region inference or Windows runtime validation. Next prioritize safe conditional reference *binding* joins and finer-grained alias conflicts.
+
+## Verified conditional local reference binding join (2026-12-03)
+
+`src/ir.rs` now lowers `let selected = if condition { left } else { right };`
+when `left` and `right` are named, compatible local references. It emits a
+runtime pointer selection, checks both named sources for borrow access,
+retains a loan edge for **each** possible parent reference and preserves
+both underlying scalar origins for conflict validation. This is deliberately
+restricted to named scalar references; direct borrow expressions in the arms,
+aggregate reference bundles, and general path-sensitive lifetime joins remain
+unimplemented. Static-specific guarded lowering remains unchanged.
+
+`tests/inference.rs::conditional_local_reference_origin_union_x86` covers
+both selected arms on optimized/unoptimized native Linux x86-64, a rustc
+comparison, and incompatible type/mutability rejection. All nine suites passed
+in serial/bounded batches: library 46, casts 2, CLI 16, compound 2,
+differential 7 (individually), graph 2, inference 83, IR 2, native 22 =
+**182 passed, 0 failed**. The combined differential invocation exceeded its
+execution limit, then every test passed when run individually. Offline Cargo
+check and optimized release build passed; version remains 0.4.47. Logs are in
+`verification/conditional-bindings/`. Continue with safe direct-borrow arms
+and alias-origin retention, without weakening borrow restrictions.

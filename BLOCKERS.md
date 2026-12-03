@@ -97,3 +97,12 @@ remain unfinished. Existing ABI restrictions outside boxed aggregates remain.
 
 ## Conditional reference return follow-up (2026-12-03)
 Non-static `if` reference returns now validate their arms independently, but general `if` reference-valued *bindings*, precise NLL region joins, and alias-conflict propagation through arbitrary nested branches remain incomplete. Static conditional returns must continue to use their ownership-move protection. Native Windows validation remains unavailable.
+
+## Conditional local reference bindings — partial restriction resolved
+
+Conditional bindings selecting between two **named** scalar references now
+preserve both possible origins and the input reborrows. Conditional arms that
+create new borrows, dynamic aggregate reference bundles, and general lexical
+or path-sensitive region analysis remain unsupported. This is a verified
+subset, not a general borrowing implementation; Windows native execution
+remains unverified.

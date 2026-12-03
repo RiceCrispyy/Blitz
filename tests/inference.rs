@@ -1480,3 +1480,43 @@ fn conditional_reference_return_regions_x86() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn conditional_local_reference_origin_union_x86() {
+    let source = r#"fn run()->i32 {
+        let x=19;let y=23;
+        let a=&x;let b=&y;
+        let selected=if true { a } else { b };
+        *selected+23
+    }
+    fn main()->i32{run()}"#;
+    let dir=std::env::temp_dir().join(format!("blitz-conditional-binding-{}",std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let mut module=ir::compile_source(source).expect("conditional reference binding compiles");
+    for optimized in [false,true] {
+        if optimized {optimizer::optimize(&mut module);}
+        let exe=dir.join(if optimized {"optimized"}else{"unoptimized"});
+        fs::write(&exe,native::executable(&module).unwrap()).unwrap();
+        fs::set_permissions(&exe,fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
+    }
+    let alternate=source.replace("if true { a } else { b }", "if false { a } else { b }").replace("*selected+23", "*selected+19");
+    let mut alternate_module=ir::compile_source(&alternate).expect("alternate reference branch compiles");
+    for optimized in [false,true] {
+        if optimized {optimizer::optimize(&mut alternate_module);}
+        let exe=dir.join(if optimized {"alternate-optimized"} else {"alternate-unoptimized"});
+        fs::write(&exe,native::executable(&alternate_module).unwrap()).unwrap();
+        fs::set_permissions(&exe,fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
+    }
+    let reference=dir.join("reference.rs");
+    fs::write(&reference,source.replace("fn main()->i32{run()}","fn main(){std::process::exit(run());}")).unwrap();
+    let exe=dir.join("rustc");
+    assert!(Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&reference).arg("-o").arg(&exe).status().unwrap().success());
+    assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
+    for invalid in [
+        "fn main()->i32{let x=1i32;let y=2u32;let a=&x;let b=&y;let p=if true{a}else{b};0}",
+        "fn main()->i32{let mut x=1i32;let mut y=2i32;let a=&mut x;let b=&y;let p=if true{a}else{b};0}",
+    ]{assert!(ir::compile_source(invalid).is_err(),"{invalid}");}
+    fs::remove_dir_all(dir).unwrap();
+}
