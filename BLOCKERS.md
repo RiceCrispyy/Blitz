@@ -117,3 +117,6 @@ Narrow direct projected borrows are supported for named boxed `repr(C)` record f
 
 ## Nested conditional alias provenance remaining limitations (2026-12-03)
 The verified join now preserves inherited alternate allocation/offset loans through another named conditional scalar reference. Region analysis still uses conservative loan expiration, does not solve general non-lexical regions and does not permit arbitrary nested aggregate by-value aliasing. Windows behavioral execution is unavailable; native x86-64 Linux testing passed. No blocker for continuing incremental development.
+
+## Conditional-arm region analysis scope (2026-12-03)
+The current last-use expiration recognizes enclosing continuation references in nested `if` arms. Loops conservatively preserve enclosing reference loans because iterations repeat; precise loop liveness and general NLL/region solving remain open. No blocker prevents further Linux-first compiler implementation.

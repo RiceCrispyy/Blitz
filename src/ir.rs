@@ -1102,7 +1102,7 @@ impl Lowerer<'_> {
                 for key in temporary_borrows{self.references.remove(&key);self.heap_field_loans.remove(&key);}for key in temporary_reborrows{self.reborrows.remove(&key);}
                 Ok(inputs)
     }
-    fn statements(&mut self, statements:&[Stmt], nested:bool, branch:bool)->Result<(bool,HashMap<String,Option<(usize,Type,bool)>>),String>{
+    fn statements(&mut self, statements:&[Stmt], nested:bool, branch:bool, continuation:&HashSet<String>)->Result<(bool,HashMap<String,Option<(usize,Type,bool)>>),String>{
         let mut terminated=false;
         let mut declared=HashSet::new();
         let saved_protected=self.protected_boxes.clone();if nested&&!branch{self.protected_boxes.extend(self.boxes.keys().cloned());}
@@ -1112,7 +1112,16 @@ impl Lowerer<'_> {
         // binding. A loop/branch counts as a single indivisible outer statement.
         let mut last_use=HashMap::new();
         for (index,stmt) in statements.iter().enumerate(){let mut names=HashSet::new();loan_stmt(stmt,&mut names);for name in names{last_use.insert(name,index);}}
-        let persistent:HashSet<String>=if let Some((refs,aggregates,_,_,_))=&saved_refs{refs.keys().chain(aggregates.keys()).cloned().collect()}else{self.tail_loan_uses.clone()};
+        // A reference from an enclosing scope remains live only if the
+        // continuation can use it. Keeping every outer loan live throughout
+        // an if-arm incorrectly rejects mutations after the final use in
+        // that arm. Loops remain conservative because another iteration may
+        // reuse an outer reference.
+        let persistent:HashSet<String>=if let Some((refs,aggregates,_,_,_))=&saved_refs{
+            refs.keys().chain(aggregates.keys())
+                .filter(|name|continuation.contains(*name)||!self.loops.is_empty())
+                .cloned().collect()
+        }else{continuation.clone()};
         for (index,stmt) in statements.iter().enumerate() {
             let live=self.references.keys().chain(self.aggregate_refs.keys()).filter(|n|persistent.contains(*n)||last_use.get(*n).is_some_and(|i|*i>=index)).cloned().collect();
             self.expire_reference_loans(live);
@@ -1497,16 +1506,19 @@ impl Lowerer<'_> {
                     let otherwise=self.next_label;let end=otherwise+1;self.next_label+=2;
                     self.operations.push(Op::BranchFalse{value,label:otherwise});
                     let scope=self.variables.clone();let aggregates=self.aggregates.clone();
-                    let allow_merge=self.loops.is_empty();let (yes_ends,yes_boxes)=self.statements(yes,true,allow_merge)?;
+                    let allow_merge=self.loops.is_empty();
+                    let mut after=continuation.clone();
+                    for (name,&last) in &last_use {if last>index {after.insert(name.clone());}}
+                    let (yes_ends,yes_boxes)=self.statements(yes,true,allow_merge,&after)?;
                     self.variables=scope.clone();self.aggregates=aggregates.clone();
                     if !yes_ends{self.operations.push(Op::Jump{label:end});}
                     self.operations.push(Op::Label{label:otherwise});
-                    let (no_ends,no_boxes)=self.statements(no,true,allow_merge)?;
+                    let (no_ends,no_boxes)=self.statements(no,true,allow_merge,&after)?;
                     if allow_merge{if !yes_ends&&!no_ends&&yes_boxes!=no_boxes{return Err("conditional Box ownership states disagree".into());}if !yes_ends{self.boxes=yes_boxes;}else if !no_ends{self.boxes=no_boxes;}}
                     self.variables=scope;self.aggregates=aggregates;
                     self.operations.push(Op::Label{label:end});terminated=yes_ends&&no_ends;
                 }
-                Stmt::While(cond,body)=>{let start=self.next_label;let end=start+1;self.next_label+=2;self.operations.push(Op::Label{label:start});let (value,ty)=self.conditional_value(cond,None)?;if ty!=Type::Bool{return Err("while condition must be bool".into());}self.operations.push(Op::BranchFalse{value,label:end});let scope=self.variables.clone();let aggregates=self.aggregates.clone();self.loops.push((start,end,self.boxes.keys().cloned().collect()));let (returns,_)=self.statements(body,true,false)?;self.loops.pop();self.variables=scope;self.aggregates=aggregates;if !returns{self.operations.push(Op::Jump{label:start});}self.operations.push(Op::Label{label:end});}
+                Stmt::While(cond,body)=>{let start=self.next_label;let end=start+1;self.next_label+=2;self.operations.push(Op::Label{label:start});let (value,ty)=self.conditional_value(cond,None)?;if ty!=Type::Bool{return Err("while condition must be bool".into());}self.operations.push(Op::BranchFalse{value,label:end});let scope=self.variables.clone();let aggregates=self.aggregates.clone();self.loops.push((start,end,self.boxes.keys().cloned().collect()));let (returns,_)=self.statements(body,true,false,continuation)?;self.loops.pop();self.variables=scope;self.aggregates=aggregates;if !returns{self.operations.push(Op::Jump{label:start});}self.operations.push(Op::Label{label:end});}
                 Stmt::Break|Stmt::Continue=>{let (start,end,keep)=self.loops.last().cloned().ok_or("break or continue outside loop")?;self.free_boxes_except(&keep);self.operations.push(Op::Jump{label:if matches!(stmt,Stmt::Break){end}else{start}});terminated=true;}
                 Stmt::Return(expr)=>{self.emit_return(expr.as_ref())?;terminated=true;}
                 Stmt::Expr(Expr::Call(n,args)) if n=="drop" && !self.signatures.contains_key(n) && args.len()==1=>{let pointer=if self.aggregate_box_expr(&args[0]){self.aggregate_box_value(&args[0],None,None)?.0}else{self.owned_value(&args[0],None)?.0};self.operations.push(Op::HeapFree{pointer,size:None});},
@@ -1710,7 +1722,7 @@ fn lower_records(functions:&[Function],records:&HashMap<String,HashMap<String,Ty
         let return_pointer=if return_shapes[&f.name].is_empty()&&!record_returns.contains_key(&f.name)&&!aggregate_returns.contains_key(&f.name){None}else{let id=physical.len();physical.push(Type::Usize);operations.push(Op::Parameter{id,index:id});Some(id)};
         let static_aggregate_bindings:HashSet<String>=f.params.iter().enumerate().filter(|(i,_)|static_params.contains(&(f.name.clone(),*i))&&aggregate_params[&f.name][*i].is_some()).map(|(_,p)|p.0.clone()).collect();
         let projection_return_origin=reference_returns.get(&f.name).map(|v|region_origins.get(&f.name).cloned().unwrap_or_else(||vec![v.2])).unwrap_or_default().into_iter().filter(|i|aggregate_params[&f.name][*i].is_some()).map(|i|f.params[i].0.clone()).collect();let scalar_return_origin=reference_returns.get(&f.name).map(|v|region_origins.get(&f.name).cloned().unwrap_or_else(||vec![v.2])).unwrap_or_default().into_iter().filter_map(|i|references.get(&if raw_returns.contains(&f.name){format!("$raw${}",f.params[i].0)}else{f.params[i].0.clone()}).map(|r|r.0)).collect();let box_slots=boxes.iter().filter_map(|(n,v)|v.map(|b|(n.clone(),b))).collect();let mut tail_loan_uses=HashSet::new();if let Some(e)=&f.tail{loan_expr(e,&mut tail_loan_uses);}let mut l=Lowerer{statics,static_aggregate_bindings,static_aggregate_returns:&static_aggregate_returns,static_returns:&static_returns,static_params:&static_params,region_origins:&region_origins,scalar_return_origin,projection_return_origin,tail_loan_uses,box_layouts,box_slots,boxes,box_param_layouts:&box_param_layouts,box_return_layouts:&box_return_layouts,box_params:&box_params,box_returns:&box_returns,protected_boxes:HashSet::new(),aggregate_returns:&aggregate_returns,aggregate_origin:aggregate_returns.get(&f.name).map(|v|region_origins.get(&f.name).cloned().unwrap_or_else(||vec![v.2])).unwrap_or_default().into_iter().map(|i|f.params[i].0.clone()).collect(),aggregate_params:&aggregate_params,raw_returns:&raw_returns,raw_params:&raw_params,reference_returns:&reference_returns,record_params:&record_params,record_returns:&record_returns,return_pointer,return_shapes:&return_shapes,inferred:infer_locals(f,&inference_signatures,records,&inference_shapes,&inference_records)?,records,record_declarations,record_bytes,aggregates,signatures:&signatures,parameter_shapes:&parameter_shapes,name:&f.name,result,variables:scope,references,reborrows:HashMap::new(),heap_field_loans:HashMap::new(),aggregate_refs,reference_params:&reference_params,borrowing:aggregate_params.values().any(|v|v.iter().any(Option::is_some))||reference_params.values().any(|v|v.iter().any(Option::is_some))||has_borrows(&f.statements),next_id:physical.len(),next_label:0,loops:Vec::new(),operations};
-        let (terminated,_)=l.statements(&f.statements,false,false)?;
+        let initial_continuation=l.tail_loan_uses.clone();let (terminated,_)=l.statements(&f.statements,false,false,&initial_continuation)?;
         if terminated {
             if f.tail.is_some() {return Err(format!("function '{}': unreachable tail expression",f.name));}
         } else {

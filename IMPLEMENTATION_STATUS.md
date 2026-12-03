@@ -200,3 +200,9 @@ This is not general Rust NLL inference. See `verification/conditional-bindings/`
 - `tests/inference.rs`: three positive native x86-64 branch choices (each optimized/unoptimized and compared against rustc) plus four negative type/mutability/alias conflicts.
 - Verification: Cargo check passed; nine regression suites 185/185 passed; release build passed; executable `blitz 0.4.47`; logs in `verification/nested-alias-union/`.
 - Limitations: conservative lexical/statement loan handling rather than full NLL; no Windows native execution; no release version update.
+
+## 2026-12-03 — Conditional-arm last-use loan expiration (verified increment)
+- `src/ir.rs`: statement lowering now propagates enclosing-scope continuation uses into nested conditional arms. An outer reference is held live through a branch only when its enclosing continuation or remaining statements may use it; loans are otherwise expired after the arm's final use. Loops continue to hold outside references conservatively across iterations.
+- `tests/inference.rs::conditional_outer_loans_expire_after_last_branch_use_x86`: positive conditional/nested conditional cases executed in optimized and unoptimized Linux x86-64, with rustc comparisons; negative cases retain conflicting loans when later uses require them.
+- Verification: `cargo check --locked --offline`, all nine regression suites (186/186), optimized release build and version (`blitz 0.4.47`) passed. Logs: `verification/branch-loan-20261203/`.
+- Limitations: statement-scoped approximation, not complete non-lexical region analysis. Windows native execution remains unverified. Version unchanged.

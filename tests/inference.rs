@@ -1647,3 +1647,40 @@ fn nested_conditional_named_projected_borrow_x86() {
     ] {assert!(ir::compile_source(&invalid).is_err(),"invalid nested projected alias accepted");}
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn conditional_outer_loans_expire_after_last_branch_use_x86() {
+    // An enclosing loan is no longer active once it is last used inside an
+    // arm and cannot be used by the remainder of the enclosing block.
+    let prefix = "fn run(flag:bool)->i32{";
+    let bodies = [
+        "let mut x=19;let r=&mut x;if flag{*r+=2;x+=21;}else{*r+=2;x+=21;}x",
+        "let mut x=19;let r=&mut x;if flag{*r+=2;x+=21;}else{x+=23;}x",
+        "let mut x=19;let r=&mut x;if flag{if true{*r+=2;x+=21;}}else{*r+=2;x+=21;}x",
+    ];
+    let dir=std::env::temp_dir().join(format!("blitz-branch-loan-{}",std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    for (i,body) in bodies.iter().enumerate() {
+        let source=format!("{prefix}{body}}}fn main()->i32{{run(true)}}");
+        let mut module=ir::compile_source(&source).unwrap_or_else(|e|panic!("case {i}: {e}"));
+        for optimized in [false,true] {
+            if optimized { optimizer::optimize(&mut module); }
+            let output=dir.join(format!("case-{i}-{optimized}"));
+            fs::write(&output,native::executable(&module).unwrap()).unwrap();
+            fs::set_permissions(&output,fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!(Command::new(&output).status().unwrap().code(),Some(42),"case {i}");
+        }
+        let reference=dir.join(format!("case-{i}.rs"));
+        fs::write(&reference,format!("{prefix}{body}}}fn main(){{std::process::exit(run(true));}}" )).unwrap();
+        let reference_output=dir.join(format!("case-{i}-rustc"));
+        assert!(Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&reference).arg("-o").arg(&reference_output).status().unwrap().success(),"rustc case {i}");
+        assert_eq!(Command::new(&reference_output).status().unwrap().code(),Some(42));
+    }
+    for body in [
+        "let mut x=19;let r=&mut x;if true{*r+=2;x+=21;}else{}*r",
+        "let mut x=19;let r=&mut x;if true{*r+=2;x+=21;}else{*r+=2;}*r",
+    ] {
+        assert!(ir::compile_source(&format!("{prefix}{body}}}fn main()->i32{{run(true)}}")).is_err(),"accepted live conflicting loan: {body}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

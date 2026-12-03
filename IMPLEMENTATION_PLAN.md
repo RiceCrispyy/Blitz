@@ -127,3 +127,6 @@ Extend region-safe conditional reference joining to named projected reborrows (i
 
 ## Next incremental borrowing capability
 Extend conservative join-origin accounting to additional reborrow forms and verify that alternate loans expire consistently after their final use. Do not treat this as a complete region solver. Implement and compare on Linux x86-64 before considering Windows ABI changes; preserve existing ARM64 behavior.
+
+## Following conditional-arm last-use verification (2026-12-03)
+Next implement and test aggregate alias region joins that preserve both branch origins and detect conflicts with live nested projected references. Preserve conservative loop lifetimes until iteration-aware safety is established. The verified conditional-arm last-use change is recorded in `IMPLEMENTATION_STATUS.md` and `HANDOFF.md`.
