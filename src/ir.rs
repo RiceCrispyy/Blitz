@@ -1789,7 +1789,8 @@ impl Lowerer<'_> {
                         // Nested control-flow joins require a reference-value phi and
                         // predecessor-specific region sets. Reject them until that
                         // lowering exists, rather than silently forgetting origins.
-                        if nested && (!branch || !self.loops.is_empty()){return Err("reference reassignment inside loops requires loop-carried region-value joins".into());}
+                        // Loop-body transfers are joined back into the header below; branch
+                        // transfers use the same predecessor-origin join as outer ifs.
                         if self.reborrows.iter().any(|(child,(parent,_))| parent==name && child!=name){
                             return Err("cannot reassign reference while a child reborrow remains live".into());
                         }
@@ -1867,7 +1868,7 @@ impl Lowerer<'_> {
                     let no_after=if no_effects.reaches_continuation {after.clone()} else {HashSet::new()};
                     let (no_ends,no_boxes)=self.statements(no,true,allow_merge,&no_after)?;
                     let no_references=self.branch_reference_state.take();
-                    if allow_merge && self.loops.is_empty(){
+                    {
                         // Each arm lowered its pointer writes into the same stable
                         // binding slot. Only the compile-time provenance must be
                         // merged. Retain every feasible origin, including parent
@@ -1938,7 +1939,48 @@ impl Lowerer<'_> {
                     backedge.retain(|name| self.references.contains_key(name)
                         || self.aggregate_refs.contains_key(name));
                     self.loops.push((start,end,self.boxes.keys().cloned().collect()));
-                    let (returns,_)=self.statements(body,true,false,&backedge)?;self.loops.pop();self.variables=scope;self.aggregates=aggregates;if !returns{self.operations.push(Op::Jump{label:start});}self.operations.push(Op::Label{label:end});}
+                    let incoming_refs=self.references.clone();
+                    let incoming_parents=self.reborrows.clone();
+                    let incoming_offsets=self.heap_field_loans.clone();
+                    let (returns,_)=self.statements(body,true,false,&backedge)?;
+                    let body_state=self.branch_reference_state.take();
+                    self.loops.pop();
+                    // The loop can execute zero or many times. Preserve the
+                    // header's incoming provenance along with every origin
+                    // reachable on an iteration's backedge. Keep runtime
+                    // pointer values in their stable binding slots.
+                    if let Some((body_refs,body_parents,body_offsets))=body_state {
+                        for name in self.mutable_reference_bindings.clone() {
+                            let Some(&(slot,ty,writable,_))=incoming_refs.get(&name) else {continue};
+                            let mut origins=Vec::new();
+                            for (refs,parents,offsets) in [(&incoming_refs,&incoming_parents,&incoming_offsets),(&body_refs,&body_parents,&body_offsets)] {
+                                if let Some(&(_,t,m,o))=refs.get(&name) {
+                                    if t!=ty||m!=writable{return Err("loop-carried reference type mismatch".into());}
+                                    origins.push((o,parents.get(&name).cloned(),offsets.get(&name).copied()));
+                                }
+                                for (key,&(_,t,m,o)) in refs {
+                                    if key.starts_with(&format!("$aggregate${name}$")) && t==ty && m==writable {
+                                        origins.push((o,None,None));
+                                    }
+                                }
+                            }
+                            if let Some((first,_,_))=origins.first(){self.references.insert(name.clone(),(slot,ty,writable,*first));}
+                            self.reborrows.remove(&name);
+                            self.heap_field_loans.remove(&name);
+                            let shared_offset=origins.first().and_then(|o|o.2);
+                            if shared_offset.is_some()&&origins.iter().all(|o|o.2==shared_offset){
+                                self.heap_field_loans.insert(name.clone(),shared_offset.unwrap());
+                            }
+                            for (i,(origin,parent,_)) in origins.into_iter().enumerate(){
+                                self.references.insert(format!("$aggregate${name}$loop{start}_{i}"),(slot,ty,writable,origin));
+                                if let Some((parent,m))=parent{
+                                    self.reborrows.insert(format!("$region${name}$loop{start}_{i}"),(parent,m));
+                                }
+                            }
+                        }
+                    }
+                    self.variables=scope;self.aggregates=aggregates;
+                    if !returns{self.operations.push(Op::Jump{label:start});}self.operations.push(Op::Label{label:end});}
                 Stmt::Break|Stmt::Continue=>{let (start,end,keep)=self.loops.last().cloned().ok_or("break or continue outside loop")?;self.free_boxes_except(&keep);self.operations.push(Op::Jump{label:if matches!(stmt,Stmt::Break){end}else{start}});terminated=true;}
                 Stmt::Return(expr)=>{self.emit_return(expr.as_ref())?;terminated=true;}
                 Stmt::Expr(Expr::Call(n,args)) if n=="drop" && !self.signatures.contains_key(n) && args.len()==1=>{let pointer=if self.aggregate_box_expr(&args[0]){self.aggregate_box_value(&args[0],None,None)?.0}else{self.owned_value(&args[0],None)?.0};self.operations.push(Op::HeapFree{pointer,size:None});},
@@ -1949,7 +1991,7 @@ impl Lowerer<'_> {
         if !nested{self.expire_reference_loans(self.tail_loan_uses.clone());}
         let exit_boxes=self.boxes.iter().filter(|(n,_)|saved_boxes.as_ref().is_none_or(|b|b.contains_key(*n))).map(|(n,v)|(n.clone(),*v)).collect();
         if let Some(boxes)=saved_boxes{if !terminated{self.free_boxes_except(&boxes.keys().cloned().collect());}self.boxes=boxes;}if let Some(slots)=saved_box_slots{self.box_slots=slots;}if let Some(layouts)=saved_box_layouts{self.box_layouts=layouts;}
-        if nested && branch {
+        if nested && (branch || !self.loops.is_empty()) {
             self.branch_reference_state=Some((self.references.clone(),self.reborrows.clone(),self.heap_field_loans.clone()));
         }
         if let Some(mutables)=saved_mutable_refs{self.mutable_reference_bindings=mutables;}

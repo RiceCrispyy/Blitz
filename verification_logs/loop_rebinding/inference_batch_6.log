@@ -1,0 +1,79 @@
+
+running 1 test
+test region_union_mutable_reborrow_forwarding ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 103 filtered out; finished in 0.31s
+
+
+running 1 test
+test repeatedly_joined_projected_aliases_keep_unique_origins_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 103 filtered out; finished in 0.19s
+
+
+running 1 test
+test repr_c_boxed_record_byte_addressed_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 103 filtered out; finished in 0.10s
+
+
+running 1 test
+test repr_c_boxed_whole_record_reference_bundle_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 103 filtered out; finished in 0.09s
+
+
+running 1 test
+test repr_c_nested_record_x86_regression ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 103 filtered out; finished in 0.08s
+
+
+running 1 test
+test repr_c_nested_returned_field_region_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 103 filtered out; finished in 0.14s
+
+
+running 1 test
+test repr_c_packed_scalar_mutable_call_stores_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 103 filtered out; finished in 0.09s
+
+
+running 1 test
+test runtime_float_casts ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 103 filtered out; finished in 0.10s
+
+
+running 1 test
+test runtime_float_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 103 filtered out; finished in 0.09s
+
+
+running 1 test
+test runtime_float_remainder_and_inference ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 103 filtered out; finished in 0.11s
+
+
+running 1 test
+test runtime_wide_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 103 filtered out; finished in 0.15s
+
+
+running 1 test
+test scalar_last_use_loan_expiration ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 103 filtered out; finished in 0.73s
+
+
+running 1 test
+test shared_regions_and_outlives_constraints ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 103 filtered out; finished in 1.60s
+
+PASSED 13 / 104

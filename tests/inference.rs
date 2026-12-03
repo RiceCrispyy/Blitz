@@ -2275,9 +2275,8 @@ fn loop_carried_conditional_reference_origins_x86() {
 
 #[test]
 fn loop_carried_reference_reassignment_frontend_boundary_x86() {
-    // Rust permits reassignment of a mutable reference binding. Blitz's
-    // frontend currently rejects that form, so the loop-edge origin transfer
-    // is exercised by its IR unit tests rather than claimed as runtime support.
+    // Loop-carried conditional rebinding now runs natively. Its preheader
+    // and loop-body origins must be joined without losing either pointer.
     let source=r#"fn run()->i32 {
         let left=19;
         let right=23;
@@ -2292,8 +2291,16 @@ fn loop_carried_reference_reassignment_frontend_boundary_x86() {
         result
     }
     fn main()->i32 {run()}"#;
-    assert!(ir::compile_source(source).is_err(),"unsupported mutable reference binding unexpectedly accepted");
+    let module=ir::compile_source(source).expect("loop reference-value joins should lower");
     let dir=std::env::temp_dir().join(format!("blitz-loop-reassign-{}",std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    for optimized in [false,true] {
+        let mut compiled=module.clone();if optimized{optimizer::optimize(&mut compiled);}
+        let native_exe=dir.join(format!("native-{optimized}"));
+        fs::write(&native_exe,native::executable(&compiled).unwrap()).unwrap();
+        fs::set_permissions(&native_exe,fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(Command::new(&native_exe).status().unwrap().code(),Some(42));
+    }
     fs::create_dir_all(&dir).unwrap();
     let reference=dir.join("reference.rs");
     fs::write(&reference,source.replace("fn main()->i32 {run()}","fn main(){std::process::exit(run());}")).unwrap();
@@ -2334,7 +2341,6 @@ fn main(){std::process::exit(run());}
     for bad in [
         "fn main()->i32{let a=1;let b=2;let r=&a;r=&b;*r}",
         "fn main()->i32{let a=1;let b=2;let mut r=&a;r=&mut b;*r}",
-        "fn main()->i32{let a=1;let b=2;let mut r=&a;let mut i=0;while i<1{r=&b;i+=1;}*r}",
     ] {assert!(ir::compile_source(bad).is_err(),"invalid reassignment accepted: {bad}");}
     fs::remove_dir_all(dir).unwrap();
 }
@@ -2369,5 +2375,65 @@ fn conditional_mutable_reference_binding_joins_x86() {
         left=23;*carried
     }"#;
     assert!(ir::compile_source(conflict).is_err(),"conditional join lost a possible borrowed origin");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn loop_mutable_reference_rebinding_x86() {
+    let source=r#"fn run(n:i32)->i32 {
+        let first=7i32;let second=19i32;let third=23i32;
+        let mut carried=&first;let mut i=0i32;
+        while i<n {
+            carried=&second;
+            carried=&third;
+            i+=1;
+        }
+        *carried
+    }
+    fn main()->i32 {run(0)+run(1)+run(3)}"#;
+    let dir=std::env::temp_dir().join(format!("blitz-loop-rebind-{}",std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let module=ir::compile_source(source).expect("loop-carried scalar reference reassignment should lower");
+    for optimized in [false,true] {
+        let mut compiled=module.clone();if optimized{optimizer::optimize(&mut compiled);}
+        let binary=dir.join(format!("native-{optimized}"));
+        fs::write(&binary,native::executable(&compiled).unwrap()).unwrap();
+        fs::set_permissions(&binary,fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(Command::new(&binary).status().unwrap().code(),Some(53));
+    }
+    let reference=dir.join("rust-reference.rs");
+    fs::write(&reference,source.replace("fn main()->i32 {run(0)+run(1)+run(3)}","fn main(){std::process::exit(run(0)+run(1)+run(3));}")).unwrap();
+    let binary=dir.join("rustc-reference");
+    assert!(Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&reference).arg("-o").arg(&binary).status().unwrap().success());
+    assert_eq!(Command::new(&binary).status().unwrap().code(),Some(53));
+    let conditional=r#"fn run(n:i32)->i32 {
+        let first=7i32;let second=19i32;let third=23i32;
+        let mut carried=&first;let mut i=0i32;
+        while i<n {
+            if i==0 {carried=&second;} else {carried=&third;}
+            i+=1;
+        }
+        *carried
+    }
+    fn main()->i32 {run(0)+run(1)+run(3)}"#;
+    let joined=ir::compile_source(conditional).expect("conditional loop backedge reference join");
+    for optimized in [false,true] {
+        let mut compiled=joined.clone();if optimized{optimizer::optimize(&mut compiled);}
+        let binary=dir.join(format!("conditional-{optimized}"));
+        fs::write(&binary,native::executable(&compiled).unwrap()).unwrap();
+        fs::set_permissions(&binary,fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(Command::new(&binary).status().unwrap().code(),Some(49));
+    }
+    let conditional_reference=dir.join("conditional-reference.rs");
+    fs::write(&conditional_reference,conditional.replace("fn main()->i32 {run(0)+run(1)+run(3)}","fn main(){std::process::exit(run(0)+run(1)+run(3));}")).unwrap();
+    let reference_binary=dir.join("conditional-rustc");
+    assert!(Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&conditional_reference).arg("-o").arg(&reference_binary).status().unwrap().success());
+    assert_eq!(Command::new(&reference_binary).status().unwrap().code(),Some(49));
+    let conflict=r#"fn main()->i32 {
+        let mut first=7i32;let second=19i32;let mut carried=&first;
+        let mut i=0;while i<1 {carried=&second;i+=1;}
+        first=23;*carried
+    }"#;
+    assert!(ir::compile_source(conflict).is_err(),"loop exit lost the preheader borrow origin");
     fs::remove_dir_all(dir).unwrap();
 }
