@@ -69,3 +69,17 @@ Continue from the latest committed development branch, preserving earlier source
 ## Recursive internal aggregate storage descriptor continuation (2026-12-03)
 
 Starting from `0b2babc`, `src/ir.rs` now creates a recursive record storage tree and checked aligned offsets for scalar leaves, reusing the descriptor in `record_leaf_layout` and `box_layout`. This is an internal 8-byte-per-leaf convention, not external Rust ABI correctness. Newly added unit tests assert deterministic offsets, 8-byte alignment, consistency with boxed record layout, and rejection of malformed/conflicting nested paths. Targeted Linux x86-64 nested record construction, assignment and static projection tests pass. See `verification/recursive-storage-layout/` for suite results. Continue by introducing distinct ABI byte layout descriptors and replacing aggregate `HeapStore` allocation sizes without disturbing the existing slot convention.
+
+## Byte-addressed layout descriptor continuation (2026-12-03)
+
+The recursive storage layout still backs actual local/static/boxed scalar slots.
+Its production validation path additionally builds a separate checked natural-byte
+layout (`record_byte_layout`) with recursive alignment and tail padding.
+The new descriptor is *not* an externally observable Rust ABI layout and must not
+replace runtime offsets until declaration order, repr and ABI codegen are handled.
+Both representations are tested; see `verification/byte-layout-descriptor/`.
+All nine suites passed 168/168, offline Cargo check and optimized release passed;
+reported version remains `blitz 0.4.47`. Continue by recording declaration-order
+field metadata (not alphabetic BTreeMap order) and then verified byte-addressed
+record loads/stores on native Linux x86-64. Windows remains unverified.
+Activate PATH=/mnt/data/blitz-rust-local/bin:$PATH in this container.

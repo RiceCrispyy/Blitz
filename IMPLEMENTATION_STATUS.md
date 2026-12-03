@@ -86,3 +86,20 @@ Frontend assignment parsing accepts multi-component dotted destinations. IR lowe
 ## Recursive internal record storage descriptor (2026-12-03)
 
 The development branch introduces `RecordStorageNode` and `RecordStorageLayout` in `src/ir.rs`. It builds a recursively nested, deterministic field tree from the previously flattened record declarations; computes checked internal scalar-slot offsets, total storage size and alignment; and rejects malformed or conflicting field paths. Both static-record reference layout and boxed-record layout use the same checked descriptor rather than independent offset rules. This internal storage convention remains **8 bytes per scalar slot**, and is **not** yet the Rust ABI or a general byte-accurate `repr(C)` layout. The next step is to represent natural scalar widths, padding and target ABI rules while preserving the existing slot-based call convention during migration. Unit and targeted nested-record tests cover the new descriptor. Verification logs are in `verification/recursive-storage-layout/`.
+
+## Natural-byte aggregate descriptor increment (2026-12-03)
+
+The production record leaf-layout boundary now also validates a separate recursive
+byte-addressed descriptor. `RecordByteLayout` in `src/ir.rs` computes natural
+scalar sizes/alignments (1/2/4/8 bytes), recursively aligned nested records,
+and checked field offsets and tail padding. It does **not** change the existing
+8-byte-per-scalar-slot runtime representation, and cannot be used as a Rust ABI
+layout: declaration order and repr attributes are not retained in the current
+frontend. Follow-up work must preserve source field order, support repr attributes,
+and migrate loads/stores/calls only alongside corresponding ABI tests.
+
+Verification: `cargo check --locked --offline`, targeted four layout tests,
+nine regression suites (168/168), `cargo build --release --locked --offline`,
+and executable version `blitz 0.4.47` passed. Logs:
+`verification/byte-layout-descriptor/`. The combined regression invocation
+timed out during graph; graph and remaining suites passed independently.

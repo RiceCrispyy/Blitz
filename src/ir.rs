@@ -127,8 +127,76 @@ fn record_storage_layout(name:&str,records:&HashMap<String,HashMap<String,Type>>
     if leaves.len()>256{return Err("aggregate exceeds 256 slots".into());}
     Ok(RecordStorageLayout{leaves,size,align:8})
 }
+// A separate byte-addressed descriptor for future platform ABI lowering. It
+// deliberately does not replace Blitz's existing eight-byte register slots:
+// the current frontend records nested field names, but not source declaration
+// order or repr attributes, so these offsets must not be exposed as Rust ABI.
+#[derive(Debug, PartialEq, Eq)]
+struct RecordByteLayout {
+    leaves: HashMap<String,(usize,Type)>,
+    size: usize,
+    align: usize,
+}
+fn scalar_byte_layout(ty:Type)->Result<(usize,usize),String>{
+    match ty {
+        Type::I8|Type::U8|Type::Bool=>Ok((1,1)),
+        Type::I16|Type::U16=>Ok((2,2)),
+        Type::I32|Type::U32|Type::F32=>Ok((4,4)),
+        Type::I64|Type::U64|Type::Isize|Type::Usize|Type::F64=>Ok((8,8)),
+        Type::Unit=>Err("unit record leaf unsupported".into()),
+    }
+}
+fn record_byte_node(node:&RecordStorageNode,prefix:&str,base:usize,out:&mut HashMap<String,(usize,Type)>)->Result<(usize,usize),String>{
+    if let Some(ty)=node.scalar {
+        if !node.children.is_empty(){return Err("conflicting nested record fields".into());}
+        let (size,align)=scalar_byte_layout(ty)?;
+        let at=align_storage(base,align)?;
+        if out.insert(prefix.to_string(),(at,ty)).is_some(){return Err("duplicate record leaf".into());}
+        return Ok((at.checked_add(size).ok_or("aggregate byte layout overflow")?,align));
+    }
+    if node.children.is_empty(){return Err("empty nested record layout".into());}
+    // Each nested record starts at its own alignment; its tail padding is
+    // applied before the next sibling, not only at the outermost level.
+    let mut cursor=base;
+    let mut max_align=1;
+    for (name,child) in &node.children {
+        let field=if prefix.is_empty(){name.clone()}else{format!("{prefix}.{name}")};
+        let child_align=record_byte_alignment(child)?;
+        cursor=align_storage(cursor,child_align)?;
+        let (end,align)=record_byte_node(child,&field,cursor,out)?;
+        max_align=max_align.max(align);
+        cursor=end;
+    }
+    Ok((align_storage(cursor,max_align)?,max_align))
+}
+fn record_byte_alignment(node:&RecordStorageNode)->Result<usize,String>{
+    if let Some(ty)=node.scalar{return Ok(scalar_byte_layout(ty)?.1);}
+    if node.children.is_empty(){return Err("empty nested record layout".into());}
+    node.children.values().try_fold(1,|a,child|Ok(a.max(record_byte_alignment(child)?)))
+}
+fn record_byte_layout(name:&str,records:&HashMap<String,HashMap<String,Type>>)->Result<RecordByteLayout,String>{
+    let fields=records.get(name).ok_or("unknown record layout")?;
+    if fields.is_empty()||fields.len()>256{return Err("invalid record layout".into());}
+    let mut root=RecordStorageNode::default();
+    for (path,ty) in fields {
+        let mut node=&mut root;
+        for component in path.split('.') {
+            if component.is_empty()||node.scalar.is_some(){return Err("invalid nested record field".into());}
+            node=node.children.entry(component.to_string()).or_default();
+        }
+        if node.scalar.replace(*ty).is_some()||!node.children.is_empty(){return Err("conflicting nested record fields".into());}
+    }
+    let mut leaves=HashMap::new();
+    let (size,align)=record_byte_node(&root,"",0,&mut leaves)?;
+    if leaves.len()>256{return Err("aggregate exceeds 256 slots".into());}
+    Ok(RecordByteLayout{leaves,size,align})
+}
 fn record_leaf_layout(name:&str,records:&HashMap<String,HashMap<String,Type>>)->Result<HashMap<String,(usize,Type)>,String>{
     let layout=record_storage_layout(name,records)?;
+    // Validate the future byte-addressed representation at the same boundary.
+    // This does not alter the current internal scalar-slot lowering.
+    let bytes=record_byte_layout(name,records)?;
+    if bytes.size==0||bytes.size>256*8||bytes.size%bytes.align!=0{return Err("invalid record byte layout".into());}
     if layout.size>256*8||layout.size%layout.align!=0{return Err("invalid record storage size or alignment".into());}
     Ok(layout.leaves)
 }
@@ -1667,6 +1735,45 @@ mod record_storage_layout_tests {
         assert_eq!(layout.leaves["tail"],(24,Type::I64));
         let Aggregate::Record(boxed,_,_)=box_layout("Box<Outer>",&records).unwrap().unwrap() else{panic!("expected record")};
         assert_eq!(boxed,layout.leaves);
+    }
+    #[test]
+    fn natural_byte_offsets_are_separate_from_internal_slots() {
+        let mut records=HashMap::new();
+        records.insert("Outer".into(),HashMap::from([
+            ("tail".into(),Type::I64),
+            ("middle.z".into(),Type::U8),
+            ("middle.a.value".into(),Type::I16),
+            ("head".into(),Type::Bool),
+        ]));
+        let slots=record_storage_layout("Outer",&records).unwrap();
+        let bytes=record_byte_layout("Outer",&records).unwrap();
+        assert_eq!((slots.size,slots.align),(32,8));
+        assert_eq!((bytes.size,bytes.align),(16,8));
+        assert_eq!(bytes.leaves["head"],(0,Type::Bool));
+        assert_eq!(bytes.leaves["middle.a.value"],(2,Type::I16));
+        assert_eq!(bytes.leaves["middle.z"],(4,Type::U8));
+        assert_eq!(bytes.leaves["tail"],(8,Type::I64));
+        // Nested record's trailing padding is included before following fields.
+        records.insert("Trailing".into(),HashMap::from([
+            ("a.x".into(),Type::I32),
+            ("a.y".into(),Type::U8),
+            ("b".into(),Type::U8),
+        ]));
+        let trailing=record_byte_layout("Trailing",&records).unwrap();
+        assert_eq!((trailing.size,trailing.align),(12,4));
+        assert_eq!(trailing.leaves["b"].0,8);
+    }
+    #[test]
+    fn byte_layout_rejects_invalid_nested_paths() {
+        let mut records=HashMap::new();
+        for (name,fields) in [
+            ("collision",vec![("a",Type::I32),("a.b",Type::U8)]),
+            ("empty",vec![("a..b",Type::I32)]),
+            ("unit",vec![("a",Type::Unit)]),
+        ] {
+            records.insert(name.into(),fields.into_iter().map(|(k,t)|(k.into(),t)).collect());
+            assert!(record_byte_layout(name,&records).is_err(),"{name}");
+        }
     }
     #[test]
     fn invalid_nested_layouts_are_rejected() {

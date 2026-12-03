@@ -73,3 +73,10 @@ Implement non-static call-result dereferencing only after deriving and validatin
 - [x] Reject nominally incompatible nested records, missing/duplicate fields and wrong scalar shapes.
 - [x] Verify unoptimized/optimized Linux native execution, rustc comparison, all 163 regression functions and offline optimized build.
 - [ ] Support safe assignment to nested local record sub-records and add general alignment-aware recursive layout descriptors.
+
+## Next ABI layout task
+
+Retain source declaration order and supported repr metadata in record declarations,
+then map the checked natural-byte descriptor to native loads, stores, and argument
+passing in an incrementally testable path. Preserve scalar-slot lowering for old
+programs until byte-addressed tests and rustc comparisons pass.

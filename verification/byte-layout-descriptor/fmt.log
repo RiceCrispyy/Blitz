@@ -1,0 +1,6 @@
+error: no such command: `fmt`
+
+	Did you mean `fix`?
+
+	View all installed commands with `cargo --list`
+	Find a package to install `fmt` with `cargo search cargo-fmt`

@@ -49,3 +49,12 @@ Nested local construction from nested literals and matching named record values 
 Implemented and verified nested local record assignment, including multi-level destinations, snapshot-safe self-assignment and nominal type checks. Remaining architecture work: general alignment-aware aggregate memory descriptors, by-reference sub-record mutation, and ABI-compatible nested record passing. Windows execution has not been tested. No Rust toolchain blocker.
 
 - Recursive record storage descriptors currently use 8-byte internal slots; natural scalar alignment, `repr(C)` padding, Rust target ABI guarantees and by-reference general local records are not implemented. No native Windows verification is available. Preserve the internal representation until a tested ABI migration is implemented.
+
+## ABI-aware aggregate continuation
+
+Natural field-width/padding descriptors are implemented but presently validated
+only; the record frontend loses source field declaration order and repr
+information, so their canonical alphabetical offsets are **not** Rust ABI offsets.
+Do not emit those byte offsets in ELF/COFF or FFI code until source ordering,
+repr semantics, and end-to-end native behavioral verification are implemented.
+The current eight-byte-slot representation remains verified and unchanged.
