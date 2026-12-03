@@ -1862,3 +1862,41 @@ fn repeatedly_joined_projected_aliases_keep_unique_origins_x86() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn conditional_projected_region_keys_expire_at_last_use_x86() {
+    let base=r#"#[repr(C)] struct Fields { small:u16, guard:u32 }
+        fn bump(value:&mut u16){*value+=2;}
+        fn run(flag:bool)->i32{
+            let mut a=Box::new(Fields{small:19,guard:0x12345678});
+            let mut b=Box::new(Fields{small:19,guard:0x12345678});
+            let selected=if flag{&mut a.small}else{&mut b.small};
+            bump(selected);
+            a.small+=1;b.small+=1;
+            if a.guard==0x12345678 && b.guard==0x12345678 &&
+               a.small as i32+b.small as i32==42 {42}else{0}
+        }
+        fn main()->i32{run(true)}"#;
+    let dir=std::env::temp_dir().join(format!("blitz-region-final-use-{}",std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    for (label,flag) in [("left","true"),("right","false")] {
+        let source=base.replace("run(true)",&format!("run({flag})"));
+        let module=ir::compile_source(&source).expect("conditional projected loan should expire after final use");
+        for optimized in [false,true] {
+            let mut variant=module.clone();
+            if optimized {optimizer::optimize(&mut variant);}
+            let path=dir.join(format!("{label}-{optimized}"));
+            fs::write(&path,native::executable(&variant).unwrap()).unwrap();
+            fs::set_permissions(&path,fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!(Command::new(&path).status().unwrap().code(),Some(42));
+        }
+        let reference=dir.join(format!("{label}.rs"));
+        fs::write(&reference,source.replace(&format!("fn main()->i32{{run({flag})}}"),&format!("fn main(){{std::process::exit(run({flag}));}}"))).unwrap();
+        let executable=dir.join(format!("{label}-rustc"));
+        assert!(Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&reference).arg("-o").arg(&executable).status().unwrap().success());
+        assert_eq!(Command::new(&executable).status().unwrap().code(),Some(42));
+    }
+    let conflicting=base.replace("bump(selected);","let other=&mut a.small; bump(selected); bump(other);");
+    assert!(ir::compile_source(&conflicting).is_err());
+    fs::remove_dir_all(dir).unwrap();
+}

@@ -228,3 +228,6 @@ This is not general Rust NLL inference. See `verification/conditional-bindings/`
 ## Verified conditional projected-origin deduplication — 2026-12-03
 
 `src/ir.rs` filters repeated inherited conditional alias origins against both primary arms before emitting phantom loans. Cross-function references and field offsets still use the existing conservative lifetime checks. New targeted inference regression passes both native x86-64 optimization modes and rustc for two choices, plus negative overlap cases. Offline cargo check, release build, and nine regression suites passed: library 47, casts 2, CLI 16, compound 2, differential 7, graph 2, inference 91, IR 2, native 22: **191/191**. Logs: `verification_logs/conditional-origin-dedup/`. Version deliberately remains 0.4.47; this is a verified development increment, not release promotion. Windows native execution unverified.
+
+### 2026-12-03 — Synthetic conditional region loan expiration
+Implemented owner-sensitive expiration of `$region$` reference entries in `src/ir.rs`, alongside their heap-field loan metadata. Added targeted Linux x86-64 / rustc positive and negative inference regression. Offline check, 192/192 nine-suite regression tests, and optimized release build passed. No version promotion; continued development at 0.4.47. Evidence: `verification/region-expiry/`.

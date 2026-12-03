@@ -133,3 +133,5 @@ Checked byte-span conflict handling and representative conditional nested-field 
 ## Conditional loan analysis scope (2026-12-03)
 
 Repeated inherited phantom loans are deduplicated against primary conditional arm origins, but general NLL region solving and dynamically indexed overlapping projections remain incomplete. This is a language-capability limitation, not a Rust toolchain blocker. Windows native runtime verification is still unavailable.
+
+2026-12-03 region-expiry increment: No compilation blocker. Conditional region-key lifetime cleanup is verified, but general non-lexical lifetime/region solving and full Windows execution are still outstanding. Linux x86-64 primary verification only; ARM64 feature expansion remains deferred.

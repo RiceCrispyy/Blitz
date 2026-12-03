@@ -353,7 +353,15 @@ impl Lowerer<'_> {
         self.reborrows.retain(|child,_|if let Some((owner,_))=child.strip_prefix("$region$").and_then(|v|v.rsplit_once('$')){live.contains(owner)}else{child.starts_with('$')||live.contains(child)});
         self.aggregate_refs.retain(|name,_|live.contains(name));
         self.static_aggregate_bindings.retain(|name|self.aggregate_refs.contains_key(name));
-        self.references.retain(|name,_|if let Some(rest)=name.strip_prefix("$aggregate$"){rest.rsplit_once('$').is_some_and(|(owner,_)|live.contains(owner))}else{name.starts_with('$')||live.contains(name)});
+        self.references.retain(|name,_|{
+            if let Some(rest)=name.strip_prefix("$aggregate$") {
+                rest.rsplit_once('$').is_some_and(|(owner,_)|live.contains(owner))
+            } else if let Some(rest)=name.strip_prefix("$region$") {
+                // A region key is an implementation detail of a conditional
+                // binding, not an independent root that keeps its loan alive.
+                rest.rsplit_once('$').is_some_and(|(owner,_)|live.contains(owner))
+            } else { name.starts_with('$') || live.contains(name) }
+        });
         // Phantom field loans must expire together with the conditional alias
         // that owns them. A '$'-prefixed implementation key is not itself a
         // reason to keep an already-dead projected field loan alive.
