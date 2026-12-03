@@ -1,0 +1,14 @@
+Blitz conditional named scalar reborrow verified development checkpoint
+Baseline: 022b651
+Environment: PATH=/mnt/data/rust-prefix/bin:$PATH
+Cargo check --locked --offline: PASS
+Target: conditional_reborrow_of_named_scalar_references_x86: PASS
+Linux x86-64 optimized/unoptimized native and rustc comparisons: PASS
+Negative conflicting mutable reborrow: REJECTED
+Library 47/47; casts 2/2; CLI 16/16; compound 2/2; differential 7/7; graph 2/2; inference 93/93; IR 2/2; native 22/22
+Total: 193/193 passing
+Inference suite executed as six bounded exact-name batches; initial standalone test runner missing rustc PATH failed, corrected runner passed.
+Release build: PASS
+Executable version: blitz 0.4.47
+Windows native runtime: NOT TESTED
+ARM64: maintenance-only, no new feature-parity claim

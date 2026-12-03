@@ -1,0 +1,144 @@
+repr_c_nested_record_x86_regression: exit=0
+
+running 1 test
+test repr_c_nested_record_x86_regression ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 92 filtered out; finished in 0.08s
+
+
+repr_c_nested_returned_field_region_x86: exit=0
+
+running 1 test
+test repr_c_nested_returned_field_region_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 92 filtered out; finished in 0.09s
+
+
+repr_c_packed_scalar_mutable_call_stores_x86: exit=0
+
+running 1 test
+test repr_c_packed_scalar_mutable_call_stores_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 92 filtered out; finished in 0.09s
+
+
+runtime_float_casts: exit=0
+
+running 1 test
+test runtime_float_casts ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 92 filtered out; finished in 0.12s
+
+
+runtime_float_execution: exit=0
+
+running 1 test
+test runtime_float_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 92 filtered out; finished in 0.08s
+
+
+runtime_float_remainder_and_inference: exit=0
+
+running 1 test
+test runtime_float_remainder_and_inference ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 92 filtered out; finished in 0.11s
+
+
+runtime_wide_execution: exit=0
+
+running 1 test
+test runtime_wide_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 92 filtered out; finished in 0.16s
+
+
+scalar_last_use_loan_expiration: exit=0
+
+running 1 test
+test scalar_last_use_loan_expiration ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 92 filtered out; finished in 0.70s
+
+
+shared_regions_and_outlives_constraints: exit=0
+
+running 1 test
+test shared_regions_and_outlives_constraints ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 92 filtered out; finished in 1.52s
+
+
+sized_heap_and_packed_scalar_storage: exit=0
+
+running 1 test
+test sized_heap_and_packed_scalar_storage ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 92 filtered out; finished in 0.10s
+
+
+stack_arguments_execution: exit=0
+
+running 1 test
+test stack_arguments_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 92 filtered out; finished in 0.98s
+
+
+static_aggregate_parameters_execution: exit=0
+
+running 1 test
+test static_aggregate_parameters_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 92 filtered out; finished in 0.46s
+
+
+static_aggregate_return_execution: exit=0
+
+running 1 test
+test static_aggregate_return_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 92 filtered out; finished in 0.70s
+
+
+static_aggregate_storage_execution: exit=0
+
+running 1 test
+test static_aggregate_storage_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 92 filtered out; finished in 0.55s
+
+
+static_direct_reads_use_persistent_storage: exit=0
+
+running 1 test
+test static_direct_reads_use_persistent_storage ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 92 filtered out; finished in 0.00s
+
+
+static_pages_are_read_only_in_arm_guest: exit=0
+
+running 1 test
+test static_pages_are_read_only_in_arm_guest ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 92 filtered out; finished in 0.00s
+
+
+static_wide_binary_storage_execution: exit=0
+
+running 1 test
+test static_wide_binary_storage_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 92 filtered out; finished in 0.28s
+
+
+static_wide_typed_reference_execution: exit=0
+
+running 1 test
+test static_wide_typed_reference_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 92 filtered out; finished in 1.03s
+
+

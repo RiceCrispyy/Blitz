@@ -1210,6 +1210,21 @@ impl Lowerer<'_> {
                                     Ok(Some((pointer,element,mutable,origin,Some(binding.clone()),this.heap_field_loans.get(binding).copied())))
                                 }
                                 Expr::Borrow(target,mutable) => {
+                                    // A conditional reborrow must keep the parent loan
+                                    // suspended, just like an ordinary `let child = &*parent`.
+                                    // Treating it as an independent direct borrow would
+                                    // discard the original lifetime and alias provenance.
+                                    if let Some(parent)=target.strip_prefix("$box_deref$") {
+                                        if let Some(&(pointer,element,writable,origin))=this.references.get(parent) {
+                                            this.check_reference_access(parent,*mutable)?;
+                                            if *mutable && !writable {return Err("mutable reborrow of shared reference".into());}
+                                            return Ok(Some((pointer,element,*mutable,origin,
+                                                Some(parent.to_owned()),this.heap_field_loans.get(parent).copied())));
+                                        }
+                                    }
+                                    if let Some((parent,pointer,element,origin))=this.projected_reborrow(target,*mutable)? {
+                                        return Ok(Some((pointer,element,*mutable,origin,Some(parent),None)));
+                                    }
                                     // Borrow the physical byte address of a boxed field.
                                     // Retain its owning allocation and field offset as a
                                     // conditional loan even if the other arm is selected.

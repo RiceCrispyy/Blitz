@@ -135,3 +135,6 @@ Checked byte-span conflict handling and representative conditional nested-field 
 Repeated inherited phantom loans are deduplicated against primary conditional arm origins, but general NLL region solving and dynamically indexed overlapping projections remain incomplete. This is a language-capability limitation, not a Rust toolchain blocker. Windows native runtime verification is still unavailable.
 
 2026-12-03 region-expiry increment: No compilation blocker. Conditional region-key lifetime cleanup is verified, but general non-lexical lifetime/region solving and full Windows execution are still outstanding. Linux x86-64 primary verification only; ARM64 feature expansion remains deferred.
+
+### Conditional reborrow join limitation — 2026-12-03
+Conditional `&mut *named_ref` arms now retain their parent loan and pass Linux x86-64/rustc behavior checks. Arbitrary expression-valued reborrow chains and general non-lexical region solving are not implemented. Windows native behavioral validation remains unavailable; ARM64 is maintenance-only. The combined inference command timed out; all 93 tests passed in bounded exact-name runs with offline rustc on PATH.

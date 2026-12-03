@@ -145,3 +145,6 @@ Preserve the verified byte-range conflict checks; next investigate path-sensitiv
 Verified: suppress duplicate inherited phantom origins when a conditional alias selects previously joined references. Continue with path-sensitive last-use expiration for projected conditional aggregate aliases, conservative loop handling, and explicit negative borrow-conflict tests. Linux x86-64 remains primary; Windows execution is not yet verified.
 
 2026-12-03 continuation: after synthetic conditional region-key expiration, implement explicit branch-sensitive loan generation/kill sets for more precise nested alias liveness. Add differential negative tests to prevent premature loan release. Preserve existing target-specific ABI restrictions and Linux x86-64 regression baseline.
+
+### Next after conditional scalar reborrow joins (2026-12-03)
+Preserve the now-verified conditional named scalar reborrow branch. Extend region generation/kill tracking for nested aggregate projections without permitting dangling references or premature expiration. Keep native Linux x86-64 and rustc differential tests primary; Windows native execution remains unverified.

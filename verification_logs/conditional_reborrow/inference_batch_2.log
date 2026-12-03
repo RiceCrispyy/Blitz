@@ -1,0 +1,144 @@
+module_float_constants_execution: exit=0
+
+running 1 test
+test module_float_constants_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 92 filtered out; finished in 0.09s
+
+
+module_static_parameter_provenance: exit=0
+
+running 1 test
+test module_static_parameter_provenance ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 92 filtered out; finished in 0.71s
+
+
+module_static_storage_execution: exit=0
+
+running 1 test
+test module_static_storage_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 92 filtered out; finished in 0.56s
+
+
+module_wide_constants_execution: exit=0
+
+running 1 test
+test module_wide_constants_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 92 filtered out; finished in 0.09s
+
+
+multidimensional_arrays: exit=0
+
+running 1 test
+test multidimensional_arrays ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 92 filtered out; finished in 0.47s
+
+
+narrow_integer_edges: exit=0
+
+running 1 test
+test narrow_integer_edges ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 92 filtered out; finished in 0.00s
+
+
+narrow_integer_execution: exit=0
+
+running 1 test
+test narrow_integer_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 92 filtered out; finished in 0.35s
+
+
+nested_conditional_named_projected_borrow_x86: exit=0
+
+running 1 test
+test nested_conditional_named_projected_borrow_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 92 filtered out; finished in 0.29s
+
+
+nested_local_record_assignment_x86: exit=0
+
+running 1 test
+test nested_local_record_assignment_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 92 filtered out; finished in 0.09s
+
+
+nested_local_record_literal_x86: exit=0
+
+running 1 test
+test nested_local_record_literal_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 92 filtered out; finished in 0.09s
+
+
+nested_projected_conditional_alias_expires_after_last_use_x86: exit=0
+
+running 1 test
+test nested_projected_conditional_alias_expires_after_last_use_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 92 filtered out; finished in 0.29s
+
+
+nested_static_record_projection_x86: exit=0
+
+running 1 test
+test nested_static_record_projection_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 92 filtered out; finished in 0.09s
+
+
+owned_aggregate_box_borrowing: exit=0
+
+running 1 test
+test owned_aggregate_box_borrowing ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 92 filtered out; finished in 0.09s
+
+
+owned_aggregate_box_function_transfer: exit=0
+
+running 1 test
+test owned_aggregate_box_function_transfer ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 92 filtered out; finished in 0.09s
+
+
+owned_box_balanced_conditional_moves: exit=0
+
+running 1 test
+test owned_box_balanced_conditional_moves ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 92 filtered out; finished in 0.10s
+
+
+owned_box_function_transfer: exit=0
+
+running 1 test
+test owned_box_function_transfer ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 92 filtered out; finished in 0.12s
+
+
+owned_box_lexical_scope_and_loop_cleanup: exit=0
+
+running 1 test
+test owned_box_lexical_scope_and_loop_cleanup ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 92 filtered out; finished in 0.46s
+
+
+owned_box_pointee_borrowing: exit=0
+
+running 1 test
+test owned_box_pointee_borrowing ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 92 filtered out; finished in 0.09s
+
+

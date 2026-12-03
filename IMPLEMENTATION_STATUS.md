@@ -231,3 +231,6 @@ This is not general Rust NLL inference. See `verification/conditional-bindings/`
 
 ### 2026-12-03 — Synthetic conditional region loan expiration
 Implemented owner-sensitive expiration of `$region$` reference entries in `src/ir.rs`, alongside their heap-field loan metadata. Added targeted Linux x86-64 / rustc positive and negative inference regression. Offline check, 192/192 nine-suite regression tests, and optimized release build passed. No version promotion; continued development at 0.4.47. Evidence: `verification/region-expiry/`.
+
+### Verified conditional scalar reborrow joins — 2026-12-03
+`src/ir.rs` preserves parent and projected-reference provenance for conditional `&mut *reference` (and shared) arms. Added one integration test with two Linux x86-64 optimization modes and rustc differential executions, plus a conflicting borrow rejection. `cargo check --locked --offline` and release build passed. Nine regression suites total **193/193** (47 + 2 + 16 + 2 + 7 + 2 + 93 + 2 + 22); evidence `verification_logs/conditional_reborrow/`. Compiler version unchanged at 0.4.47; Windows native unverified.

@@ -1900,3 +1900,41 @@ fn conditional_projected_region_keys_expire_at_last_use_x86() {
     assert!(ir::compile_source(&conflicting).is_err());
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn conditional_reborrow_of_named_scalar_references_x86() {
+    let program = r#"
+        fn bump(x:&mut i32){*x+=2;}
+        fn run(flag:bool)->i32{
+            let mut left=19;
+            let mut right=19;
+            let a=&mut left;
+            let b=&mut right;
+            let selected=if flag{&mut *a}else{&mut *b};
+            bump(selected);
+            if left+right==40{42}else{0}
+        }
+        fn main()->i32{run(true)}"#;
+    let dir=std::env::temp_dir().join(format!("blitz-conditional-reborrow-{}",std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    for (label,flag) in [("left","true"),("right","false")] {
+        let source=program.replace("run(true)",&format!("run({flag})"));
+        let original=ir::compile_source(&source).expect("conditional scalar reborrow should compile");
+        for opt in [false,true] {
+            let mut module=original.clone();
+            if opt {optimizer::optimize(&mut module);}
+            let path=dir.join(format!("{label}-{opt}"));
+            fs::write(&path,native::executable(&module).unwrap()).unwrap();
+            fs::set_permissions(&path,fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!(Command::new(&path).status().unwrap().code(),Some(42));
+        }
+        let rust_path=dir.join(format!("{label}.rs"));
+        fs::write(&rust_path,source.replace(&format!("fn main()->i32{{run({flag})}}"),&format!("fn main(){{std::process::exit(run({flag}));}}"))).unwrap();
+        let executable=dir.join(format!("rustc-{label}"));
+        assert!(Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&rust_path).arg("-o").arg(&executable).status().unwrap().success());
+        assert_eq!(Command::new(&executable).status().unwrap().code(),Some(42));
+    }
+    let invalid=program.replace("bump(selected);","let conflict=&mut *a;bump(selected);bump(conflict);");
+    assert!(ir::compile_source(&invalid).is_err());
+    fs::remove_dir_all(dir).unwrap();
+}
