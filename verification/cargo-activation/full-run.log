@@ -1,0 +1,149 @@
+
+== environment ==
++ uname -a
+Linux 9da9a7a3eb57 6.18.64 #1 SMP Fri Nov 20 00:21:14 UTC 2026 x86_64 GNU/Linux
+
+== cargo-version ==
++ cargo --version
+cargo 1.85.1 (d73d2caf9 2024-12-31)
+
+== rustc-version ==
++ rustc --version
+rustc 1.85.1 (4eb161250 2025-03-15)
+
+== check ==
++ cargo check --locked --offline
+    Checking blitz v0.4.47 (/mnt/data/blitz-work/blitz)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.25s
+
+== scalar-native ==
++ cargo test --locked --offline --test native conditional_static_reference_provenance -- --test-threads=1
+   Compiling blitz v0.4.47 (/mnt/data/blitz-work/blitz)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.77s
+     Running tests/native.rs (target/debug/deps/native-2014db09fb787394)
+
+running 1 test
+test conditional_static_reference_provenance ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 21 filtered out; finished in 0.01s
+
+
+== scalar-cross-backend ==
++ cargo test --locked --offline --test inference conditional_static_scalar_returns_cross_backend -- --test-threads=1
+   Compiling blitz v0.4.47 (/mnt/data/blitz-work/blitz)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.57s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+running 1 test
+test conditional_static_scalar_returns_cross_backend ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 70 filtered out; finished in 0.00s
+
+
+== reconstructed-cross-backend ==
++ cargo test --locked --offline --test inference reconstructed_static_conditional_forwarding -- --test-threads=1
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+running 1 test
+test reconstructed_static_conditional_forwarding ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 70 filtered out; finished in 0.64s
+
+
+== lib ==
++ cargo test --locked --offline --lib -- --test-threads=1
+   Compiling blitz v0.4.47 (/mnt/data/blitz-work/blitz)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.70s
+     Running unittests src/lib.rs (target/debug/deps/blitz-93c382f29f722e3e)
+
+running 35 tests
+test arm64::tests::arithmetic ... ok
+test arm64::tests::branches ... ok
+test arm64::tests::data_segments ... ok
+test arm64::tests::guest_write ... ok
+test arm64::tests::memory_bounds ... ok
+test arm64::tests::rejects ... ok
+test arm64::tests::relocated_elf ... ok
+test arm_codegen::arm_elf_executable ... ok
+test arm_codegen::arm_elf_object ... ok
+test arm_codegen::tests::control_flow_and_division ... ok
+test arm_codegen::tests::dynamic_arrays ... ok
+test arm_codegen::tests::known_encoding ... ok
+test arm_codegen::tests::leaf_arithmetic ... ok
+test arm_codegen::tests::rejects_unsupported ... ok
+test arm_codegen::tests::stack_calls ... ok
+test arm_codegen::unsigned_division_traps_and_elf ... ok
+test arm_codegen::wide_division_traps_and_arithmetic ... ok
+test discovery::tests::ambiguous_syntax_rejected ... ok
+test discovery::tests::escaped_space ... ok
+test frontend::tests::comments_calls ... ok
+test frontend::tests::invalid ... ok
+test frontend::tests::precedence ... ok
+test ir::tests::accept_unit_and_forward_calls ... ok
+test ir::tests::integer_spellings ... ok
+test ir::tests::lowering_calls_and_precedence ... ok
+test ir::tests::reject_bad_programs ... ok
+test ir::unsigned_tests::unsigned_ranges_and_backend_guards ... ok
+test ir::usize_tests::pointer_sized_type_is_distinct_and_folds ... ok
+test ir::wide_tests::wide_ir_preserves_values_and_rejects_narrow_codegen ... ok
+test native::tests::elf_headers_and_relocations ... ok
+test native::tests::reject_undefined_external ... ok
+test optimizer::tests::fold_and_remove_dead ... ok
+test optimizer::tests::retain_calls_and_trapping_division ... ok
+test optimizer::tests::unsigned_folding_and_traps ... ok
+test optimizer::tests::wide_folding_and_traps ... ok
+
+test result: ok. 35 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+
+== suite-casts ==
++ cargo test --locked --offline --test casts -- --test-threads=1
+   Compiling blitz v0.4.47 (/mnt/data/blitz-work/blitz)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.66s
+     Running tests/casts.rs (target/debug/deps/casts-a5b1e6629daa5cd1)
+
+running 2 tests
+test all_integer_casts_against_rustc ... ok
+test cast_folding_and_precedence ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.31s
+
+
+== suite-cli ==
++ cargo test --locked --offline --test cli -- --test-threads=1
+   Compiling blitz v0.4.47 (/mnt/data/blitz-work/blitz)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.49s
+     Running tests/cli.rs (target/debug/deps/cli-aac613c98b86f0fc)
+
+running 16 tests
+test automatic_backend_and_host_dispatch ... ok
+test automatic_dependencies_and_path_changes ... ok
+test automatic_run_cache ... ok
+test backend_selection_and_probe ... ok
+test compiles_native_program ... ok
+test doctor_reports_healthy_and_missing_tools ... usage: blitz doctor
+ok
+test explicit_cache_reuses_and_invalidates ... ok
+test friendly_file_build_modes ... ok
+test friendly_run_and_release ... ok
+test included_source_and_bytes ... ok
+test package_custom_names ... ok
+test package_resources ... ok
+test package_strip ... ok
+test rejects_unknown_command ... blitz: unknown command; see --help
+ok
+test release_packaging ... ok
+test version ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.86s
+
+
+== suite-compound ==
++ cargo test --locked --offline --test compound -- --test-threads=1
+   Compiling blitz v0.4.47 (/mnt/data/blitz-work/blitz)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.66s
+     Running tests/compound.rs (target/debug/deps/compound-5bfdd49ea53531f1)
+
+running 2 tests
+test compound_differential ... 

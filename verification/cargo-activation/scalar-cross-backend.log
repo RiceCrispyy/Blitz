@@ -1,0 +1,10 @@
++ cargo test --locked --offline --test inference conditional_static_scalar_returns_cross_backend -- --test-threads=1
+   Compiling blitz v0.4.47 (/mnt/data/blitz-work/blitz)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.57s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+running 1 test
+test conditional_static_scalar_returns_cross_backend ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 70 filtered out; finished in 0.00s
+

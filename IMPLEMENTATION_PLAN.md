@@ -38,3 +38,8 @@ Do not increment a milestone until its documented acceptance requirements are ve
 - [ ] Restore a permitted Rust 1.85.1-compatible environment and run `bash scripts/verify-recovery.sh`; fix compile or behavior failures without weakening tests. First check the newly authored static aggregate conditional merge and inference, then the complete prior suite.
 - [ ] Add inferred (unannotated) conditional reference bindings, remaining nested subaggregate/record projections, and broader region/provenance analysis; verify and checkpoint incrementally.
 - [ ] Reconcile original 0.4.48/0.4.49 source if it becomes available, then meet release criteria before advancing version.
+
+## Offline recovery acceptance update
+- [x] Restore rustc, rust-std and Cargo 1.85.1 locally; execute all verification-script commands (bounded batches after timeout).
+- [x] Verify recovered conditional reference implementation and all 159 regression tests; optimized build passes.
+- [ ] Continue unannotated conditional reference inference, nested subaggregate projections and broader lifetime analysis; original later archives remain missing.
