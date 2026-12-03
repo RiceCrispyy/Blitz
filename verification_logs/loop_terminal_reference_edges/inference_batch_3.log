@@ -1,0 +1,182 @@
+owned_box_lexical_scope_and_loop_cleanup: exit=0
+
+running 1 test
+test owned_box_lexical_scope_and_loop_cleanup ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.46s
+
+
+owned_box_pointee_borrowing: exit=0
+
+running 1 test
+test owned_box_pointee_borrowing ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.11s
+
+
+owned_box_reassignment_and_aggregate_storage: exit=0
+
+running 1 test
+test owned_box_reassignment_and_aggregate_storage ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.27s
+
+
+owned_box_temporary_cleanup_and_nested_borrows: exit=0
+
+running 1 test
+test owned_box_temporary_cleanup_and_nested_borrows ... warning: unused return value of `Box::<T>::new` that must be used
+ --> /tmp/blitz-box-temp-183798/ref.rs:1:163
+  |
+1 | ...er()->i32{let a=Box::new(21);let mut n=0;while n<4200{make();Box::new(1);n+=1;}combine(&*a,read(&*a))} fn main(){std::process::exit(an...
+  |                                                                 ^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_must_use)]` on by default
+help: use `let _ = ...` to ignore the resulting value
+  |
+1 | fn make()->Box<i32>{Box::new(1)} fn read(r:&i32)->i32{*r} fn combine(r:&i32,x:i32)->i32{*r+x} fn answer()->i32{let a=Box::new(21);let mut n=0;while n<4200{make();let _ = Box::new(1);n+=1;}combine(&*a,read(&*a))} fn main(){std::process::exit(answer());}
+  |                                                                                                                                                                   +++++++
+
+warning: 1 warning emitted
+
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.39s
+
+
+owned_heap_projection_safety_and_bounds: exit=0
+
+running 1 test
+test owned_heap_projection_safety_and_bounds ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.01s
+
+
+owned_scalar_boxes_move_and_drop: exit=0
+
+running 1 test
+test owned_scalar_boxes_move_and_drop ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.13s
+
+
+projected_reborrows_and_disjoint_loans: exit=0
+
+running 1 test
+test projected_reborrows_and_disjoint_loans ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 1.34s
+
+
+projected_scalar_borrows: exit=0
+
+running 1 test
+test projected_scalar_borrows ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.10s
+
+
+raw_pointer_identity_and_lexical_scopes: exit=0
+
+running 1 test
+test raw_pointer_identity_and_lexical_scopes ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.09s
+
+
+raw_pointer_parameters: exit=0
+
+running 1 test
+test raw_pointer_parameters ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.11s
+
+
+raw_pointer_returns: exit=0
+
+running 1 test
+test raw_pointer_returns ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.21s
+
+
+reconstructed_static_conditional_forwarding: exit=0
+
+running 1 test
+test reconstructed_static_conditional_forwarding ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 1.35s
+
+
+record_calls_execution: exit=0
+
+running 1 test
+test record_calls_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.11s
+
+
+record_copy_and_assignment: exit=0
+
+running 1 test
+test record_copy_and_assignment ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.10s
+
+
+reference_function_parameters: exit=0
+
+running 1 test
+test reference_function_parameters ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.11s
+
+
+reference_function_returns: exit=0
+
+running 1 test
+test reference_function_returns ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.10s
+
+
+region_union_mutable_reborrow_forwarding: exit=0
+
+running 1 test
+test region_union_mutable_reborrow_forwarding ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.33s
+
+
+repeatedly_joined_projected_aliases_keep_unique_origins_x86: exit=0
+
+running 1 test
+test repeatedly_joined_projected_aliases_keep_unique_origins_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.21s
+
+
+repr_c_boxed_record_byte_addressed_x86: exit=0
+
+running 1 test
+test repr_c_boxed_record_byte_addressed_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.10s
+
+
+repr_c_boxed_whole_record_reference_bundle_x86: exit=0
+
+running 1 test
+test repr_c_boxed_whole_record_reference_bundle_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.11s
+
+
+repr_c_nested_record_x86_regression: exit=0
+
+running 1 test
+test repr_c_nested_record_x86_regression ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.09s
+
+

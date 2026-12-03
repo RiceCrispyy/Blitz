@@ -1,0 +1,168 @@
+loop_terminal_reference_rebinding_edges_x86: exit=0
+
+running 1 test
+test loop_terminal_reference_rebinding_edges_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.18s
+
+
+mixed_region_origins: exit=0
+
+running 1 test
+test mixed_region_origins ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.73s
+
+
+module_constants_execution: exit=0
+
+running 1 test
+test module_constants_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.28s
+
+
+module_float_constants_execution: exit=0
+
+running 1 test
+test module_float_constants_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.20s
+
+
+module_static_parameter_provenance: exit=0
+
+running 1 test
+test module_static_parameter_provenance ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.77s
+
+
+module_static_storage_execution: exit=0
+
+running 1 test
+test module_static_storage_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.56s
+
+
+module_wide_constants_execution: exit=0
+
+running 1 test
+test module_wide_constants_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.09s
+
+
+multidimensional_arrays: exit=0
+
+running 1 test
+test multidimensional_arrays ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.47s
+
+
+mutable_shared_reference_binding_reassignment_x86: exit=0
+
+running 1 test
+test mutable_shared_reference_binding_reassignment_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.18s
+
+
+narrow_integer_edges: exit=0
+
+running 1 test
+test narrow_integer_edges ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.00s
+
+
+narrow_integer_execution: exit=0
+
+running 1 test
+test narrow_integer_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.39s
+
+
+nested_conditional_named_projected_borrow_x86: exit=0
+
+running 1 test
+test nested_conditional_named_projected_borrow_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.31s
+
+
+nested_local_record_assignment_x86: exit=0
+
+running 1 test
+test nested_local_record_assignment_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.10s
+
+
+nested_local_record_literal_x86: exit=0
+
+running 1 test
+test nested_local_record_literal_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.09s
+
+
+nested_projected_conditional_alias_expires_after_last_use_x86: exit=0
+
+running 1 test
+test nested_projected_conditional_alias_expires_after_last_use_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.29s
+
+
+nested_static_record_projection_x86: exit=0
+
+running 1 test
+test nested_static_record_projection_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.09s
+
+
+nested_terminating_aggregate_borrow_paths_x86: exit=0
+
+running 1 test
+test nested_terminating_aggregate_borrow_paths_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.29s
+
+
+owned_aggregate_box_borrowing: exit=0
+
+running 1 test
+test owned_aggregate_box_borrowing ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.10s
+
+
+owned_aggregate_box_function_transfer: exit=0
+
+running 1 test
+test owned_aggregate_box_function_transfer ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.10s
+
+
+owned_box_balanced_conditional_moves: exit=0
+
+running 1 test
+test owned_box_balanced_conditional_moves ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.12s
+
+
+owned_box_function_transfer: exit=0
+
+running 1 test
+test owned_box_function_transfer ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.25s
+
+

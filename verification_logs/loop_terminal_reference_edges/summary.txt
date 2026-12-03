@@ -1,0 +1,10 @@
+Blitz loop terminal-edge reference snapshot increment
+Baseline: 66245e7
+Production: src/ir.rs captures mutable reference origin states before loop break and continue transfers, includes them with preheader and reachable fallthrough in the post-loop conservative origin join. Fully terminating bodies do not contribute phantom fallthrough values.
+Regression: tests/inference.rs::loop_terminal_reference_rebinding_edges_x86; rustc behavioral comparison optimized and unoptimized Linux x86-64, plus two borrow-conflict negatives against rustc.
+Final regression suites (after final production correction):
+library 58/58; casts 2/2; cli 16/16; compound 2/2; differential 7/7 run independently; graph 2/2; inference 105/105 run in five bounded batches; ir 2/2; native 22/22. Total 216/216.
+Offline Cargo check: passed
+Offline release build: passed
+Release executable: blitz 0.4.47
+Limitations: conservative union of possible origins (not complete NLL); break and continue origins are both kept for post-loop safety; Windows native execution unverified; ARM64 maintenance-only.

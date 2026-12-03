@@ -278,3 +278,20 @@ Starting at `d22aa90`, `src/ir.rs` now lowers straight-line mutable scalar-refer
 Production `src/ir.rs` now lowers loop-local and conditional-loop scalar mutable reference reassignments. At a while-loop join it retains both the incoming/preheader reference origins and the body-exit origins under owner-scoped synthetic loans, preserving stable runtime pointer slots, parent reborrows, and only a universally shared projected-field offset. The conservative join accommodates zero iterations and repeated backedges; this is not a full path-sensitive fixed-point solver. Additional native x86-64 optimized/unoptimized rustc comparisons cover straight-line and conditional loop transfers, including the existing prior frontend-boundary fixture now converted to a positive test. An invalid mutation conflicting with the possible preheader origin is rejected. The full nine-suite regression passes 217/217; optimized build and executable version `blitz 0.4.47` pass. Logs: `verification_logs/loop_rebinding/`.
 
 Remaining work: fine-grained edge-specific reachability for `break`/`continue` and complete NLL alias expiration; projected aggregate reference rebinding and Windows native execution remain unverified. Retain release metadata at 0.4.47 until its broader release criteria pass.
+
+## 2026-12-03 — Verified terminal loop-edge reference snapshots
+From `66245e7`, `src/ir.rs` records mutable-reference provenance snapshots when
+`break` and `continue` transfer control, before nested scopes restore their
+reference state. The loop join now considers those edge origins in addition to
+the zero-iteration preheader and reachable body fallthrough; a fully terminal
+body does not add an invented fallthrough predecessor. Runtime pointer slots
+remain stable, and all candidate origins are kept conservatively. New
+`loop_terminal_reference_rebinding_edges_x86` checks both optimization modes,
+rustc equivalence, and rustc-compatible negative loan conflicts on both edges.
+Nine regression suites pass 216/216 (including 105 inference tests run in bounded
+batches and seven differential tests rerun individually), with offline Cargo
+check, release build and `blitz 0.4.47` verification. Logs:
+`verification_logs/loop_terminal_reference_edges/`. This is not complete NLL
+or edge-specific fixed-point region expiration. Next: reachable exit-only
+origin precision and nested projected reference safety, keeping exit-path
+conflict checks conservative. Windows native execution unverified.

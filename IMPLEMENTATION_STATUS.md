@@ -297,3 +297,12 @@ Starting at `d22aa90`, `src/ir.rs` now lowers straight-line mutable scalar-refer
 Production `src/ir.rs` now lowers loop-local and conditional-loop scalar mutable reference reassignments. At a while-loop join it retains both the incoming/preheader reference origins and the body-exit origins under owner-scoped synthetic loans, preserving stable runtime pointer slots, parent reborrows, and only a universally shared projected-field offset. The conservative join accommodates zero iterations and repeated backedges; this is not a full path-sensitive fixed-point solver. Additional native x86-64 optimized/unoptimized rustc comparisons cover straight-line and conditional loop transfers, including the existing prior frontend-boundary fixture now converted to a positive test. An invalid mutation conflicting with the possible preheader origin is rejected. The full nine-suite regression passes 217/217; optimized build and executable version `blitz 0.4.47` pass. Logs: `verification_logs/loop_rebinding/`.
 
 Remaining work: fine-grained edge-specific reachability for `break`/`continue` and complete NLL alias expiration; projected aggregate reference rebinding and Windows native execution remain unverified. Retain release metadata at 0.4.47 until its broader release criteria pass.
+
+### Terminal loop-edge reference provenance (2026-12-03)
+Implemented explicit reference-state capture on reachable `break` and `continue`
+transfers in production lowering, preserving candidate origins when scopes
+restore after an early exit. Joined with the preheader and reachable fallthrough
+without inventing a fallthrough from a wholly terminal body. New x86-64/rustc
+positive and negative integration coverage; nine suites 216/216, offline check
+and optimized release pass. See `verification_logs/loop_terminal_reference_edges/`.
+Compiler version remains 0.4.47; generic NLL fixed-point analysis incomplete.

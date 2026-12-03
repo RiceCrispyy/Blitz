@@ -2437,3 +2437,50 @@ fn loop_mutable_reference_rebinding_x86() {
     assert!(ir::compile_source(conflict).is_err(),"loop exit lost the preheader borrow origin");
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn loop_terminal_reference_rebinding_edges_x86() {
+    // Both terminal edges must participate in provenance joining: continue
+    // re-enters the header, while break reaches the post-loop continuation.
+    let source=r#"fn run(n:i32)->i32 {
+        let left=7i32;let right=19i32;let third=23i32;
+        let mut carried=&left;let mut i=0i32;
+        while i<n {
+            if i==0 {carried=&right;i+=1;continue;}
+            else {carried=&third;break;}
+        }
+        *carried
+    }
+    fn main()->i32 {run(0)+run(1)+run(3)}"#;
+    let dir=std::env::temp_dir().join(format!("blitz-loop-terminal-reference-{}",std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let module=ir::compile_source(source).expect("loop terminal edge rebindings must lower");
+    for optimized in [false,true] {
+        let mut compiled=module.clone();if optimized{optimizer::optimize(&mut compiled);}
+        let binary=dir.join(format!("native-{optimized}"));
+        fs::write(&binary,native::executable(&compiled).unwrap()).unwrap();
+        fs::set_permissions(&binary,fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(Command::new(&binary).status().unwrap().code(),Some(49));
+    }
+    let reference=dir.join("reference.rs");
+    fs::write(&reference,source.replace("fn main()->i32 {run(0)+run(1)+run(3)}","fn main(){std::process::exit(run(0)+run(1)+run(3));}")).unwrap();
+    let binary=dir.join("rustc-reference");
+    assert!(Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&reference).arg("-o").arg(&binary).status().unwrap().success());
+    assert_eq!(Command::new(&binary).status().unwrap().code(),Some(49));
+    for terminal in ["break", "continue"] {
+        let negative=format!(r#"fn main()->i32 {{
+            let mut target=9i32;let other=3i32;let mut carried=&other;let mut i=0i32;
+            while i<2 {{carried=&target;i+=1;{terminal};}}
+            target=12;*carried
+        }}"#);
+        assert!(ir::compile_source(&negative).is_err(),
+            "lost target's live loan after {terminal} edge");
+        let negative_path=dir.join(format!("negative-{terminal}.rs"));
+        fs::write(&negative_path,negative.replace("fn main()->i32", "fn run()->i32")
+            +"\nfn main(){std::process::exit(run());}").unwrap();
+        assert!(!Command::new("rustc").args(["--edition=2024","-Awarnings"])
+            .arg(&negative_path).arg("-o").arg(dir.join(format!("invalid-{terminal}")))
+            .output().unwrap().status.success(),"rustc accepted conflicting loan on {terminal} edge");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
