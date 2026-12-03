@@ -114,3 +114,6 @@ Supported for ordinary scalar locals, including named/direct mixed arms, with co
 ## Conditional boxed-field join limits (2026-12-03)
 
 Narrow direct projected borrows are supported for named boxed `repr(C)` record fields with known byte offsets and scalar types. General dynamic indexed heap field projections, whole aggregate conditional bundles, and precise path-sensitive NLL joins are still unsupported. Windows native execution and C ABI interoperability remain unverified. No blocker prevents continuing Linux-first implementation.
+
+## Nested conditional alias provenance remaining limitations (2026-12-03)
+The verified join now preserves inherited alternate allocation/offset loans through another named conditional scalar reference. Region analysis still uses conservative loan expiration, does not solve general non-lexical regions and does not permit arbitrary nested aggregate by-value aliasing. Windows behavioral execution is unavailable; native x86-64 Linux testing passed. No blocker for continuing incremental development.

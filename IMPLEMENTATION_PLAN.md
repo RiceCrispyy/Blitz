@@ -124,3 +124,6 @@ Extend conditional reference provenance to field projections with explicit paren
 ## Next after conditional boxed-field joins
 
 Extend region-safe conditional reference joining to named projected reborrows (including aliases of the same allocation with differing offsets). Exercise loan expiration and conflicts under nested blocks and branches before relaxing any conservative rejections. General path-sensitive lifetime inference, full aggregate ABI, and Windows execution remain separate milestones.
+
+## Next incremental borrowing capability
+Extend conservative join-origin accounting to additional reborrow forms and verify that alternate loans expire consistently after their final use. Do not treat this as a complete region solver. Implement and compare on Linux x86-64 before considering Windows ABI changes; preserve existing ARM64 behavior.

@@ -1601,3 +1601,49 @@ fn conditional_boxed_nested_field_borrow_x86() {
     ] {assert!(ir::compile_source(&invalid).is_err(),"accepted invalid boxed projection borrow");}
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn nested_conditional_named_projected_borrow_x86() {
+    let source = r#"#[repr(C)] struct Inner { small:u16, guard:u32 }
+        #[repr(C)] struct Outer { head:u8, inner:Inner }
+        fn bump(value:&mut u16) { *value+=2; }
+        fn run(first:bool,second:bool)->i32 {
+            let mut a=Box::new(Outer{head:1,inner:Inner{small:10,guard:0x12345678}});
+            let mut b=Box::new(Outer{head:1,inner:Inner{small:20,guard:0x12345678}});
+            let mut c=Box::new(Outer{head:1,inner:Inner{small:30,guard:0x12345678}});
+            {
+                let initial=if first { &mut a.inner.small } else { &mut b.inner.small };
+                let selected=if second { initial } else { &mut c.inner.small };
+                bump(selected);
+            }
+            if a.inner.guard==0x12345678 && b.inner.guard==0x12345678 && c.inner.guard==0x12345678 {
+                if a.inner.small as i32+b.inner.small as i32+c.inner.small as i32==62 {42}else{0}
+            }else{0}
+        }
+        fn main()->i32{run(true,true)}"#;
+    let dir=std::env::temp_dir().join(format!("blitz-nested-conditional-alias-{}",std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    for (label,first,second) in [("a","true","true"),("b","false","true"),("c","true","false")] {
+        let program=source.replace("run(true,true)",&format!("run({first},{second})"));
+        let mut module=ir::compile_source(&program).expect("nested named projected reference join");
+        for opt in [false,true] {
+            if opt {optimizer::optimize(&mut module);}
+            let executable=dir.join(format!("{label}-{opt}"));
+            fs::write(&executable,native::executable(&module).unwrap()).unwrap();
+            fs::set_permissions(&executable,fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!(Command::new(&executable).status().unwrap().code(),Some(42));
+        }
+        let reference=dir.join(format!("{label}.rs"));
+        fs::write(&reference,program.replace(&format!("fn main()->i32{{run({first},{second})}}"),&format!("fn main(){{std::process::exit(run({first},{second}));}}"))).unwrap();
+        let reference_executable=dir.join(format!("{label}-rustc"));
+        assert!(Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&reference).arg("-o").arg(&reference_executable).status().unwrap().success());
+        assert_eq!(Command::new(&reference_executable).status().unwrap().code(),Some(42));
+    }
+    for invalid in [
+        source.replace("&mut c.inner.small","&mut c.inner.guard"),
+        source.replace("let mut c=Box::new","let c=Box::new"),
+        source.replace("bump(selected);","let conflict=&mut a.inner.small; bump(selected); bump(conflict);"),
+        source.replace("bump(selected);","let conflict=&mut b.inner.small; bump(selected); bump(conflict);"),
+    ] {assert!(ir::compile_source(&invalid).is_err(),"invalid nested projected alias accepted");}
+    fs::remove_dir_all(dir).unwrap();
+}

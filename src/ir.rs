@@ -1194,6 +1194,19 @@ impl Lowerer<'_> {
                             if matches!(stmt,Stmt::LetMut(..)){return Err("reference binding must be immutable".into());}
                             let (lp,lt,lm,lb,left_parent,left_offset)=reference_arm(yes,self)?.ok_or("unsupported conditional reference origin")?;
                             let (rp,rt,rm,rb,right_parent,right_offset)=reference_arm(no,self)?.ok_or("unsupported conditional reference origin")?;
+                            // A named arm may itself be a previous conditional join.
+                            // Collect *all* of its possible allocation origins before
+                            // constructing the new binding; retaining only the tuple
+                            // on the public name loses alternate heap-field loans.
+                            let mut inherited=Vec::new();
+                            for parent in [left_parent.as_deref(),right_parent.as_deref()].into_iter().flatten() {
+                                let prefix=format!("$aggregate${parent}$");
+                                for (key,(_,ty,mutable,origin)) in &self.references {
+                                    if key.starts_with(&prefix) {
+                                        inherited.push((*ty,*mutable,*origin,self.heap_field_loans.get(key).copied()));
+                                    }
+                                }
+                            }
                             if lt!=rt || lm!=rm {return Err("conditional reference type or mutability mismatch".into());}
                             if let Some(annotation)=ty {if reference_type(annotation)?!=Some((lt,lm)){return Err("conditional reference annotation mismatch".into());}}
                             let (predicate,ct)=self.expression(condition)?;
@@ -1216,6 +1229,13 @@ impl Lowerer<'_> {
                                 let key=format!("$aggregate${name}${rb}");
                                 self.references.insert(key.clone(),(selected,rt,rm,rb));
                                 if let Some(offset)=right_offset {self.heap_field_loans.insert(key,offset);}
+                            }
+                            for (i,(ty,mutable,origin,offset)) in inherited.into_iter().enumerate() {
+                                // Phantom loans track the possible origins while the
+                                // runtime pointer continues to select the active arm.
+                                let key=format!("$aggregate${name}$inherited{i}");
+                                self.references.insert(key.clone(),(selected,ty,mutable,origin));
+                                if let Some(offset)=offset {self.heap_field_loans.insert(key,offset);}
                             }
                             if let Some(parent)=left_parent {self.reborrows.insert(format!("$region${name}$0"),(parent,lm));}
                             if let Some(parent)=right_parent {self.reborrows.insert(format!("$region${name}$1"),(parent,rm));}
