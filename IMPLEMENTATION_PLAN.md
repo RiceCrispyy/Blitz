@@ -130,3 +130,6 @@ Extend conservative join-origin accounting to additional reborrow forms and veri
 
 ## Following conditional-arm last-use verification (2026-12-03)
 Next implement and test aggregate alias region joins that preserve both branch origins and detect conflicts with live nested projected references. Preserve conservative loop lifetimes until iteration-aware safety is established. The verified conditional-arm last-use change is recorded in `IMPLEMENTATION_STATUS.md` and `HANDOFF.md`.
+
+## Next increment after projected alias expiration (2026-12-03)
+Improve conflict checks for overlapping projected aggregate paths and nested conditional joins without broadening unsupported reference and layout forms. Maintain Linux x86-64 and rustc behavioral testing; preserve ARM64 regression coverage as maintenance-only.

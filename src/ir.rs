@@ -353,8 +353,11 @@ impl Lowerer<'_> {
         self.reborrows.retain(|child,_|if let Some((owner,_))=child.strip_prefix("$region$").and_then(|v|v.rsplit_once('$')){live.contains(owner)}else{child.starts_with('$')||live.contains(child)});
         self.aggregate_refs.retain(|name,_|live.contains(name));
         self.static_aggregate_bindings.retain(|name|self.aggregate_refs.contains_key(name));
-        self.heap_field_loans.retain(|name,_|name.starts_with('$')||live.contains(name));
         self.references.retain(|name,_|if let Some(rest)=name.strip_prefix("$aggregate$"){rest.rsplit_once('$').is_some_and(|(owner,_)|live.contains(owner))}else{name.starts_with('$')||live.contains(name)});
+        // Phantom field loans must expire together with the conditional alias
+        // that owns them. A '$'-prefixed implementation key is not itself a
+        // reason to keep an already-dead projected field loan alive.
+        self.heap_field_loans.retain(|name,_|self.references.contains_key(name));
     }
     // Whole-aggregate references are bundles of scalar addresses. Returns may only originate from a matching input.
     fn aggregate_ref_place(&mut self,e:&Expr,write:bool)->Result<Option<(usize,Type)>,String>{
@@ -1216,6 +1219,11 @@ impl Lowerer<'_> {
                                     }
                                 }
                             }
+                            // Rejoining the same projected alias repeatedly must not
+                            // multiply identical logical origins. Keep distinct
+                            // offsets even when they share an owning allocation.
+                            let mut unique_origins=Vec::new();
+                            inherited.retain(|entry|if unique_origins.contains(entry){false}else{unique_origins.push(*entry);true});
                             if lt!=rt || lm!=rm {return Err("conditional reference type or mutability mismatch".into());}
                             if let Some(annotation)=ty {if reference_type(annotation)?!=Some((lt,lm)){return Err("conditional reference annotation mismatch".into());}}
                             let (predicate,ct)=self.expression(condition)?;

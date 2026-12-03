@@ -1649,6 +1649,54 @@ fn nested_conditional_named_projected_borrow_x86() {
 }
 
 #[test]
+fn nested_projected_conditional_alias_expires_after_last_use_x86() {
+    // A nested conditional join carries all possible field origins while it
+    // is live, but its synthetic field loans must expire with the binding.
+    let source = r#"#[repr(C)] struct Inner { value:u16, guard:u32 }
+        #[repr(C)] struct Outer { inner:Inner }
+        fn bump(x:&mut u16){*x+=2;}
+        fn run(first:bool,second:bool)->i32{
+            let mut a=Box::new(Outer{inner:Inner{value:10,guard:0x12345678}});
+            let mut b=Box::new(Outer{inner:Inner{value:20,guard:0x12345678}});
+            let mut c=Box::new(Outer{inner:Inner{value:30,guard:0x12345678}});
+            {
+                let one=if first{&mut a.inner.value}else{&mut b.inner.value};
+                let two=if second{one}else{&mut c.inner.value};
+                bump(two);
+            }
+            a.inner.value+=1;b.inner.value+=1;c.inner.value+=1;
+            if a.inner.guard==0x12345678 && b.inner.guard==0x12345678 && c.inner.guard==0x12345678 &&
+                a.inner.value as i32+b.inner.value as i32+c.inner.value as i32==65 {42}else{0}
+        }
+        fn main()->i32{run(true,true)}"#;
+    let dir=std::env::temp_dir().join(format!("blitz-nested-alias-expiry-{}",std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    for (label,first,second) in [("a","true","true"),("b","false","true"),("c","true","false")] {
+        let program=source.replace("run(true,true)",&format!("run({first},{second})"));
+        let module=ir::compile_source(&program).expect("nested conditional alias expiry");
+        for opt in [false,true] {
+            let mut variant=module.clone();
+            if opt {optimizer::optimize(&mut variant);}
+            let executable=dir.join(format!("{label}-{opt}"));
+            fs::write(&executable,native::executable(&variant).unwrap()).unwrap();
+            fs::set_permissions(&executable,fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!(Command::new(&executable).status().unwrap().code(),Some(42));
+        }
+        let reference=dir.join(format!("{label}.rs"));
+        fs::write(&reference,program.replace(&format!("fn main()->i32{{run({first},{second})}}"),&format!("fn main(){{std::process::exit(run({first},{second}));}}"))).unwrap();
+        let rustc_exe=dir.join(format!("{label}-rustc"));
+        assert!(Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&reference).arg("-o").arg(&rustc_exe).status().unwrap().success());
+        assert_eq!(Command::new(&rustc_exe).status().unwrap().code(),Some(42));
+    }
+    for invalid in [
+        source.replace("bump(two);","let conflict=&mut a.inner.value; bump(two); bump(conflict);"),
+        source.replace("bump(two);","let conflict=&mut b.inner.value; bump(two); bump(conflict);"),
+        source.replace("bump(two);","let conflict=&mut c.inner.value; bump(two); bump(conflict);"),
+    ] {assert!(ir::compile_source(&invalid).is_err(),"accepted live conflicting projected alias");}
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn conditional_outer_loans_expire_after_last_branch_use_x86() {
     // An enclosing loan is no longer active once it is last used inside an
     // arm and cannot be used by the remainder of the enclosing block.

@@ -120,3 +120,6 @@ The verified join now preserves inherited alternate allocation/offset loans thro
 
 ## Conditional-arm region analysis scope (2026-12-03)
 The current last-use expiration recognizes enclosing continuation references in nested `if` arms. Loops conservatively preserve enclosing reference loans because iterations repeat; precise loop liveness and general NLL/region solving remain open. No blocker prevents further Linux-first compiler implementation.
+
+## Projected conditional alias expiration (2026-12-03)
+No external blocker for Linux implementation. The deduplicated phantom origins and synchronized field-metadata expiration are tested, but borrow checking still uses a conservative statement-scoped approximation; general path-sensitive NLL, arbitrary aggregate aliases, Windows native execution and external C ABI interoperability remain unverified.

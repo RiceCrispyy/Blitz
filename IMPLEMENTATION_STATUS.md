@@ -206,3 +206,9 @@ This is not general Rust NLL inference. See `verification/conditional-bindings/`
 - `tests/inference.rs::conditional_outer_loans_expire_after_last_branch_use_x86`: positive conditional/nested conditional cases executed in optimized and unoptimized Linux x86-64, with rustc comparisons; negative cases retain conflicting loans when later uses require them.
 - Verification: `cargo check --locked --offline`, all nine regression suites (186/186), optimized release build and version (`blitz 0.4.47`) passed. Logs: `verification/branch-loan-20261203/`.
 - Limitations: statement-scoped approximation, not complete non-lexical region analysis. Windows native execution remains unverified. Version unchanged.
+
+## 2026-12-03 — Nested conditional alias lifetime metadata (verified)
+- `src/ir.rs`: deduplicate inherited projected alias origins at conditional joins; expire synthetic heap field metadata when associated phantom reference loans expire.
+- `tests/inference.rs`: new positive x86-64 optimized/unoptimized and rustc differential cases; negative overlapping mutable alias cases.
+- Verification: Cargo check; library 46, casts 2, CLI 16, compound 2, differential 7, graph 2, inference 88, IR 2, native 22; total 187/187 passed; optimized release build and version `blitz 0.4.47` passed.
+- Scope: metadata retention and expiration for currently supported conditional scalar projected aliases; no claim of general NLL or Windows execution.
