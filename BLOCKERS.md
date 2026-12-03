@@ -83,3 +83,12 @@ after changing indirect scalar writes to typed-width `HeapStore`. Regression
 coverage demonstrates no collateral writes to neighboring fields. Packed
 whole-record references remain blocked pending a typed aggregate reference ABI.
 Windows native behavior and full C ABI interoperability remain unverified.
+
+
+## Whole boxed repr(C) aggregate borrow restriction lifted (2026-12-03)
+
+The earlier whole-record boxed repr(C) restriction is resolved **for the
+internal typed leaf-address bundle ABI** by using byte offsets with scalar
+types and typed indirect stores. External repr(C) by-value passing, C FFI,
+Windows execution and general region-sensitive aggregate reference returns
+remain unfinished. Existing ABI restrictions outside boxed aggregates remain.

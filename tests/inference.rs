@@ -1299,13 +1299,14 @@ fn repr_c_boxed_record_byte_addressed_x86() {
         fn main()->i32{let mut p=Box::new(Outer{prefix:1,inner:Inner{small:2,large:3},flag:true,suffix:4});
         let r=&p.inner.small;p.inner.small=5;*r as i32}"#;
     assert!(ir::compile_source(invalid).is_err(),"borrow conflict must be rejected");
+    // A whole-record bundle is now legal: leaves carry their own typed addresses.
     let packed="#[repr(C)] struct P { a:u8, b:u32 }";
     for body in [
         "let mut p=Box::new(P{a:1,b:2});let r=&mut *p;0",
         "let mut p=Box::new(P{a:1,b:2});edit(&mut *p);0",
     ] {
-        let source=format!("{packed} fn edit(r:&mut P){{r.a=3;}} fn edit_scalar(x:&mut u8){{*x=4;}} fn main()->i32{{{body}}}");
-        assert!(ir::compile_source(&source).is_err(),"unsafe packed borrow accepted: {body}");
+        let source=format!("{packed} fn edit(r:&mut P){{r.a=3;}} fn main()->i32{{{body}}}");
+        assert!(ir::compile_source(&source).is_ok(),"boxed bundle rejected: {body}");
     }
 
     fs::remove_dir_all(dir).unwrap();
@@ -1336,5 +1337,46 @@ fn repr_c_packed_scalar_mutable_call_stores_x86() {
     let rustc_exe=dir.join("reference");
     assert!(Command::new("rustc").arg("--edition=2024").arg(&reference).arg("-o").arg(&rustc_exe).status().unwrap().success());
     assert_eq!(Command::new(&rustc_exe).status().unwrap().code(),Some(42));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn repr_c_boxed_whole_record_reference_bundle_x86() {
+    let prefix = r#"#[repr(C)] struct Inner { small:u16, large:u32 }
+        #[repr(C)] struct P { a:u8, inner:Inner, tail:u16 }
+        fn adjust(p:&mut P) { p.a=19; p.inner.small=20; p.tail=3; }
+        fn read(p:&P)->i32 { p.a as i32 + p.inner.small as i32 + p.tail as i32 }
+        fn run()->i32 { let mut p=Box::new(P{a:1,inner:Inner{small:2,large:0x12345678},tail:4});
+            { let r=&mut *p; adjust(r); }
+            let result=read(&*p);
+            if p.inner.large==0x12345678 { result } else { 1 } }
+        fn main()->i32 {run()}"#;
+    let dir=std::env::temp_dir().join(format!("blitz-whole-c-box-{}",std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let mut module=ir::compile_source(prefix).expect("whole boxed repr(C) reference must compile");
+    for optimized in [false,true] {
+        if optimized {optimizer::optimize(&mut module);}
+        let exe=dir.join(if optimized{"optimized"}else{"unoptimized"});
+        fs::write(&exe,native::executable(&module).unwrap()).unwrap();
+        fs::set_permissions(&exe,fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
+    }
+    let reference=dir.join("reference.rs");
+    fs::write(&reference,prefix.replace("fn main()->i32 {run()}","fn main(){std::process::exit(run());}")).unwrap();
+    let exe=dir.join("rustc-reference");
+    assert!(Command::new("rustc").arg("--edition=2024").arg(&reference).arg("-o").arg(&exe).status().unwrap().success());
+    assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
+    // Neither a mutable alias of an immutable Box nor a use-after-drop may
+    // become legal merely because aggregate references use typed addresses.
+    for bad in [
+        r#"#[repr(C)] struct P{a:u8,b:u32} fn edit(p:&mut P){p.a=19;}
+           fn main()->i32{let p=Box::new(P{a:1,b:2});edit(&mut *p);0}"#,
+        r#"#[repr(C)] struct P{a:u8,b:u32} fn main()->i32{
+           let p=Box::new(P{a:1,b:2});let r=&*p;drop(p);r.a as i32}"#,
+        r#"#[repr(C)] struct P{a:u8,b:u32} fn main()->i32{
+           let mut p=Box::new(P{a:1,b:2});let r=&*p;let s=&mut *p;r.a as i32}"#,
+    ] {
+        assert!(ir::compile_source(bad).is_err(), "accepted invalid aggregate borrow: {bad}");
+    }
     fs::remove_dir_all(dir).unwrap();
 }

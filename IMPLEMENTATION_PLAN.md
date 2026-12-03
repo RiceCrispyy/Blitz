@@ -94,3 +94,11 @@ Preserve the verified typed scalar write path and tackle the remaining
 byte-width/offset metadata for whole-aggregate references before enabling
 boxed repr(C) whole-record mutable borrows. Do not conflate internal
 scalar-slot aggregate bundles with external C ABI struct pointers.
+
+
+## Completed incremental objective (2026-12-03)
+
+Allow whole boxed repr(C) record references via typed aggregate leaf bundles
+across calls, with optimized/unoptimized native execution and rustc comparison.
+Verified 179/179 serial regression tests. Next implement region-sensitive
+aggregate field-reference returns and further negative ownership tests.

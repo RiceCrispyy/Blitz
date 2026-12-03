@@ -129,3 +129,24 @@ and release build passed; executable reports `blitz 0.4.47`. Logs:
 parallel generated-executable tests can race. Next: validate borrowed scalar
 reference provenance across more complex control flow and implement typed
 aggregate reference bundles before relaxing whole-record restrictions.
+
+## Verified milestone — whole boxed repr(C) record reference bundles (2026-12-03)
+
+Allowed whole-record borrows of boxed `#[repr(C)]` aggregates in `src/ir.rs`
+by constructing bundles of byte-addressed field pointers paired with their
+scalar leaf types. Existing typed indirect stores preserve narrow widths
+across mutable aggregate parameters. Both direct calls and named mutable
+reborrows are exercised by `repr_c_boxed_whole_record_reference_bundle_x86`.
+The Linux native debug/optimized executions and rustc each exit 42, while
+three negative cases reject immutable mutable-borrow, use-after-drop and
+conflicting shared/mutable borrows. Previous negative tests for whole packed
+record borrows were updated to valid acceptance checks.
+
+`cargo check --locked --offline` succeeded, all nine serial test suites passed
+**179/179** (46 library, 2 casts, 16 CLI, 2 compound, 7 differential,
+2 graph, 80 inference, 2 IR, 22 native); optimized release build succeeded
+and `blitz --version` remains `0.4.47`. Logs: `verification/whole-record-bundle/`.
+This only supports Blitz's internal aggregate-reference calling convention;
+it is **not** an external C ABI or general by-value record ABI.
+Next: verify narrow field references *returned* through aggregate projections
+and model conflicts across aggregate aliases and nested control flow.

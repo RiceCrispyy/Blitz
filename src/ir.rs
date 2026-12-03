@@ -543,12 +543,9 @@ impl Lowerer<'_> {
                 if self.static_aggregate_bindings.contains(n){self.static_aggregate_bindings.insert(name.into());}self.aggregate_refs.insert(name.into(),alias);self.reborrows.insert(name.into(),(n.into(),m));return Ok(true);
             }
             if let Some(layout)=self.box_layouts.get(n).cloned(){
-                // Bundled aggregate references currently assume scalar-slot writes.
-                // Reject boxed repr(C) bundles until their reference ABI carries
-                // byte-addressed field widths as well as addresses.
-                if matches!(&layout,Aggregate::Record(_,_,r) if self.record_bytes.contains_key(r)){
-                    return Err("whole repr(C) Box borrow needs byte-aware aggregate reference stores".into());
-                }
+                // A boxed record bundle carries one address and scalar type per
+                // leaf. The layout supplies physical byte offsets, while typed
+                // indirect stores preserve each leaf's natural width.
                 let (base,_,writable)=self.box_binding(n).ok_or("borrow of moved Box")?;
                 if m&&!writable{return Err("mutable aggregate borrow requires mutable Box".into());}
                 if let Some(t)=annotation{let inner=if m{t.strip_prefix("&mut ")}else{t.strip_prefix('&')}.ok_or("aggregate reference annotation mismatch")?;if !aggregate_matches(&layout,inner,false)?{return Err("aggregate reference annotation mismatch".into());}}
@@ -1039,9 +1036,8 @@ impl Lowerer<'_> {
                                 let mut origins=HashSet::new();for (pointer,_) in aggregate_slots(&alias){let origin=self.references.values().find(|r|r.0==pointer).map(|r|r.3).filter(|b|*b!=usize::MAX).unwrap_or(pointer);if origins.insert(origin){if used_refs.get(&origin).is_some_and(|p|*p||*m){return Err("conflicting aggregate reference arguments".into());}used_refs.insert(origin,*m);}inputs.push(pointer);}continue;
                             }
                             if let Some(layout)=self.box_layouts.get(n).cloned(){
-                            if matches!(&layout,Aggregate::Record(_,_,r) if self.record_bytes.contains_key(r)){
-                                return Err("whole repr(C) Box argument needs byte-aware aggregate reference stores".into());
-                            }
+                            // Project each leaf using the boxed byte layout;
+                            // aggregate parameter slots retain the leaf types.
                             let (base,_,mutable)=self.box_binding(n).ok_or("borrow of moved Box")?;
                             if (writable&&!*m)||(*m&&!mutable)||!aggregate_matches(&layout,&element,false)?{return Err("aggregate Box borrow mismatch".into());}
                             self.check_borrow_access(base,*m)?;

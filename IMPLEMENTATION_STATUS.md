@@ -150,3 +150,14 @@ next to a `u32` field. Whole packed aggregate borrows still rejected. Nine
 serial regression suites **178/178 passed**; offline check and optimized
 release build passed; version remains `0.4.47`. Evidence in
 `verification/packed-call-20261203/`.
+
+
+## Verified increment — boxed repr(C) whole-record reference bundles
+
+Whole boxed record borrows now lower to typed leaf-address bundles, enabling
+checked cross-function mutation of nested narrow fields in the internal ABI.
+Targeted Linux x86-64 optimized/unoptimized execution and rustc comparison
+passed; negative borrow and lifetime cases rejected. All nine serial suites
+passed 179/179; offline Cargo check and optimized build passed. No Windows
+behavioral verification or C ABI interoperability is claimed. See
+`verification/whole-record-bundle/`.
