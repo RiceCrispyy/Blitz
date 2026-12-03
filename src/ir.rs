@@ -768,9 +768,16 @@ impl Lowerer<'_> {
             if parent==name&&(write||*exclusive)&&self.references.get(child).is_none_or(|r|r.0==pointer||self.aggregate_refs.get(name).is_none_or(|a|!aggregate_slots(a).iter().any(|v|v.0==r.0))){return Err("conflicting projected reborrow".into());}
         }Ok(())
     }
+    // Compare half-open byte spans, not just the starting field offsets.
+    // A checked end is required: wrapping an end address would otherwise make
+    // two overlapping projected loans appear disjoint.
+    fn loan_byte_ranges_overlap(left:usize,left_size:usize,right:usize,right_size:usize)->Result<bool,String>{
+        let left_end=left.checked_add(left_size).ok_or("heap field offset overflow")?;
+        let right_end=right.checked_add(right_size).ok_or("heap field offset overflow")?;
+        Ok(left<right_end && right<left_end)
+    }
     fn check_heap_field_access(&self,base:usize,offset:usize,ty:Type,write:bool)->Result<(),String>{
         let size=scalar_byte_layout(ty)?.0;
-        let end=offset.checked_add(size).ok_or("heap field offset overflow")?;
         for (key,(_,borrowed_ty,exclusive,origin)) in &self.references {
             if *origin!=base || !(write||*exclusive) {continue;}
             // A whole-object loan has no field offset and overlaps every projection.
@@ -778,8 +785,7 @@ impl Lowerer<'_> {
                 return Err("conflicting heap field loan".into());
             };
             let borrowed_size=scalar_byte_layout(*borrowed_ty)?.0;
-            let borrowed_end=borrowed_offset.checked_add(borrowed_size).ok_or("heap field offset overflow")?;
-            if offset<borrowed_end && borrowed_offset<end {
+            if Self::loan_byte_ranges_overlap(offset,size,borrowed_offset,borrowed_size)? {
                 return Err("conflicting heap field loan".into());
             }
         }
@@ -2050,5 +2056,21 @@ mod repr_c_boxed_byte_layout_tests {
         for (name,at) in [("prefix",0),("inner.small",4),("inner.large",8),("flag",12),("suffix",13)] {
             assert_eq!(layout.leaves[name].0,at,"incorrect byte offset for {name}");
         }
+    }
+}
+
+#[cfg(test)]
+mod projected_loan_range_tests {
+    use super::*;
+    #[test]
+    fn overlapping_and_adjacent_projected_spans() {
+        let overlaps=Lowerer::loan_byte_ranges_overlap;
+        assert_eq!(overlaps(0,2,2,4),Ok(false));
+        assert_eq!(overlaps(2,2,3,4),Ok(true));
+        assert_eq!(overlaps(4,4,0,4),Ok(false));
+        assert_eq!(overlaps(4,4,0,5),Ok(true));
+        assert_eq!(overlaps(2,4,2,4),Ok(true));
+        assert!(overlaps(usize::MAX,2,0,4).is_err());
+        assert!(overlaps(0,4,usize::MAX,2).is_err());
     }
 }

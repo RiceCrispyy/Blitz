@@ -126,3 +126,6 @@ No external blocker for Linux implementation. The deduplicated phantom origins a
 
 ## Remaining aggregate alias-analysis limitations (2026-12-03)
 Byte-range conflict checking now accounts for scalar widths for direct boxed field projections, but nested place paths, by-value aggregate aliases, dynamic indices and control-flow-sensitive exclusion remain incomplete. The existing conditional-join loan model is conservative and is not a general Rust NLL engine. No Windows runtime validation is available.
+
+## Byte-range conditional alias follow-up (2026-12-03)
+Checked byte-span conflict handling and representative conditional nested-field tests are verified, but dynamic aggregate indices, generalized place-region reasoning and full non-lexical borrow lifetimes remain incomplete. Windows native execution remains unverified. Rust 1.85.1/Cargo 1.85.1 offline toolchain is active via `/mnt/data/rust-prefix/bin` in this environment.

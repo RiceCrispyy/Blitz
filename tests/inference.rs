@@ -1772,3 +1772,48 @@ fn byte_ranged_projected_field_loans_x86() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn conditional_projected_byte_ranges_remain_disjoint_x86() {
+    // The conditional alias potentially reserves either narrow field, but
+    // neither choice may reserve the separate guard in the same record.
+    let source=r#"#[repr(C)] struct Inner { value:u16, guard:u32 }
+        #[repr(C)] struct Outer { inner:Inner }
+        fn bump(x:&mut u16){*x+=2;}
+        fn bump_guard(x:&mut u32){*x+=3;}
+        fn run(flag:bool)->i32{
+            let mut a=Box::new(Outer{inner:Inner{value:19,guard:20}});
+            let mut b=Box::new(Outer{inner:Inner{value:17,guard:20}});
+            let chosen=if flag{&mut a.inner.value}else{&mut b.inner.value};
+            let guard=&mut a.inner.guard;
+            bump(chosen);
+            bump_guard(guard);
+            if flag{if a.inner.value==21 && a.inner.guard==23{42}else{0}}
+            else{if b.inner.value==19 && a.inner.guard==23{42}else{0}}
+        }
+        fn main()->i32{run(true)}"#;
+    let dir=std::env::temp_dir().join(format!("blitz-conditional-range-{}",std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    for (label,flag) in [("left","true"),("right","false")] {
+        let program=source.replace("run(true)}",&format!("run({flag})}}"));
+        let original=ir::compile_source(&program).expect("disjoint conditional projected loans");
+        for optimized in [false,true] {
+            let mut module=original.clone();
+            if optimized {optimizer::optimize(&mut module);}
+            let exe=dir.join(format!("blitz-{label}-{optimized}"));
+            fs::write(&exe,native::executable(&module).unwrap()).unwrap();
+            fs::set_permissions(&exe,fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
+        }
+        let reference=dir.join(format!("{label}.rs"));
+        fs::write(&reference,program.replace(&format!("fn main()->i32{{run({flag})}}"),&format!("fn main(){{std::process::exit(run({flag}));}}"))).unwrap();
+        let exe=dir.join(format!("rustc-{label}"));
+        assert!(Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&reference).arg("-o").arg(&exe).status().unwrap().success());
+        assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
+    }
+    for owner in ["a","b"] {
+        let invalid=source.replace("let guard=&mut a.inner.guard;",&format!("let extra=&mut {owner}.inner.value; let guard=&mut a.inner.guard; bump(extra);"));
+        assert!(ir::compile_source(&invalid).is_err(),"overlapping conditional field loan accepted for {owner}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

@@ -218,3 +218,9 @@ This is not general Rust NLL inference. See `verification/conditional-bindings/`
 - `tests/inference.rs::byte_ranged_projected_field_loans_x86`: native Linux x86-64 debug/release execution and rustc reference agree for independent `u16` and `u32` mutable field loans; overlapping second loans are rejected.
 - Offline Cargo check, all nine regression suites (188/188, inference executed as 89 individually bounded tests), release build and executable version `blitz 0.4.47` passed. Logs in `verification/byte-ranged-alias/`. No release version promotion.
 - Scope: conservative byte-range checks on supported boxed-record field loans, not general place-projection overlap or complete non-lexical lifetime analysis. Windows unverified; ARM64 maintenance-only.
+
+## 2026-12-03 — Conditional projected range verification (verified)
+- `src/ir.rs`: common checked half-open byte-range overlap validation for projected boxed-field loans.
+- Tests: one library boundary/overflow test and one end-to-end conditional nested-field alias test covering both native Linux x86-64 optimization modes, rustc comparisons, disjoint guard borrows and rejection of overlapping candidate-origin borrows.
+- Verification: offline Cargo check; library 47, casts 2, CLI 16, compound 2, differential 7, graph 2, inference 90, IR 2, native 22 = 190/190; optimized release version `blitz 0.4.47`. Evidence: `verification/byte-range-conditional/`.
+- Scope: no general NLL/path-sensitive ownership solver or Windows native execution; version unchanged.

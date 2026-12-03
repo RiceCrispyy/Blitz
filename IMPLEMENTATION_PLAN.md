@@ -136,3 +136,6 @@ Improve conflict checks for overlapping projected aggregate paths and nested con
 
 ## Next actionable compiler increment (after projected byte-range checks)
 Extend path-sensitive region and loan expiry to overlapping nested aggregate projections across conditional joins. Preserve actual scalar widths and parent ownership; add positive disjoint and negative overlapping x86-64 cases and compare with rustc. Retain ARM64 in maintenance mode and do not claim C ABI or Windows native parity.
+
+## Continuation after checked conditional projected loan ranges
+Preserve the verified byte-range conflict checks; next investigate path-sensitive loan kills across nested conditional joins and overlapping *computed* aggregate projections, with targeted positive/negative rustc comparisons and Linux x86-64 execution. Do not infer general Rust NLL semantics from the current restricted branch-origin union.

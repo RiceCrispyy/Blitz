@@ -1,0 +1,26 @@
+   Compiling blitz v0.4.47 (/mnt/data/blitz-work)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.24s
+     Running tests/cli.rs (target/debug/deps/cli-aac613c98b86f0fc)
+
+running 16 tests
+test automatic_backend_and_host_dispatch ... ok
+test automatic_dependencies_and_path_changes ... ok
+test automatic_run_cache ... ok
+test backend_selection_and_probe ... ok
+test compiles_native_program ... ok
+test doctor_reports_healthy_and_missing_tools ... usage: blitz doctor
+ok
+test explicit_cache_reuses_and_invalidates ... ok
+test friendly_file_build_modes ... ok
+test friendly_run_and_release ... ok
+test included_source_and_bytes ... ok
+test package_custom_names ... ok
+test package_resources ... ok
+test package_strip ... ok
+test rejects_unknown_command ... blitz: unknown command; see --help
+ok
+test release_packaging ... ok
+test version ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.23s
+
