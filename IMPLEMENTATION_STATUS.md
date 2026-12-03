@@ -265,3 +265,20 @@ From `339018f`, `src/ir.rs` no longer treats *every* reference in a loop as live
 - Tests: two new library cases for header shadow and branch-local shadow, one new Linux x86-64 native optimized/unoptimized + rustc comparison with a negative outer-loan conflict case.
 - `cargo check --locked --offline`, nine regression suites (206/206), `cargo build --locked --offline --release`, version `blitz 0.4.47`: all passed. Logs under `verification/loop-shadow-paths/`.
 - Limitation: frontend owned/reference shadowing remains unsupported; liveness improvement is not a full fixed-point lifetime or region solver.
+
+## 2026-12-03 — Loop-carried conditional reference origins (verified development increment)
+`src/ir.rs` now tracks loop-local alias origin sets on reachable fallthrough,
+continue, and exit paths. A conditional alias retains origins from both arms;
+assigning a loop-local alias conservatively retains possible earlier origins.
+Branch-local declarations do not escape the join. The production loop-header
+loan calculation now closes reborrow-parent relationships to a finite fixed
+point before limiting the result to header-visible references. This avoids
+losing an inherited origin through several named/synthetic reborrow edges.
+Three unit tests and an x86-64 native/rustc integration test cover chains,
+branch joins, reassignment, termination and invalid live-borrow mutation.
+Offline `cargo check --locked --offline`, nine serial regression suites
+(210/210: library 57, casts 2, CLI 16, compound 2, differential 7,
+graph 2, inference 100, IR 2, native 22), optimized release build and
+`blitz --version` (0.4.47) passed. Logs in `verification/loop-origin-joins/`.
+This is a conservative, finite origin closure rather than a general CFG
+fixed-point solver for mutable reference values or complete Rust NLL.

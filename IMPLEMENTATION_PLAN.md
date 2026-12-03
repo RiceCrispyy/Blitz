@@ -174,3 +174,11 @@ Separate loop fallthrough/continue/exit reference use sets are implemented and t
 
 ### Next after loop-edge binding identity
 Extend loop-carried reference value joins with explicit predecessor states and convergence, preserving all possible loan origins and rejecting overlapping mutable loans. Add a positive native Linux x86-64 case and invalid lifetime cases compared against rustc. Keep frontend shadowing support separate from this loan-identity groundwork.
+
+## Continuation after loop-carried origin-set joins (2026-12-03)
+Preserve the verified alias-origin unions and parent-closure implementation.
+Next increment: model predecessor-origin transfers across loop backedges for
+supported reference reassignments, terminating with a monotone finite-set
+fixed point. Test distinct branch origins, alias reassignment, loop exit and
+conflicting mutation on optimized/unoptimized Linux x86-64 against rustc.
+Keep Windows native testing separate and ARM64 in maintenance mode.

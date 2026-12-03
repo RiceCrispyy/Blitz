@@ -164,3 +164,11 @@ No compilation blocker: Rust 1.85.1/Cargo offline tools run successfully. Edge-s
 
 ### Loop reference-value joins remain incomplete (2026-12-03)
 Loop-edge read analysis now distinguishes lexical binding identity across declarations and branch-local shadows, but it does not yet compute fixed-point reference values at each backedge. Owned/reference binding shadowing is still rejected by the frontend. Do not claim that the analyzer's shadow-specific unit cases imply frontend shadowing support. Windows runtime remains untested.
+
+## 2026-12-03 — Loop-carried origin closure scope
+No external blocker for the verified increment. Loop-local named/conditional
+reference origins are conservatively joined, and synthetic reborrow parents
+are closed to a fixed point at the loop header. General mutable reference
+reassignment across loop iterations, dynamic field indices and complete
+non-lexical lifetime/region inference remain unsupported or conservative.
+Windows native runtime verification has not been performed.

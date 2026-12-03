@@ -392,11 +392,39 @@ fn loan_loop_edges(body:&[Stmt])->LoopLoanEdges {
         edge: u8, // 0 = fallthrough, 1 = continue, 2 = break/return
         reads: HashSet<String>,
         shadowed: HashSet<String>,
+        // A loop-local reference alias may read a header-visible loan even
+        // though the alias itself is not visible at the loop header.
+        aliases: HashMap<String,HashSet<String>>,
+    }
+    fn alias_origins(expr:&Expr,path:&Path)->HashSet<String> {
+        match expr {
+            Expr::Name(name)|Expr::Deref(name)|Expr::Borrow(name,_)=>{
+                let mut names=HashSet::new();
+                loan_name(name,&mut names);
+                names.into_iter().flat_map(|name| {
+                    if let Some(origins)=path.aliases.get(&name) {origins.clone()}
+                    else if path.shadowed.contains(&name) {HashSet::new()}
+                    else {HashSet::from([name])}
+                }).collect()
+            }
+            Expr::If(_,yes,no)=>{
+                let mut origins=alias_origins(yes,path);
+                origins.extend(alias_origins(no,path));
+                origins
+            }
+            _=>HashSet::new(),
+        }
     }
     fn read_expr(expr:&Expr, path:&mut Path) {
         let mut names=HashSet::new();
         loan_expr(expr,&mut names);
-        path.reads.extend(names.difference(&path.shadowed).cloned());
+        for name in names {
+            if let Some(origins)=path.aliases.get(&name) {
+                path.reads.extend(origins.iter().cloned());
+            } else if !path.shadowed.contains(&name) {
+                path.reads.insert(name);
+            }
+        }
     }
     fn paths(body:&[Stmt], initial:Path)->Vec<Path> {
         let mut states=vec![initial];
@@ -419,13 +447,31 @@ fn loan_loop_edges(body:&[Stmt])->LoopLoanEdges {
                                 // Branch-local declarations are out of scope
                                 // after the join, but their reads still count.
                                 outcome.shadowed=path.shadowed.clone();
+                                // Assignments to an alias already visible at
+                                // the join may have occurred in either arm.
+                                // Retain both origins conservatively.
+                                let mut joined=path.aliases.clone();
+                                for (name,origins) in outcome.aliases {
+                                    if let Some(existing)=joined.get_mut(&name) {
+                                        existing.extend(origins);
+                                    }
+                                }
+                                outcome.aliases=joined;
                                 next.push(outcome);
                             }
                         }
                     }
                     Stmt::Let(name,_,value)|Stmt::LetMut(name,_,value)=>{
                         read_expr(value,&mut path);
+                        let origins=alias_origins(value,&path);
                         path.shadowed.insert(name.clone());
+                        path.aliases.insert(name.clone(),origins);
+                        next.push(path);
+                    }
+                    Stmt::Assign(name,value) if path.shadowed.contains(name)=>{
+                        read_expr(value,&mut path);
+                        let origins=alias_origins(value,&path);
+                        path.aliases.entry(name.clone()).or_default().extend(origins);
                         next.push(path);
                     }
                     _=>{
@@ -440,7 +486,7 @@ fn loan_loop_edges(body:&[Stmt])->LoopLoanEdges {
             // same exit and visible binding set. Their read union is safe.
             let mut merged:Vec<Path>=Vec::new();
             for path in next {
-                if let Some(other)=merged.iter_mut().find(|p|p.edge==path.edge && p.shadowed==path.shadowed) {
+                if let Some(other)=merged.iter_mut().find(|p|p.edge==path.edge && p.shadowed==path.shadowed && p.aliases==path.aliases) {
                     other.reads.extend(path.reads);
                 } else {merged.push(path);}
             }
@@ -449,7 +495,7 @@ fn loan_loop_edges(body:&[Stmt])->LoopLoanEdges {
         states
     }
     let mut edges=LoopLoanEdges::default();
-    for path in paths(body,Path{edge:0,reads:HashSet::new(),shadowed:HashSet::new()}) {
+    for path in paths(body,Path{edge:0,reads:HashSet::new(),shadowed:HashSet::new(),aliases:HashMap::new()}) {
         match path.edge {
             0=>edges.fallthrough.extend(path.reads),
             1=>edges.continues.extend(path.reads),
@@ -460,6 +506,25 @@ fn loan_loop_edges(body:&[Stmt])->LoopLoanEdges {
 }
 fn loan_loop_backedge_reads(body:&[Stmt])->HashSet<String> {
     loan_loop_edges(body).header_reads()
+}
+// Resolve the loop-header reference origins to a fixed point. Reborrow chains
+// may include both a selected conditional binding and synthetic parent loans;
+// a single predecessor lookup is insufficient when an alias is forwarded more
+// than once before a `continue` backedge.
+fn loop_carried_origin_closure(
+    mut live:HashSet<String>, reborrows:&HashMap<String,(String,bool)>,
+)->HashSet<String> {
+    loop {
+        let before=live.len();
+        for (child,(parent,_)) in reborrows {
+            if live.contains(child)
+                || synthetic_loan_owner(child).is_some_and(|owner|live.contains(owner)) {
+                live.insert(parent.clone());
+            }
+        }
+        if live.len()==before {break;}
+    }
+    live
 }
 
 fn loan_stmt(s:&Stmt,live:&mut HashSet<String>){match s{
@@ -1741,6 +1806,7 @@ impl Lowerer<'_> {
                     // iteration. Only references visible at the loop header
                     // can carry a loan across the backedge; intra-iteration
                     // uses are tracked by the body's last-use map.
+                    backedge=loop_carried_origin_closure(backedge,&self.reborrows);
                     backedge.retain(|name| self.references.contains_key(name)
                         || self.aggregate_refs.contains_key(name));
                     self.loops.push((start,end,self.boxes.keys().cloned().collect()));
@@ -2317,7 +2383,61 @@ mod synthetic_loan_owner_tests {
 
 #[cfg(test)]
 mod loop_loan_edge_tests {
-    use super::{loan_loop_edges, Expr, Stmt};
+    use super::{loan_loop_edges,loop_carried_origin_closure, Expr, Stmt};
+    use std::collections::{HashMap,HashSet};
+
+    #[test]
+    fn backedge_origins_converge_through_multiple_parent_loans() {
+        let mut parents=HashMap::new();
+        parents.insert("third".into(),("second".into(),true));
+        parents.insert("second".into(),("first".into(),true));
+        parents.insert("first".into(),("owner".into(),true));
+        parents.insert("$region$joined$0".into(),("third".into(),true));
+        parents.insert("$region$joined$1".into(),("other".into(),true));
+        let roots=loop_carried_origin_closure(HashSet::from(["joined".into()]),&parents);
+        for name in ["joined","third","second","first","owner","other"] {
+            assert!(roots.contains(name),"missing loop-carried origin {name}");
+        }
+        // A cyclic internal reborrow graph must converge, not loop forever.
+        parents.insert("owner".into(),("first".into(),true));
+        assert_eq!(loop_carried_origin_closure(roots.clone(),&parents),roots);
+    }
+
+
+    #[test]
+    fn loop_local_aliases_preserve_header_origins_across_continue() {
+        let body=vec![
+            Stmt::Let("first".into(),None,Expr::Name("outer_ref".into())),
+            Stmt::Let("second".into(),None,Expr::If(
+                Box::new(Expr::Name("choice".into())),
+                Box::new(Expr::Name("first".into())),
+                Box::new(Expr::Name("other_ref".into())))),
+            Stmt::Expr(Expr::Deref("second".into())),
+            Stmt::Continue,
+        ];
+        let edges=loan_loop_edges(&body);
+        assert!(edges.continues.contains("outer_ref"));
+        assert!(edges.continues.contains("other_ref"));
+        assert!(edges.continues.contains("choice"));
+        assert!(!edges.continues.contains("first"));
+        assert!(!edges.continues.contains("second"));
+    }
+
+    #[test]
+    fn loop_local_reassignment_keeps_all_possible_origins() {
+        let body=vec![
+            Stmt::LetMut("alias".into(),None,Expr::Name("first_ref".into())),
+            Stmt::If(Expr::Name("choice".into()),
+                vec![Stmt::Assign("alias".into(),Expr::Name("second_ref".into()))],
+                vec![]),
+            Stmt::Expr(Expr::Deref("alias".into())),
+            Stmt::Continue,
+        ];
+        let reads=loan_loop_edges(&body).continues;
+        assert!(reads.contains("first_ref"));
+        assert!(reads.contains("second_ref"));
+        assert!(!reads.contains("alias"));
+    }
 
     #[test]
     fn loop_local_shadow_does_not_extend_outer_loan() {

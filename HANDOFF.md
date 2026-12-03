@@ -245,3 +245,21 @@ From a70d5a5, `src/ir.rs` now represents loop-reference reads as `LoopLoanEdges`
 
 ## Verified loop-edge binding identity increment (2026-12-03)
 Continue from the latest `master` commit following `b4b847a`. `loan_loop_edges` now carries path-specific shadow sets through loop statements. A `let` initializer reads the binding before shadowing, while subsequent uses of the newly declared binding are not misclassified as reads of the same-named loop-header loan. Conditional branch-local shadowing does not leak across joins, and paths are merged only when both exit kind and shadow set match. This improves loop-edge liveness analysis without relaxing existing safety checks for outer references on `continue`, `break`, or `return` edges. The frontend still rejects shadowing owned/reference bindings; the two analyzer unit tests cover shadow identity directly, and `loop_path_reference_origin_x86` checks supported loop-local references and preservation of the outer loan against rustc. Rust 1.85.1 offline: Cargo check passed, all nine serial suites passed (206 tests), release build passed, `blitz --version` is 0.4.47. Logs: `verification/loop-shadow-paths/`. Next: precise fixed-point tracking of surviving reference values across loops and generalized conditional joins. Windows native execution remains unverified; ARM64 is maintenance-only.
+
+## 2026-12-03 — Verified loop-carried origin-set joins
+Continue from the current Git HEAD. `loan_loop_edges` in `src/ir.rs` now
+propagates path-local alias origins through conditional expressions, loop-local
+binding chains and assignments. Branch join states retain the union of
+possible predecessor origins without leaking branch-local bindings. The
+production loop-header loan set additionally closes `reborrows` relationships
+to a fixed point, including synthetic `$region$` keys owned by joined aliases.
+`tests/inference.rs::loop_carried_conditional_reference_origins_x86` compares
+unoptimized and optimized Linux native execution against rustc and rejects
+conflicting mutation through a live loop-carried reference. Three analyzer unit
+tests exercise origin chains, reassignment and reborrow cycles. Offline Cargo
+check, all nine regression suites (210/210), optimized release build, and
+version `blitz 0.4.47` passed; logs are under
+`verification/loop-origin-joins/`. This change is not a full CFG fixed-point
+solver; next implement monotone predecessor-state joins for reference
+reassignments across loop backedges and extend native negative cases without
+weakening live-loan conflict protection. Windows native execution unverified.

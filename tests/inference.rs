@@ -2228,3 +2228,47 @@ fn loop_path_reference_origin_x86() {
     assert!(ir::compile_source(invalid).is_err(),"outer loan lost across a loop-local reborrow");
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn loop_carried_conditional_reference_origins_x86() {
+    // The temporary selected reference is recreated on each backedge. Both
+    // header-visible origins must remain valid through the conditional join.
+    let source=r#"fn run()->i32 {
+        let left=19;
+        let right=23;
+        let a=&left;
+        let b=&right;
+        let mut i=0;
+        let mut sum=0;
+        while i<2 {
+            let selected=if i==0 { a } else { b };
+            sum+=*selected;
+            i+=1;
+        }
+        sum
+    }
+    fn main()->i32 { run() }"#;
+    let module=ir::compile_source(source).expect("loop conditional origin join should compile");
+    let dir=std::env::temp_dir().join(format!("blitz-loop-origin-union-{}",std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    for optimized in [false,true] {
+        let mut variant=module.clone();
+        if optimized {optimizer::optimize(&mut variant);}
+        let binary=dir.join(format!("native-{optimized}"));
+        fs::write(&binary,native::executable(&variant).unwrap()).unwrap();
+        fs::set_permissions(&binary,fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(Command::new(&binary).status().unwrap().code(),Some(42));
+    }
+    let input=dir.join("reference.rs");let binary=dir.join("reference");
+    fs::write(&input,source.replace("fn main()->i32 { run() }", "fn main() { std::process::exit(run()); }")).unwrap();
+    assert!(Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&input).arg("-o").arg(&binary).status().unwrap().success());
+    assert_eq!(Command::new(&binary).status().unwrap().code(),Some(42));
+    // Changing an object with a still-live, loop-carried reference is invalid.
+    let invalid=r#"fn main()->i32 {let mut x=19;let y=23;let a=&x;let b=&y;
+        let mut i=0;while i<2 {let selected=if i==0 {a}else{b};
+        x+=1;let seen=*selected;i+=1;}x}"#;
+    assert!(ir::compile_source(invalid).is_err(),"accepted a live conflicting loop-carried loan");
+    fs::write(dir.join("invalid.rs"),invalid.replace("fn main()->i32", "fn run()->i32")+"\nfn main(){std::process::exit(run());}").unwrap();
+    assert!(!Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(dir.join("invalid.rs")).arg("-o").arg(dir.join("invalid")).status().unwrap().success());
+    fs::remove_dir_all(dir).unwrap();
+}
