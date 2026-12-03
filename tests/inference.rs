@@ -2133,3 +2133,56 @@ fn loop_local_projected_borrow_expires_before_next_iteration_x86() {
     assert!(ir::compile_source(invalid_field).is_err(),"accepted mutation conflicting with loop-carried projected loan");
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn break_only_projected_loan_remains_protected_x86() {
+    let source=r#"#[repr(C)] struct Inner { small:u16, guard:u32 }
+        #[repr(C)] struct Outer { inner:Inner, tail:u8 }
+        fn run(exit_early:bool)->i32 {
+            let mut box_value=Box::new(Outer { inner:Inner { small:19, guard:7 }, tail:1 });
+            let borrowed=&box_value.inner.small;
+            let mut i=0;
+            while i<2 {
+                if exit_early {
+                    let seen=*borrowed;
+                    if seen!=19 { return 0; }
+                    break;
+                } else {
+                    box_value.inner.guard+=1;
+                    i+=1;
+                }
+            }
+            box_value.inner.small as i32+23
+        }
+        fn main()->i32 { if run(true)==42 && run(false)==42 {42}else{0} }"#;
+    let module=ir::compile_source(source).expect("disjoint projected field mutation should be allowed");
+    let dir=std::env::temp_dir().join(format!("blitz-break-edge-{}",std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    for optimized in [false,true] {
+        let mut variant=module.clone();
+        if optimized { optimizer::optimize(&mut variant); }
+        let binary=dir.join(format!("native-{optimized}"));
+        fs::write(&binary,native::executable(&variant).unwrap()).unwrap();
+        fs::set_permissions(&binary,fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(Command::new(&binary).status().unwrap().code(),Some(42));
+    }
+    let input=dir.join("reference.rs");let binary=dir.join("reference");
+    fs::write(&input,source.replace("fn main()->i32 { if run(true)==42 && run(false)==42 {42}else{0} }",
+        "fn main() { std::process::exit(if run(true)==42 && run(false)==42 {42}else{0}); }")).unwrap();
+    assert!(Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&input).arg("-o").arg(&binary).status().unwrap().success());
+    assert_eq!(Command::new(&binary).status().unwrap().code(),Some(42));
+    // Rustc rejects mutation of the borrowed field even when its read is
+    // confined to a break arm; loop-header loans must remain protected.
+    let invalid_projected=source.replace("box_value.inner.guard+=1", "box_value.inner.small+=1");
+    assert!(ir::compile_source(&invalid_projected).is_err());
+    let input=dir.join("invalid.rs");
+    fs::write(&input,invalid_projected.replace("fn main()->i32 { if run(true)==42 && run(false)==42 {42}else{0} }",
+        "fn main() { std::process::exit(if run(true)==42 && run(false)==42 {42}else{0}); }")).unwrap();
+    assert!(!Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&input).arg("-o").arg(dir.join("invalid")).status().unwrap().success());
+    // A continuing path must still reject mutation while its projection is used later.
+    let invalid=r#"fn main()->i32 { let mut x=19; let p=&x; let mut i=0;
+        while i<2 { if i==0 { i+=1; continue; } else { x+=1; let n=*p; if n==19 {break;} } }
+        x }"#;
+    assert!(ir::compile_source(invalid).is_err());
+    fs::remove_dir_all(dir).unwrap();
+}

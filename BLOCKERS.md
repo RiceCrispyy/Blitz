@@ -155,3 +155,6 @@ No external implementation blocker for this increment. General loop path-sensiti
 
 ## 2026-12-03 — Loop-backedge liveness limitations
 No build blocker for the scoped loop-backedge refinement: offline Cargo, 200 regression tests and optimized release pass. It does not solve general loop fixed-point region inference, dynamic aliasing, precise edge-specific `break`/`continue` loans, or Windows native behavior. ARM64 remains maintenance-only per platform directive.
+
+### 2026-12-03 loop-edge verification
+No toolchain blocker. An attempted relaxation that excluded break-only outer loans was unsound relative to rustc (E0506); it was repaired before verification. Loop-edge analysis now excludes unreachable reads only, while preserving outer break-only loans. Full nine-suite regression passed (202/202) and offline release build succeeded. No Windows native execution validation.

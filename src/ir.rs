@@ -358,6 +358,49 @@ fn loan_branch_effects(statements:&[Stmt])->LoanBranchEffects {
     }
     effects
 }
+// Compute reachable reference reads for each loop edge. A break-only read
+// must still protect an outer loan at the loop header: rustc rejects writes
+// through a competing branch when that loan was created before the loop.
+// Merge states with the same edge to avoid exponential path enumeration.
+fn loan_loop_backedge_reads(body:&[Stmt])->HashSet<String> {
+    // 0 = fallthrough, 1 = continue, 2 = break/return.
+    fn paths(body:&[Stmt], live:HashSet<String>)->HashMap<u8,HashSet<String>> {
+        let mut states=HashMap::from([(0,live)]);
+        for stmt in body {
+            let mut next:HashMap<u8,HashSet<String>>=HashMap::new();
+            for (edge,used) in states {
+                if edge!=0 {next.entry(edge).or_default().extend(used);continue;}
+                match stmt {
+                    Stmt::Break=>{next.entry(2).or_default().extend(used);}
+                    Stmt::Return(value)=>{
+                        let mut used=used;
+                        if let Some(value)=value {loan_expr(value,&mut used);}
+                        next.entry(2).or_default().extend(used);
+                    }
+                    Stmt::Continue=>{next.entry(1).or_default().extend(used);}
+                    Stmt::If(cond,yes,no)=>{
+                        let mut common=used;
+                        loan_expr(cond,&mut common);
+                        for arm in [yes,no] {
+                            for (edge,reads) in paths(arm,common.clone()) {
+                                next.entry(edge).or_default().extend(reads);
+                            }
+                        }
+                    }
+                    _=>{
+                        let mut used=used;
+                        loan_stmt(stmt,&mut used);
+                        next.entry(0).or_default().extend(used);
+                    }
+                }
+            }
+            states=next;
+        }
+        states
+    }
+    paths(body,HashSet::new()).into_values()
+        .fold(HashSet::new(),|mut acc,reads|{acc.extend(reads);acc})
+}
 fn loan_stmt(s:&Stmt,live:&mut HashSet<String>){match s{
     // A declaration creates its binding; it does not read an older loan with
     // the same name. Only the initializer contributes live reference origins.
@@ -371,7 +414,7 @@ fn loan_stmt(s:&Stmt,live:&mut HashSet<String>){match s{
         live.extend(loan_branch_effects(a).reads);
         live.extend(loan_branch_effects(b).reads);
     },
-    Stmt::While(c,b)=>{loan_expr(c,live);for s in b{loan_stmt(s,live);}},
+    Stmt::While(c,b)=>{loan_expr(c,live);live.extend(loan_loop_backedge_reads(b));},
     Stmt::Return(Some(e))|Stmt::Expr(e)=>loan_expr(e,live),
     Stmt::Return(None)|Stmt::Break|Stmt::Continue=>{},
 }}
@@ -1631,7 +1674,7 @@ impl Lowerer<'_> {
                     // actually read on that cycle, plus those needed after exit.
                     let mut backedge=continuation.clone();
                     loan_expr(cond,&mut backedge);
-                    backedge.extend(loan_branch_effects(body).reads);
+                    backedge.extend(loan_loop_backedge_reads(body));
                     // Bindings declared inside the loop are fresh on each
                     // iteration. Only references visible at the loop header
                     // can carry a loan across the backedge; intra-iteration
@@ -1914,6 +1957,21 @@ pub fn compile_source(source:&str)->Result<Module,String>{{let mut program=front
 
 #[cfg(test)] mod tests {
     use super::*;
+    #[test] fn loop_edge_reads_keep_break_loans_and_ignore_unreachable() {
+        let body=vec![Stmt::If(
+            Expr::Name("flag".into()),
+            vec![Stmt::Expr(Expr::Deref("break_only".into())),Stmt::Break],
+            vec![Stmt::Expr(Expr::Deref("loop_carried".into())),Stmt::Continue]
+        )];
+        let live=loan_loop_backedge_reads(&body);
+        assert!(live.contains("flag"));
+        assert!(live.contains("loop_carried"));
+        assert!(live.contains("break_only"));
+        let exit=vec![Stmt::If(Expr::Bool(true),vec![Stmt::Break],vec![Stmt::Return(None)])];
+        assert!(loan_loop_backedge_reads(&exit).is_empty());
+        let truncated=vec![Stmt::Break,Stmt::Expr(Expr::Deref("unreachable".into()))];
+        assert!(!loan_loop_backedge_reads(&truncated).contains("unreachable"));
+    }
     #[test] fn repr_c_nested_layout_metadata(){
         let source="#[repr(C)] struct Inner { small: u8, large: i64 } #[repr(C)] struct Outer { prefix: u16, child: Inner, end: u8 } fn main()->i32 { let x=Outer { prefix:1, child: Inner { small:2, large:3 }, end:4 }; x.child.large as i32 + x.end as i32 }";
         let program=frontend::parse_program(source).unwrap();

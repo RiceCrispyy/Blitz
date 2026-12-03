@@ -165,3 +165,6 @@ Preserve verified branch-sensitive continuation reachability. Next implement bou
 
 ## Next increment after loop-backedge liveness
 Extend the conservative header-visible backedge loan model to distinguish loop `continue`, `break`, and normal exits, verifying that references retained on `continue` paths cannot be mutated prematurely. Prioritize Linux x86-64 rustc comparisons and invalid projection-borrow tests. Preserve the existing scalar-slot and `repr(C)` byte-layout separation.
+
+### After loop terminal-edge tracking
+Implement explicit loop-carried region state, distinguishing loop-local borrow creation from references that survive a `continue` backedge. Keep break-arm outer origins protected and retain conservative rejection of lifetime escapes. Prove safety with positive and negative native x86-64/rustc comparisons before relaxing additional lifetime checks.
