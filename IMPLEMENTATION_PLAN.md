@@ -168,3 +168,6 @@ Extend the conservative header-visible backedge loan model to distinguish loop `
 
 ### After loop terminal-edge tracking
 Implement explicit loop-carried region state, distinguishing loop-local borrow creation from references that survive a `continue` backedge. Keep break-arm outer origins protected and retain conservative rejection of lifetime escapes. Prove safety with positive and negative native x86-64/rustc comparisons before relaxing additional lifetime checks.
+
+### Verified loop edge state continuation (2026-12-03)
+Separate loop fallthrough/continue/exit reference use sets are implemented and tested. Next increment: reason about reference definitions and kills across loop backedges, with targeted positive and negative rustc differential cases. Do not drop break-only outer borrow reads or change release metadata without full acceptance.

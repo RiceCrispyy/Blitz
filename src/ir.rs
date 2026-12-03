@@ -362,7 +362,27 @@ fn loan_branch_effects(statements:&[Stmt])->LoanBranchEffects {
 // must still protect an outer loan at the loop header: rustc rejects writes
 // through a competing branch when that loan was created before the loop.
 // Merge states with the same edge to avoid exponential path enumeration.
-fn loan_loop_backedge_reads(body:&[Stmt])->HashSet<String> {
+#[derive(Default)]
+struct LoopLoanEdges {
+    // Fallthrough and continue both return to the loop condition; break and
+    // return terminate the iteration. Track them separately so future region
+    // analysis cannot accidentally confuse an exit use with a backedge use.
+    fallthrough: HashSet<String>,
+    continues: HashSet<String>,
+    exits: HashSet<String>,
+}
+impl LoopLoanEdges {
+    fn header_reads(&self)->HashSet<String> {
+        // An outer borrow read on an exit path still constrains conflicting
+        // writes earlier in the loop. Do not drop exit reads merely because
+        // that edge does not return to the loop header.
+        let mut reads=self.fallthrough.clone();
+        reads.extend(self.continues.iter().cloned());
+        reads.extend(self.exits.iter().cloned());
+        reads
+    }
+}
+fn loan_loop_edges(body:&[Stmt])->LoopLoanEdges {
     // 0 = fallthrough, 1 = continue, 2 = break/return.
     fn paths(body:&[Stmt], live:HashSet<String>)->HashMap<u8,HashSet<String>> {
         let mut states=HashMap::from([(0,live)]);
@@ -398,9 +418,17 @@ fn loan_loop_backedge_reads(body:&[Stmt])->HashSet<String> {
         }
         states
     }
-    paths(body,HashSet::new()).into_values()
-        .fold(HashSet::new(),|mut acc,reads|{acc.extend(reads);acc})
+    let mut states=paths(body,HashSet::new());
+    LoopLoanEdges {
+        fallthrough:states.remove(&0).unwrap_or_default(),
+        continues:states.remove(&1).unwrap_or_default(),
+        exits:states.remove(&2).unwrap_or_default(),
+    }
 }
+fn loan_loop_backedge_reads(body:&[Stmt])->HashSet<String> {
+    loan_loop_edges(body).header_reads()
+}
+
 fn loan_stmt(s:&Stmt,live:&mut HashSet<String>){match s{
     // A declaration creates its binding; it does not read an older loan with
     // the same name. Only the initializer contributes live reference origins.
@@ -1674,7 +1702,8 @@ impl Lowerer<'_> {
                     // actually read on that cycle, plus those needed after exit.
                     let mut backedge=continuation.clone();
                     loan_expr(cond,&mut backedge);
-                    backedge.extend(loan_loop_backedge_reads(body));
+                    let loop_edges=loan_loop_edges(body);
+                    backedge.extend(loop_edges.header_reads());
                     // Bindings declared inside the loop are fresh on each
                     // iteration. Only references visible at the loop header
                     // can carry a loan across the backedge; intra-iteration
@@ -2250,6 +2279,35 @@ mod synthetic_loan_owner_tests {
         assert_eq!(synthetic_loan_owner("$region$selected$1"), Some("selected"));
         assert_eq!(synthetic_loan_owner("$call_borrow_8"), None);
         assert_eq!(synthetic_loan_owner("ordinary"), None);
+    }
+}
+
+#[cfg(test)]
+mod loop_loan_edge_tests {
+    use super::{loan_loop_edges, Expr, Stmt};
+
+    #[test]
+    fn exit_and_backedge_references_remain_separate_but_protected() {
+        let body=vec![Stmt::If(Expr::Name("condition".into()),
+            vec![Stmt::Expr(Expr::Deref("exit_ref".into())),Stmt::Break],
+            vec![Stmt::If(Expr::Name("skip".into()),
+                vec![Stmt::Expr(Expr::Deref("continue_ref".into())),Stmt::Continue],
+                vec![Stmt::Expr(Expr::Deref("fallthrough_ref".into()))])]),
+            Stmt::Expr(Expr::Name("after_if".into()))];
+        let edges=loan_loop_edges(&body);
+        assert!(edges.exits.contains("exit_ref"));
+        assert!(!edges.continues.contains("exit_ref"));
+        assert!(!edges.fallthrough.contains("exit_ref"));
+        assert!(edges.continues.contains("continue_ref"));
+        assert!(!edges.fallthrough.contains("continue_ref"));
+        assert!(edges.fallthrough.contains("fallthrough_ref"));
+        assert!(!edges.continues.contains("after_if"));
+        assert!(!edges.exits.contains("after_if"));
+        assert!(edges.fallthrough.contains("after_if"));
+        let header=edges.header_reads();
+        for name in ["exit_ref","continue_ref","fallthrough_ref","condition","skip"] {
+            assert!(header.contains(name),"missing protected loan origin {name}");
+        }
     }
 }
 

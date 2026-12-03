@@ -158,3 +158,6 @@ No build blocker for the scoped loop-backedge refinement: offline Cargo, 200 reg
 
 ### 2026-12-03 loop-edge verification
 No toolchain blocker. An attempted relaxation that excluded break-only outer loans was unsound relative to rustc (E0506); it was repaired before verification. Loop-edge analysis now excludes unreachable reads only, while preserving outer break-only loans. Full nine-suite regression passed (202/202) and offline release build succeeded. No Windows native execution validation.
+
+### 2026-12-03 loop loan edge state limitation
+No compilation blocker: Rust 1.85.1/Cargo offline tools run successfully. Edge-specific read sets are now represented independently, but loop-carried reference value state and branch-specific kill sets are not yet solved. Exit-edge reads remain part of conservative header lifetime checks; dropping them was previously found incompatible with rustc E0506. Native Windows testing is unavailable.

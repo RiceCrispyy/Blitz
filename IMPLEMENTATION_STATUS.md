@@ -256,3 +256,6 @@ From `339018f`, `src/ir.rs` no longer treats *every* reference in a loop as live
 
 ### 2026-12-03 loop terminal-edge liveness — verified
 `src/ir.rs` now merges reachable reference uses by loop control-flow edge and ignores unreachable post-terminal uses. Outside-loop borrows read on a break branch stay protected (confirmed against rustc E0506). Added one unit and one native/rustc integration test; full offline check, 202/202 regression tests, and optimized release pass. Source version remains 0.4.47. See `verification/loop-edges-20261203/`.
+
+### 2026-12-03 — Loop loan edge states (verified development)
+`src/ir.rs`: `LoopLoanEdges` separates fallthrough, continue and exit reads, and the actual loop lowering uses an intentionally conservative union to retain outer borrow protections. Added an edge-isolation unit test. Offline Cargo check and optimized release passed; full regression 203/203 (library 52, inference 98); executable `blitz 0.4.47`. Evidence: `verification/loop-edge-state/`. No package-version change or native Windows verification.
