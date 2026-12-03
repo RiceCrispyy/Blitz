@@ -1,0 +1,9 @@
+Blitz terminal-branch continuation-liveness verification
+Target: Linux x86-64, rustc/Cargo 1.85.1 offline
+cargo check --locked --offline: passed
+cargo build --release --locked --offline: passed
+release executable --version: blitz 0.4.47
+library 47; casts 2; CLI 16; compound 2; differential 7; graph 2; inference 94; IR 2; native 22
+Total: 194 passed, 0 failed
+New targeted test: terminating branch reference final-use and continuing branch invalid mutation, native opt on/off and rustc comparison
+Windows native runtime: not tested; ARM64: maintenance-only

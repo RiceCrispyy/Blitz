@@ -148,3 +148,6 @@ Verified: suppress duplicate inherited phantom origins when a conditional alias 
 
 ### Next after conditional scalar reborrow joins (2026-12-03)
 Preserve the now-verified conditional named scalar reborrow branch. Extend region generation/kill tracking for nested aggregate projections without permitting dangling references or premature expiration. Keep native Linux x86-64 and rustc differential tests primary; Windows native execution remains unverified.
+
+## Continuation after terminal-branch liveness
+Preserve the verified terminating-arm loan handling. Next extend branch-sensitive liveness to projected aggregate reference origins and cases with nested terminating branches, without weakening conflict rejection on paths that reach a continuation. Keep Linux x86-64 and rustc behavioral comparisons as the acceptance gate; Windows native remains unverified, ARM64 maintenance-only.

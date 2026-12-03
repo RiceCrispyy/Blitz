@@ -336,6 +336,15 @@ fn loan_expr(e:&Expr,live:&mut HashSet<String>){match e{
     Expr::If(c,a,b)=>{loan_expr(c,live);loan_expr(a,live);loan_expr(b,live);},
     Expr::Integer(_)|Expr::Bool(_)=>{},
 }}
+// A terminating branch cannot reach the enclosing continuation. Do not keep
+// its reference loans live solely because another branch uses them later.
+fn loan_block_terminates(statements:&[Stmt])->bool{
+    statements.last().is_some_and(|stmt|match stmt{
+        Stmt::Return(_)|Stmt::Break|Stmt::Continue=>true,
+        Stmt::If(_,yes,no)=>loan_block_terminates(yes)&&loan_block_terminates(no),
+        _=>false,
+    })
+}
 fn loan_stmt(s:&Stmt,live:&mut HashSet<String>){match s{
     Stmt::Let(n,_,e)|Stmt::LetMut(n,_,e)|Stmt::Assign(n,e)|Stmt::DerefAssign(n,e)|Stmt::FieldAssign(n,_,e)=>{loan_name(n,live);loan_expr(e,live);},
     Stmt::IndexAssign(n,v,e)=>{loan_name(n,live);for i in v{loan_expr(i,live);}loan_expr(e,live);},
@@ -1574,11 +1583,15 @@ impl Lowerer<'_> {
                     let allow_merge=self.loops.is_empty();
                     let mut after=continuation.clone();
                     for (name,&last) in &last_use {if last>index {after.insert(name.clone());}}
-                    let (yes_ends,yes_boxes)=self.statements(yes,true,allow_merge,&after)?;
+                    let mut yes_after=after.clone();
+                    if loan_block_terminates(yes){yes_after.clear();}
+                    let (yes_ends,yes_boxes)=self.statements(yes,true,allow_merge,&yes_after)?;
                     self.variables=scope.clone();self.aggregates=aggregates.clone();
                     if !yes_ends{self.operations.push(Op::Jump{label:end});}
                     self.operations.push(Op::Label{label:otherwise});
-                    let (no_ends,no_boxes)=self.statements(no,true,allow_merge,&after)?;
+                    let mut no_after=after.clone();
+                    if loan_block_terminates(no){no_after.clear();}
+                    let (no_ends,no_boxes)=self.statements(no,true,allow_merge,&no_after)?;
                     if allow_merge{if !yes_ends&&!no_ends&&yes_boxes!=no_boxes{return Err("conditional Box ownership states disagree".into());}if !yes_ends{self.boxes=yes_boxes;}else if !no_ends{self.boxes=no_boxes;}}
                     self.variables=scope;self.aggregates=aggregates;
                     self.operations.push(Op::Label{label:end});terminated=yes_ends&&no_ends;

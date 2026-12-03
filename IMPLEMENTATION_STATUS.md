@@ -234,3 +234,6 @@ Implemented owner-sensitive expiration of `$region$` reference entries in `src/i
 
 ### Verified conditional scalar reborrow joins — 2026-12-03
 `src/ir.rs` preserves parent and projected-reference provenance for conditional `&mut *reference` (and shared) arms. Added one integration test with two Linux x86-64 optimization modes and rustc differential executions, plus a conflicting borrow rejection. `cargo check --locked --offline` and release build passed. Nine regression suites total **193/193** (47 + 2 + 16 + 2 + 7 + 2 + 93 + 2 + 22); evidence `verification_logs/conditional_reborrow/`. Compiler version unchanged at 0.4.47; Windows native unverified.
+
+## 2026-12-03 — Terminal-branch lifetime precision
+Verified: branch-sensitive continuation liveness for syntactically terminating conditional arms. Actual lowering in `src/ir.rs` is exercised by a new Linux x86-64 behavioral/differential test, including a negative continuing-path case. Cargo check, optimized release, and 194/194 regression tests pass. Version remains 0.4.47, with no release promotion. Full NLL/region inference and Windows native runtime remain outstanding.

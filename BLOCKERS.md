@@ -138,3 +138,6 @@ Repeated inherited phantom loans are deduplicated against primary conditional ar
 
 ### Conditional reborrow join limitation — 2026-12-03
 Conditional `&mut *named_ref` arms now retain their parent loan and pass Linux x86-64/rustc behavior checks. Arbitrary expression-valued reborrow chains and general non-lexical region solving are not implemented. Windows native behavioral validation remains unavailable; ARM64 is maintenance-only. The combined inference command timed out; all 93 tests passed in bounded exact-name runs with offline rustc on PATH.
+
+## Terminal-branch liveness increment
+No compiler or regression blocker for this increment: all nine suites (194/194) and optimized release passed on Linux x86-64. Scope remains incomplete for general non-lexical lifetime inference, dynamic overlapping projections and Windows native execution. `cargo fmt` is not required for validation in the offline installation.

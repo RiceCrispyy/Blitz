@@ -1938,3 +1938,50 @@ fn conditional_reborrow_of_named_scalar_references_x86() {
     assert!(ir::compile_source(&invalid).is_err());
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn terminated_conditional_branch_does_not_inherit_continuation_loans_x86() {
+    use std::os::unix::fs::PermissionsExt;
+    let template = r#"
+        fn run(flag:bool)->i32 {
+            let mut value=19;
+            let borrowed=&value;
+            if flag {
+                let used=*borrowed;
+                value=23;
+                return used+23;
+            }
+            let used=*borrowed;
+            used+23
+        }
+        fn main()->i32 { run(FLAG) }
+    "#;
+    let dir=std::env::temp_dir().join(format!("blitz-terminated-loans-{}",std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    for (label,flag) in [("taken","true"),("fallthrough","false")] {
+        let source=template.replace("FLAG",flag);
+        let original=ir::compile_source(&source).expect("terminating arm must not inherit continuation loans");
+        for optimized in [false,true] {
+            let mut module=original.clone();
+            if optimized {optimizer::optimize(&mut module);}
+            let binary=dir.join(format!("{label}-{optimized}"));
+            fs::write(&binary,native::executable(&module).unwrap()).unwrap();
+            fs::set_permissions(&binary,fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!(Command::new(&binary).status().unwrap().code(),Some(42));
+        }
+        let rust_source=source.replace(&format!("fn main()->i32 {{ run({flag}) }}"),
+            &format!("fn main(){{std::process::exit(run({flag}));}}"));
+        let input=dir.join(format!("{label}.rs"));
+        let binary=dir.join(format!("rustc-{label}"));
+        fs::write(&input,rust_source).unwrap();
+        assert!(Command::new("rustc").args(["--edition=2024","-Awarnings"])
+            .arg(&input).arg("-o").arg(&binary).status().unwrap().success());
+        assert_eq!(Command::new(&binary).status().unwrap().code(),Some(42));
+    }
+    // A path that reaches the continuation must keep its loan live.
+    let invalid=template.replace("value=23;\n                return", "value=23;\n                return")
+        .replace("let used=*borrowed;\n            used+23", "value=23;\n            let used=*borrowed;\n            used+23")
+        .replace("FLAG","false");
+    assert!(ir::compile_source(&invalid).is_err());
+    fs::remove_dir_all(dir).unwrap();
+}
