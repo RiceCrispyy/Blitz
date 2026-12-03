@@ -1242,8 +1242,22 @@ impl Lowerer<'_> {
                             // Rejoining the same projected alias repeatedly must not
                             // multiply identical logical origins. Keep distinct
                             // offsets even when they share an owning allocation.
+                            // The two selected arms already own their primary loans.
+                            // Do not manufacture a second phantom loan for either
+                            // primary origin when a joined alias is joined again.
+                            // Duplicate loans can otherwise spuriously conflict with
+                            // an eligible final-use write, even when every candidate
+                            // points to the same field and has the same permissions.
+                            let primary_origins=[(lt,lm,lb,left_offset),(rt,rm,rb,right_offset)];
                             let mut unique_origins=Vec::new();
-                            inherited.retain(|entry|if unique_origins.contains(entry){false}else{unique_origins.push(*entry);true});
+                            inherited.retain(|entry|{
+                                if primary_origins.contains(entry)||unique_origins.contains(entry){
+                                    false
+                                }else{
+                                    unique_origins.push(*entry);
+                                    true
+                                }
+                            });
                             if lt!=rt || lm!=rm {return Err("conditional reference type or mutability mismatch".into());}
                             if let Some(annotation)=ty {if reference_type(annotation)?!=Some((lt,lm)){return Err("conditional reference annotation mismatch".into());}}
                             let (predicate,ct)=self.expression(condition)?;

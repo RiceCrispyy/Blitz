@@ -139,3 +139,7 @@ Extend path-sensitive region and loan expiry to overlapping nested aggregate pro
 
 ## Continuation after checked conditional projected loan ranges
 Preserve the verified byte-range conflict checks; next investigate path-sensitive loan kills across nested conditional joins and overlapping *computed* aggregate projections, with targeted positive/negative rustc comparisons and Linux x86-64 execution. Do not infer general Rust NLL semantics from the current restricted branch-origin union.
+
+## Current continuation after projected-origin deduplication
+
+Verified: suppress duplicate inherited phantom origins when a conditional alias selects previously joined references. Continue with path-sensitive last-use expiration for projected conditional aggregate aliases, conservative loop handling, and explicit negative borrow-conflict tests. Linux x86-64 remains primary; Windows execution is not yet verified.

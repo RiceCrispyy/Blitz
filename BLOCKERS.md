@@ -129,3 +129,7 @@ Byte-range conflict checking now accounts for scalar widths for direct boxed fie
 
 ## Byte-range conditional alias follow-up (2026-12-03)
 Checked byte-span conflict handling and representative conditional nested-field tests are verified, but dynamic aggregate indices, generalized place-region reasoning and full non-lexical borrow lifetimes remain incomplete. Windows native execution remains unverified. Rust 1.85.1/Cargo 1.85.1 offline toolchain is active via `/mnt/data/rust-prefix/bin` in this environment.
+
+## Conditional loan analysis scope (2026-12-03)
+
+Repeated inherited phantom loans are deduplicated against primary conditional arm origins, but general NLL region solving and dynamically indexed overlapping projections remain incomplete. This is a language-capability limitation, not a Rust toolchain blocker. Windows native runtime verification is still unavailable.

@@ -1817,3 +1817,48 @@ fn conditional_projected_byte_ranges_remain_disjoint_x86() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn repeatedly_joined_projected_aliases_keep_unique_origins_x86() {
+    // Rejoining an existing conditional alias must not duplicate its primary
+    // field loans; all candidate heap origins remain protected until last use.
+    let program = r#"#[repr(C)] struct Part { value:u16, guard:u32 }
+        #[repr(C)] struct Whole { part:Part }
+        fn bump(p:&mut u16){*p+=2;}
+        fn run(flag:bool)->i32{
+            let mut a=Box::new(Whole{part:Part{value:19,guard:100}});
+            let mut b=Box::new(Whole{part:Part{value:19,guard:200}});
+            {
+                let one=if flag{&mut a.part.value}else{&mut b.part.value};
+                let two=if flag{one}else{one};
+                let three=if flag{two}else{two};
+                bump(three);
+            }
+            if a.part.guard==100 && b.part.guard==200 &&
+               a.part.value as i32+b.part.value as i32==40 {42}else{0}
+        }
+        fn main()->i32{run(true)}"#;
+    let dir=std::env::temp_dir().join(format!("blitz-join-dedup-{}",std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    for (label,flag) in [("left","true"),("right","false")] {
+        let source=program.replace("run(true)}",&format!("run({flag})}}"));
+        let module=ir::compile_source(&source).expect("repeated conditional aliases");
+        for opt in [false,true] {
+            let mut variant=module.clone();if opt{optimizer::optimize(&mut variant);}
+            let exe=dir.join(format!("{label}-{opt}"));
+            fs::write(&exe,native::executable(&variant).unwrap()).unwrap();
+            fs::set_permissions(&exe,fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
+        }
+        let reference=dir.join(format!("{label}.rs"));
+        fs::write(&reference,source.replace(&format!("fn main()->i32{{run({flag})}}"),&format!("fn main(){{std::process::exit(run({flag}));}}"))).unwrap();
+        let exe=dir.join(format!("rustc-{label}"));
+        assert!(Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&reference).arg("-o").arg(&exe).status().unwrap().success());
+        assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
+    }
+    for owner in ["a","b"] {
+        let invalid=program.replace("bump(three);",&format!("let extra=&mut {owner}.part.value;bump(three);bump(extra);"));
+        assert!(ir::compile_source(&invalid).is_err(),"conflicting live origin {owner} accepted");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
