@@ -306,3 +306,6 @@ without inventing a fallthrough from a wholly terminal body. New x86-64/rustc
 positive and negative integration coverage; nine suites 216/216, offline check
 and optimized release pass. See `verification_logs/loop_terminal_reference_edges/`.
 Compiler version remains 0.4.47; generic NLL fixed-point analysis incomplete.
+
+## Verified loop synthetic-parent provenance increment (2026-12-03)
+Production: `src/ir.rs` loop predecessor origin gathering retains parent region metadata for synthetic aggregate alternatives and deduplicates identical origin triples. Safety: incompatible type/mutability is rejected. Regression: 59 library, 2 casts, 16 CLI, 2 compound, 7 differential, 2 graph, 105 inference, 2 IR, 22 native = 217 passing. Offline Cargo check and optimized release passed, binary version 0.4.47. Logs: `verification_logs/loop_synthetic_parent/`. Not a v0.4.48 release promotion.

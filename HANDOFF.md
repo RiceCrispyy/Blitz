@@ -295,3 +295,6 @@ check, release build and `blitz 0.4.47` verification. Logs:
 or edge-specific fixed-point region expiration. Next: reachable exit-only
 origin precision and nested projected reference safety, keeping exit-path
 conflict checks conservative. Windows native execution unverified.
+
+## Latest verified increment — synthetic parents across loop joins (2026-12-03)
+Continue from the committed `loop_synthetic_parent` checkpoint. `src/ir.rs` now collects loop predecessor reference alternatives through a common helper, preserving the matching `$region$` parent for each `$aggregate$` alternative. Previously the loop join discarded that parent, which could lose nested reborrow relations. Exact duplicate alternatives across predecessors are coalesced; type/mutability disagreements are rejected. A new library test covers matching synthetic parent origins, duplicate alternatives and negative mutability. All 217 regression tests pass across nine suites; offline Cargo check, optimized release and `blitz 0.4.47` version check pass. Verification logs: `verification_logs/loop_synthetic_parent/`. Conservative loop joins remain; a full reference-value fixed-point solver and Windows x86-64 validation are outstanding.

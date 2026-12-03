@@ -577,6 +577,34 @@ fn synthetic_loan_owner(key:&str)->Option<&str>{
         .or_else(||key.strip_prefix("$region$"))
         .and_then(|rest|rest.rsplit_once('$').map(|(owner,_)|owner))
 }
+// Collect possible reference origins from one loop predecessor. A synthetic
+// aggregate alternative and its matching region entry describe *the same*
+// alternative: retain the parent relation instead of dropping it at the loop
+// join. Deduplication prevents repeated passes over a backedge from creating
+// unbounded duplicate loan alternatives.
+fn loop_predecessor_origins(
+    name:&str, ty:Type, writable:bool,
+    refs:&HashMap<String,(usize,Type,bool,usize)>,
+    parents:&HashMap<String,(String,bool)>, offsets:&HashMap<String,usize>,
+)->Result<Vec<(usize,Option<(String,bool)>,Option<usize>)>,String> {
+    let mut origins=Vec::new();
+    if let Some(&(_,t,m,o))=refs.get(name) {
+        if t!=ty||m!=writable {return Err("loop-carried reference type mismatch".into());}
+        origins.push((o,parents.get(name).cloned(),offsets.get(name).copied()));
+    }
+    let prefix=format!("$aggregate${name}$");
+    for (key,&(_,t,m,o)) in refs {
+        if let Some(suffix)=key.strip_prefix(&prefix) {
+            if t!=ty||m!=writable {return Err("loop-carried aggregate alternative type mismatch".into());}
+            let region=format!("$region${name}${suffix}");
+            origins.push((o,parents.get(&region).cloned(),None));
+        }
+    }
+    let mut seen=HashSet::new();
+    origins.retain(|origin|seen.insert(origin.clone()));
+    Ok(origins)
+}
+
 impl Lowerer<'_> {
     // Expire ordinary reference loans at statement boundaries. Outer loans remain
     // live inside nested control flow; raw aliases stay lexical. Aggregate loans follow their owning binding.
@@ -1980,16 +2008,12 @@ impl Lowerer<'_> {
                                 predecessors.push((&state.0,&state.1,&state.2));
                             }
                             for (refs,parents,offsets) in predecessors {
-                                if let Some(&(_,t,m,o))=refs.get(&name) {
-                                    if t!=ty||m!=writable{return Err("loop-carried reference type mismatch".into());}
-                                    origins.push((o,parents.get(&name).cloned(),offsets.get(&name).copied()));
-                                }
-                                for (key,&(_,t,m,o)) in refs {
-                                    if key.starts_with(&format!("$aggregate${name}$")) && t==ty && m==writable {
-                                        origins.push((o,None,None));
-                                    }
-                                }
+                                origins.extend(loop_predecessor_origins(&name,ty,writable,refs,parents,offsets)?);
                             }
+                            // An origin may reach the join through multiple
+                            // predecessors or through a loop-backedge cycle.
+                            let mut seen=HashSet::new();
+                            origins.retain(|origin|seen.insert(origin.clone()));
                             if let Some((first,_,_))=origins.first(){self.references.insert(name.clone(),(slot,ty,writable,*first));}
                             self.reborrows.remove(&name);
                             self.heap_field_loans.remove(&name);
@@ -2589,6 +2613,24 @@ mod synthetic_loan_owner_tests {
 mod loop_loan_edge_tests {
     use super::{loan_loop_edges,loop_carried_origin_closure, Expr, Stmt};
     use std::collections::{HashMap,HashSet};
+
+    #[test]
+    fn loop_join_retains_synthetic_alternative_parent_and_deduplicates() {
+        use super::{loop_predecessor_origins,Type};
+        let mut refs=HashMap::new();
+        refs.insert("carried".into(),(5,Type::I32,false,11));
+        refs.insert("$aggregate$carried$join3_0".into(),(5,Type::I32,false,13));
+        refs.insert("$aggregate$carried$join3_1".into(),(5,Type::I32,false,13));
+        let mut parents=HashMap::new();
+        parents.insert("$region$carried$join3_0".into(),("parent".into(),false));
+        parents.insert("$region$carried$join3_1".into(),("parent".into(),false));
+        let offsets=HashMap::new();
+        let origins=loop_predecessor_origins("carried",Type::I32,false,&refs,&parents,&offsets).unwrap();
+        assert_eq!(origins.len(),2);
+        assert!(origins.contains(&(11,None,None)));
+        assert!(origins.contains(&(13,Some(("parent".into(),false)),None)));
+        assert!(loop_predecessor_origins("carried",Type::I32,true,&refs,&parents,&offsets).is_err());
+    }
 
     #[test]
     fn backedge_origins_converge_through_multiple_parent_loans() {

@@ -192,3 +192,6 @@ Both `break` and `continue` reference origins are preserved at loop joins, but
 they are conservatively unioned with preheader and reachable fallthrough.
 Precise exit/backedge fixed-point convergence and general Rust NLL are not yet
 implemented. Windows native execution remains unverified.
+
+## Outstanding after synthetic-parent loop join (2026-12-03)
+The loop join still conservatively combines zero-iteration, fallthrough, continue and break origins; preserving synthetic parent region relationships does not constitute a complete fixed-point loop value/lifetime solver. Windows native execution is unverified. Release metadata stays at 0.4.47 pending broader acceptance.
