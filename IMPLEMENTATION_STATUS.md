@@ -259,3 +259,9 @@ From `339018f`, `src/ir.rs` no longer treats *every* reference in a loop as live
 
 ### 2026-12-03 — Loop loan edge states (verified development)
 `src/ir.rs`: `LoopLoanEdges` separates fallthrough, continue and exit reads, and the actual loop lowering uses an intentionally conservative union to retain outer borrow protections. Added an edge-isolation unit test. Offline Cargo check and optimized release passed; full regression 203/203 (library 52, inference 98); executable `blitz 0.4.47`. Evidence: `verification/loop-edge-state/`. No package-version change or native Windows verification.
+
+### 2026-12-03: loop-edge binding identity (verified incremental development)
+- Production `src/ir.rs`: per-path lexical shadow sets for loop-edge read collection; initializer reads old bindings; state merges respect declaration visibility.
+- Tests: two new library cases for header shadow and branch-local shadow, one new Linux x86-64 native optimized/unoptimized + rustc comparison with a negative outer-loan conflict case.
+- `cargo check --locked --offline`, nine regression suites (206/206), `cargo build --locked --offline --release`, version `blitz 0.4.47`: all passed. Logs under `verification/loop-shadow-paths/`.
+- Limitation: frontend owned/reference shadowing remains unsupported; liveness improvement is not a full fixed-point lifetime or region solver.

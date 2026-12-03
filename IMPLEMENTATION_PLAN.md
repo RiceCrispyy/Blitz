@@ -171,3 +171,6 @@ Implement explicit loop-carried region state, distinguishing loop-local borrow c
 
 ### Verified loop edge state continuation (2026-12-03)
 Separate loop fallthrough/continue/exit reference use sets are implemented and tested. Next increment: reason about reference definitions and kills across loop backedges, with targeted positive and negative rustc differential cases. Do not drop break-only outer borrow reads or change release metadata without full acceptance.
+
+### Next after loop-edge binding identity
+Extend loop-carried reference value joins with explicit predecessor states and convergence, preserving all possible loan origins and rejecting overlapping mutable loans. Add a positive native Linux x86-64 case and invalid lifetime cases compared against rustc. Keep frontend shadowing support separate from this loan-identity groundwork.

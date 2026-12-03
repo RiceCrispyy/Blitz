@@ -383,47 +383,80 @@ impl LoopLoanEdges {
     }
 }
 fn loan_loop_edges(body:&[Stmt])->LoopLoanEdges {
-    // 0 = fallthrough, 1 = continue, 2 = break/return.
-    fn paths(body:&[Stmt], live:HashSet<String>)->HashMap<u8,HashSet<String>> {
-        let mut states=HashMap::from([(0,live)]);
+    // A loop-local `let` shadows a binding at the loop header. Its initializer
+    // may read the old value, but subsequent uses of the new binding cannot
+    // extend an outer loan. Keep the shadow set per path: different arms of a
+    // conditional may read different bindings even when they share a name.
+    #[derive(Clone)]
+    struct Path {
+        edge: u8, // 0 = fallthrough, 1 = continue, 2 = break/return
+        reads: HashSet<String>,
+        shadowed: HashSet<String>,
+    }
+    fn read_expr(expr:&Expr, path:&mut Path) {
+        let mut names=HashSet::new();
+        loan_expr(expr,&mut names);
+        path.reads.extend(names.difference(&path.shadowed).cloned());
+    }
+    fn paths(body:&[Stmt], initial:Path)->Vec<Path> {
+        let mut states=vec![initial];
         for stmt in body {
-            let mut next:HashMap<u8,HashSet<String>>=HashMap::new();
-            for (edge,used) in states {
-                if edge!=0 {next.entry(edge).or_default().extend(used);continue;}
+            let mut next=Vec::new();
+            for mut path in states {
+                if path.edge!=0 { next.push(path); continue; }
                 match stmt {
-                    Stmt::Break=>{next.entry(2).or_default().extend(used);}
+                    Stmt::Break=>{path.edge=2;next.push(path);}
+                    Stmt::Continue=>{path.edge=1;next.push(path);}
                     Stmt::Return(value)=>{
-                        let mut used=used;
-                        if let Some(value)=value {loan_expr(value,&mut used);}
-                        next.entry(2).or_default().extend(used);
+                        if let Some(value)=value { read_expr(value,&mut path); }
+                        path.edge=2;
+                        next.push(path);
                     }
-                    Stmt::Continue=>{next.entry(1).or_default().extend(used);}
                     Stmt::If(cond,yes,no)=>{
-                        let mut common=used;
-                        loan_expr(cond,&mut common);
+                        read_expr(cond,&mut path);
                         for arm in [yes,no] {
-                            for (edge,reads) in paths(arm,common.clone()) {
-                                next.entry(edge).or_default().extend(reads);
+                            for mut outcome in paths(arm,path.clone()) {
+                                // Branch-local declarations are out of scope
+                                // after the join, but their reads still count.
+                                outcome.shadowed=path.shadowed.clone();
+                                next.push(outcome);
                             }
                         }
                     }
+                    Stmt::Let(name,_,value)|Stmt::LetMut(name,_,value)=>{
+                        read_expr(value,&mut path);
+                        path.shadowed.insert(name.clone());
+                        next.push(path);
+                    }
                     _=>{
-                        let mut used=used;
-                        loan_stmt(stmt,&mut used);
-                        next.entry(0).or_default().extend(used);
+                        let mut names=HashSet::new();
+                        loan_stmt(stmt,&mut names);
+                        path.reads.extend(names.difference(&path.shadowed).cloned());
+                        next.push(path);
                     }
                 }
             }
-            states=next;
+            // Preserve path-specific shadows, merging only paths that have the
+            // same exit and visible binding set. Their read union is safe.
+            let mut merged:Vec<Path>=Vec::new();
+            for path in next {
+                if let Some(other)=merged.iter_mut().find(|p|p.edge==path.edge && p.shadowed==path.shadowed) {
+                    other.reads.extend(path.reads);
+                } else {merged.push(path);}
+            }
+            states=merged;
         }
         states
     }
-    let mut states=paths(body,HashSet::new());
-    LoopLoanEdges {
-        fallthrough:states.remove(&0).unwrap_or_default(),
-        continues:states.remove(&1).unwrap_or_default(),
-        exits:states.remove(&2).unwrap_or_default(),
+    let mut edges=LoopLoanEdges::default();
+    for path in paths(body,Path{edge:0,reads:HashSet::new(),shadowed:HashSet::new()}) {
+        match path.edge {
+            0=>edges.fallthrough.extend(path.reads),
+            1=>edges.continues.extend(path.reads),
+            _=>edges.exits.extend(path.reads),
+        }
     }
+    edges
 }
 fn loan_loop_backedge_reads(body:&[Stmt])->HashSet<String> {
     loan_loop_edges(body).header_reads()
@@ -2285,6 +2318,41 @@ mod synthetic_loan_owner_tests {
 #[cfg(test)]
 mod loop_loan_edge_tests {
     use super::{loan_loop_edges, Expr, Stmt};
+
+    #[test]
+    fn loop_local_shadow_does_not_extend_outer_loan() {
+        let body=vec![
+            Stmt::Let("outer_ref".into(),None,Expr::Name("unrelated".into())),
+            Stmt::Expr(Expr::Deref("outer_ref".into())),
+            Stmt::Continue,
+        ];
+        let edges=loan_loop_edges(&body);
+        assert!(!edges.header_reads().contains("outer_ref"));
+        assert!(edges.continues.contains("unrelated"));
+
+        // The initializer observes the *old* binding before shadowing it.
+        let initializer=vec![
+            Stmt::Let("outer_ref".into(),None,Expr::Deref("outer_ref".into())),
+            Stmt::Expr(Expr::Name("outer_ref".into())),
+        ];
+        assert!(loan_loop_edges(&initializer).fallthrough.contains("outer_ref"));
+    }
+
+    #[test]
+    fn conditional_shadowing_is_path_local() {
+        let body=vec![
+            Stmt::If(Expr::Name("condition".into()),
+                vec![Stmt::Let("outer_ref".into(),None,Expr::Name("replacement".into())),
+                     Stmt::Expr(Expr::Deref("outer_ref".into())),Stmt::Continue],
+                vec![Stmt::Expr(Expr::Deref("outer_ref".into())),Stmt::Break]),
+            Stmt::Expr(Expr::Deref("outer_ref".into())),
+        ];
+        let edges=loan_loop_edges(&body);
+        assert!(!edges.continues.contains("outer_ref"));
+        assert!(edges.exits.contains("outer_ref"));
+        assert!(edges.continues.contains("replacement"));
+        assert!(!edges.fallthrough.contains("outer_ref"));
+    }
 
     #[test]
     fn exit_and_backedge_references_remain_separate_but_protected() {

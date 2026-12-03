@@ -2186,3 +2186,45 @@ fn break_only_projected_loan_remains_protected_x86() {
     assert!(ir::compile_source(invalid).is_err());
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn loop_path_reference_origin_x86() {
+    // Loop-local borrows expire per iteration; outer borrows used after
+    // the loop must retain their original provenance.
+    let source=r#"fn run()->i32 {
+        let x=19;
+        let original=&x;
+        let mut y=20;
+        let mut i=0;
+        while i<2 {
+            let iteration_ref=&y;
+            let seen=*iteration_ref;
+            y=seen+1;
+            i+=1;
+        }
+        *original+23
+    }
+    fn main()->i32 { run() }"#;
+    let module=ir::compile_source(source).expect("loop-local reference origin must not replace outer origin");
+    let dir=std::env::temp_dir().join(format!("blitz-loop-shadow-{}",std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    for optimized in [false,true] {
+        let mut variant=module.clone();
+        if optimized {optimizer::optimize(&mut variant);}
+        let binary=dir.join(format!("native-{optimized}"));
+        fs::write(&binary,native::executable(&variant).unwrap()).unwrap();
+        fs::set_permissions(&binary,fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(Command::new(&binary).status().unwrap().code(),Some(42));
+    }
+    let rust_source=source.replace("fn main()->i32 { run() }", "fn main() { std::process::exit(run()); }");
+    let input=dir.join("reference.rs");let binary=dir.join("reference");
+    fs::write(&input,rust_source).unwrap();
+    assert!(Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&input).arg("-o").arg(&binary).status().unwrap().success());
+    assert_eq!(Command::new(&binary).status().unwrap().code(),Some(42));
+    // The outer loan remains live when the original is read after the loop.
+    let invalid=r#"fn main()->i32 {let mut x=19;let original=&x;let mut y=20;
+        let mut i=0;while i<2 {let iteration_ref=&y;let seen=*iteration_ref;y=seen+1;i+=1;}
+        x=23;*original}"#;
+    assert!(ir::compile_source(invalid).is_err(),"outer loan lost across a loop-local reborrow");
+    fs::remove_dir_all(dir).unwrap();
+}

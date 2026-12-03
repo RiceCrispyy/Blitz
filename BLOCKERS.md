@@ -161,3 +161,6 @@ No toolchain blocker. An attempted relaxation that excluded break-only outer loa
 
 ### 2026-12-03 loop loan edge state limitation
 No compilation blocker: Rust 1.85.1/Cargo offline tools run successfully. Edge-specific read sets are now represented independently, but loop-carried reference value state and branch-specific kill sets are not yet solved. Exit-edge reads remain part of conservative header lifetime checks; dropping them was previously found incompatible with rustc E0506. Native Windows testing is unavailable.
+
+### Loop reference-value joins remain incomplete (2026-12-03)
+Loop-edge read analysis now distinguishes lexical binding identity across declarations and branch-local shadows, but it does not yet compute fixed-point reference values at each backedge. Owned/reference binding shadowing is still rejected by the frontend. Do not claim that the analyzer's shadow-specific unit cases imply frontend shadowing support. Windows runtime remains untested.
