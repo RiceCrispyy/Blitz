@@ -209,3 +209,9 @@ Implemented synthetic aggregate alternative parent preservation at loop joins wi
 
 ### Next implementation after loop-edge partition
 Replace conservative loop-header summary with explicit fixed-point transfer functions for mutable reference values, preserving per-edge parent and projected byte-range provenance. Include positive and negative rustc comparison and both native optimization settings; keep version 0.4.47 until wider milestone acceptance.
+
+### Verified conditional-source reference parent transfer
+- [x] Preserve old binding reborrow parent under an owner-scoped synthetic region key on reassignment.
+- [x] Forward named-source synthetic alternate origins with their corresponding reborrow parents and verify types/mutability.
+- [x] Add native/rustc positive and negative regression and rerun all nine suites and release build (219/219).
+- [ ] Compute precise path-specific reference-value fixed points across loop backedges, with definition kills/gens and nested projected aggregate addresses.

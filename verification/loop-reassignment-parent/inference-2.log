@@ -1,0 +1,19 @@
+batch 2 tests 18 total 106
+pass 1 local_scalar_references
+pass 2 loop_carried_conditional_reference_origins_x86
+pass 3 loop_carried_reference_reassignment_frontend_boundary_x86
+pass 4 loop_local_projected_borrow_expires_before_next_iteration_x86
+pass 5 loop_mutable_reference_rebinding_x86
+pass 6 loop_path_reference_origin_x86
+pass 7 loop_reassignment_preserves_conditional_source_origins_x86
+pass 8 loop_terminal_reference_rebinding_edges_x86
+pass 9 mixed_region_origins
+pass 10 module_constants_execution
+pass 11 module_float_constants_execution
+pass 12 module_static_parameter_provenance
+pass 13 module_static_storage_execution
+pass 14 module_wide_constants_execution
+pass 15 multidimensional_arrays
+pass 16 mutable_shared_reference_binding_reassignment_x86
+pass 17 narrow_integer_edges
+pass 18 narrow_integer_execution

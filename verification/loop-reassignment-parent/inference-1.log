@@ -1,0 +1,19 @@
+batch 1 tests 18 total 106
+pass 1 conditional_outer_loans_expire_after_last_branch_use_x86
+pass 2 conditional_projected_byte_ranges_remain_disjoint_x86
+pass 3 conditional_projected_region_keys_expire_at_last_use_x86
+pass 4 conditional_reborrow_of_named_scalar_references_x86
+pass 5 conditional_reference_return_regions_x86
+pass 6 conditional_static_scalar_returns_cross_backend
+pass 7 contextual_inference_execution
+pass 8 contextual_ranges_and_conflicts
+pass 9 direct_borrowed_reference_call_dereference_x86
+pass 10 direct_static_reference_call_dereference_x86
+pass 11 explicit_and_repeated_arrays
+pass 12 explicit_lifetimes_and_projected_return_provenance
+pass 13 float_constant_execution
+pass 14 heap_allocation_foundations
+pass 15 isize_execution
+pass 16 later_scalar_constraints
+pass 17 lexical_scalar_reborrowing_and_disjoint_fields
+pass 18 local_raw_pointers

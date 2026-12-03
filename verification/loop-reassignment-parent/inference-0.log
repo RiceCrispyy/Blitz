@@ -1,0 +1,19 @@
+batch 0 tests 18 total 106
+pass 1 aggregate_backward_constraints
+pass 2 aggregate_reborrowing_and_last_use
+pass 3 aggregate_reference_parameters
+pass 4 aggregate_reference_returns
+pass 5 aggregate_region_unions
+pass 6 array_parameters_execution
+pass 7 array_returns_execution
+pass 8 array_value_copies
+pass 9 borrowed_array_dynamic_bounds
+pass 10 borrowed_array_dynamic_indexing
+pass 11 bounded_raw_pointer_offsets
+pass 12 branch_effects_nested_aggregate_continuation_x86
+pass 13 break_only_projected_loan_remains_protected_x86
+pass 14 byte_ranged_projected_field_loans_x86
+pass 15 conditional_boxed_nested_field_borrow_x86
+pass 16 conditional_direct_borrow_origins_x86
+pass 17 conditional_local_reference_origin_union_x86
+pass 18 conditional_mutable_reference_binding_joins_x86

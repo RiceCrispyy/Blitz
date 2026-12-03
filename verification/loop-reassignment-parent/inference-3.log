@@ -1,0 +1,19 @@
+batch 3 tests 18 total 106
+pass 1 nested_conditional_named_projected_borrow_x86
+pass 2 nested_local_record_assignment_x86
+pass 3 nested_local_record_literal_x86
+pass 4 nested_projected_conditional_alias_expires_after_last_use_x86
+pass 5 nested_static_record_projection_x86
+pass 6 nested_terminating_aggregate_borrow_paths_x86
+pass 7 owned_aggregate_box_borrowing
+pass 8 owned_aggregate_box_function_transfer
+pass 9 owned_box_balanced_conditional_moves
+pass 10 owned_box_function_transfer
+pass 11 owned_box_lexical_scope_and_loop_cleanup
+pass 12 owned_box_pointee_borrowing
+pass 13 owned_box_reassignment_and_aggregate_storage
+pass 14 owned_box_temporary_cleanup_and_nested_borrows
+pass 15 owned_heap_projection_safety_and_bounds
+pass 16 owned_scalar_boxes_move_and_drop
+pass 17 projected_reborrows_and_disjoint_loans
+pass 18 projected_scalar_borrows

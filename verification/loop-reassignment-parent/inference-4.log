@@ -1,0 +1,19 @@
+batch 4 tests 18 total 106
+pass 1 raw_pointer_identity_and_lexical_scopes
+pass 2 raw_pointer_parameters
+pass 3 raw_pointer_returns
+pass 4 reconstructed_static_conditional_forwarding
+pass 5 record_calls_execution
+pass 6 record_copy_and_assignment
+pass 7 reference_function_parameters
+pass 8 reference_function_returns
+pass 9 region_union_mutable_reborrow_forwarding
+pass 10 repeatedly_joined_projected_aliases_keep_unique_origins_x86
+pass 11 repr_c_boxed_record_byte_addressed_x86
+pass 12 repr_c_boxed_whole_record_reference_bundle_x86
+pass 13 repr_c_nested_record_x86_regression
+pass 14 repr_c_nested_returned_field_region_x86
+pass 15 repr_c_packed_scalar_mutable_call_stores_x86
+pass 16 runtime_float_casts
+pass 17 runtime_float_execution
+pass 18 runtime_float_remainder_and_inference

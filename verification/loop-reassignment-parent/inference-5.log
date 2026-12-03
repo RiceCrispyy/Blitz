@@ -1,0 +1,17 @@
+batch 5 tests 16 total 106
+pass 1 runtime_wide_execution
+pass 2 scalar_last_use_loan_expiration
+pass 3 shared_regions_and_outlives_constraints
+pass 4 sized_heap_and_packed_scalar_storage
+pass 5 stack_arguments_execution
+pass 6 static_aggregate_parameters_execution
+pass 7 static_aggregate_return_execution
+pass 8 static_aggregate_storage_execution
+pass 9 static_direct_reads_use_persistent_storage
+pass 10 static_pages_are_read_only_in_arm_guest
+pass 11 static_wide_binary_storage_execution
+pass 12 static_wide_typed_reference_execution
+pass 13 terminated_conditional_branch_does_not_inherit_continuation_loans_x86
+pass 14 tuple_execution
+pass 15 whole_local_aggregate_references_and_scoped_borrows
+pass 16 wide_constant_execution

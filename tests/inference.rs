@@ -2484,3 +2484,50 @@ fn loop_terminal_reference_rebinding_edges_x86() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn loop_reassignment_preserves_conditional_source_origins_x86() {
+    // The named source carries conditional alternatives, which must be copied
+    // with their parent loans when it is assigned to a loop-carried binding.
+    let source=r#"fn run(flag:bool,n:i32)->i32 {
+        let a=5i32;let b=13i32;let c=17i32;let d=7i32;
+        let mut selected=&a;
+        if flag {selected=&b;} else {selected=&c;}
+        let mut carried=&d;let mut i=0i32;
+        while i<n {carried=selected;i+=1;}
+        *carried
+    }
+    fn main()->i32 {run(true,0)+run(true,2)+run(false,3)}"#;
+    let dir=std::env::temp_dir().join(format!("blitz-loop-source-provenance-{}",std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let module=ir::compile_source(source).expect("named conditional sources must transfer across loop joins");
+    for optimized in [false,true] {
+        let mut compiled=module.clone();if optimized{optimizer::optimize(&mut compiled);}
+        let binary=dir.join(format!("native-{optimized}"));
+        fs::write(&binary,native::executable(&compiled).unwrap()).unwrap();
+        fs::set_permissions(&binary,fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(Command::new(&binary).status().unwrap().code(),Some(37));
+    }
+    let reference=dir.join("reference.rs");
+    fs::write(&reference,source.replace("fn main()->i32 {run(true,0)+run(true,2)+run(false,3)}",
+        "fn main(){std::process::exit(run(true,0)+run(true,2)+run(false,3));}")).unwrap();
+    let binary=dir.join("rustc-reference");
+    assert!(Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&reference)
+        .arg("-o").arg(&binary).status().unwrap().success());
+    assert_eq!(Command::new(&binary).status().unwrap().code(),Some(37));
+    let invalid=r#"fn run(flag:bool)->i32 {
+        let mut a=5i32;let mut b=13i32;let c=17i32;
+        let mut selected=&a;
+        if flag {selected=&b;} else {selected=&c;}
+        let mut carried=&c;let mut i=0i32;
+        while i<2 {carried=selected;i+=1;}
+        b=22;*carried
+    }"#;
+    assert!(ir::compile_source(invalid).is_err(),"cannot lose joined alternative's live loan");
+    let negative_path=dir.join("negative.rs");
+    fs::write(&negative_path,format!("{invalid}\nfn main(){{std::process::exit(run(true));}}")).unwrap();
+    assert!(!Command::new("rustc").args(["--edition=2024","-Awarnings"])
+        .arg(&negative_path).arg("-o").arg(dir.join("invalid"))
+        .output().unwrap().status.success(),"rustc accepted conflicting alternative loan");
+    fs::remove_dir_all(dir).unwrap();
+}

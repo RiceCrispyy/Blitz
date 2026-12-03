@@ -1894,19 +1894,35 @@ impl Lowerer<'_> {
                             _=>return Err("reference reassignment requires a borrow or named reference".into()),
                         };
                         if ty!=element||mutability!=writable{return Err("reference reassignment type or mutability mismatch".into());}
-                        if origin!=old_origin{
-                            let key=format!("$aggregate${name}$previous{}",self.assign());
-                            self.references.insert(key,(slot,element,writable,old_origin));
+                        // Reassigning a reference must preserve the parent of every
+                        // possible *old* value as well as those inherited from a
+                        // named source. Otherwise an alternative origin can survive
+                        // the loop join without its reborrow relationship.
+                        if origin!=old_origin {
+                            let suffix=format!("previous{}",self.assign());
+                            self.references.insert(format!("$aggregate${name}${suffix}"),
+                                (slot,element,writable,old_origin));
+                            if let Some(parent)=self.reborrows.get(name).cloned() {
+                                self.reborrows.insert(format!("$region${name}${suffix}"),parent);
+                            }
                         }
-                        // Preserve source origin variants. The reference's pointer slot
-                        // remains stable, so every subsequent dereference uses the new
-                        // runtime-selected address.
-                        if let Some(source)=parent.as_ref(){
+                        if let Some(source)=parent.as_ref() {
                             let prefix=format!("$aggregate${source}$");
-                            let extras:Vec<_>=self.references.iter().filter(|(k,_)|k.starts_with(&prefix)).map(|(_,v)|*v).collect();
-                            for (_,t,m,o) in extras{
-                                let key=format!("$aggregate${name}$source{}",self.assign());
-                                self.references.insert(key,(slot,t,m,o));
+                            let extras:Vec<_>=self.references.iter()
+                                .filter_map(|(key,value)|key.strip_prefix(&prefix)
+                                    .map(|suffix|(suffix.to_owned(),*value)))
+                                .collect();
+                            for (suffix,(_,t,m,o)) in extras {
+                                if t!=element || m!=writable {
+                                    return Err("reference assignment alternative type or mutability mismatch".into());
+                                }
+                                let inherited=self.reborrows.get(&format!("$region${source}${suffix}")).cloned();
+                                let new_suffix=format!("source{}",self.assign());
+                                self.references.insert(format!("$aggregate${name}${new_suffix}"),
+                                    (slot,t,m,o));
+                                if let Some(parent)=inherited {
+                                    self.reborrows.insert(format!("$region${name}${new_suffix}"),parent);
+                                }
                             }
                         }
                         self.operations.push(Op::Copy{id:slot,value:pointer});

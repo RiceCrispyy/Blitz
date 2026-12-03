@@ -198,3 +198,6 @@ The loop join still conservatively combines zero-iteration, fallthrough, continu
 
 ### Remaining after loop-edge partition (2026-12-03)
 Loop-origin partitions avoid injecting break-only origins into a subsequent iteration's header summary, but cannot yet compute precise per-iteration reference-value kills/gens or full non-lexical lifetime convergence. Windows native execution still unverified; Linux x86-64 tested. No release promotion.
+
+### Remaining after conditional-source parent transfer (2026-12-03)
+The loop-join implementation preserves additional parent provenance for named conditional alternatives but still uses conservative origin unions; no complete fixed-point iteration-value solver or Rust NLL claim is justified. Projected aggregate reference rebinding and Windows execution remain insufficiently verified. Keep release 0.4.47.
