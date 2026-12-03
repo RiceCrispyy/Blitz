@@ -26,7 +26,7 @@ pub fn lex(s: &str) -> Result<Vec<Token>, String> {
         else if b[i..].starts_with(b"<<") || b[i..].starts_with(b">>") {i+=2;Kind::Symbol(b[start] as char)}
         else if [b"==",b"!=",b"<=",b">="].iter().any(|x|b[i..].starts_with(*x)) {i+=2;Kind::Compare(s[start..i].into())}
         else if b"<>".contains(&b[i]) {i+=1;Kind::Compare(s[start..i].into())}
-        else if b"(){}[]:;,.=+-*/%!&|^".contains(&b[i]) {i+=1;Kind::Symbol(b[start] as char)}
+        else if b"(){}[]:;,.=+-*/%!&|^#".contains(&b[i]) {i+=1;Kind::Symbol(b[start] as char)}
         else {return Err(format!("byte {i}: unsupported token"));};
         out.push(Token{kind,start,end:i});
     }
@@ -39,8 +39,10 @@ pub enum Expr { Borrow(String,bool), Deref(String), Cast(Box<Expr>,String), Reco
 pub enum Stmt { DerefAssign(String,Expr), Compound(Expr,char,Expr), Let(String,Option<String>,Expr), LetMut(String,Option<String>,Expr), Assign(String,Expr), FieldAssign(String,String,Expr), IndexAssign(String,Vec<Expr>,Expr), While(Expr,Vec<Stmt>), If(Expr,Vec<Stmt>,Vec<Stmt>), Break, Continue, Return(Option<Expr>), Expr(Expr) }
 #[derive(Debug, PartialEq, Eq)]
 pub struct Function { pub name:String, pub lifetime_bounds:Vec<(String,String)>, pub param_lifetimes:Vec<Option<String>>, pub result_lifetime:Option<String>, pub params:Vec<(String,String)>, pub result:Option<String>, pub statements:Vec<Stmt>, pub tail:Option<Expr> }
-#[derive(Debug, PartialEq, Eq)]
-pub struct Record { pub name:String, pub fields:Vec<(String,String)> }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RecordRepr { Rust, C }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Record { pub name:String, pub fields:Vec<(String,String)>, pub repr:RecordRepr }
 #[derive(Debug, PartialEq, Eq)]
 pub struct Program { pub records:Vec<Record>, pub functions:Vec<Function>, pub constants:Vec<(String,String,Expr)>, pub statics:Vec<String> }
 struct Parser { tokens:Vec<Token>, i:usize, tuples:Vec<Record>, pending:Vec<Stmt>, unsafe_depth:usize }
@@ -57,7 +59,7 @@ impl Parser {
     fn tuple_type(&mut self, types:Vec<String>)->Result<String,String>{
         if types.is_empty() || types.len()>256 || types.iter().any(|t|!matches!(t.as_str(),"i8"|"u8"|"i16"|"u16"|"i32"|"i64"|"u32"|"u64"|"usize"|"isize"|"bool")){return Err(self.err("tuple requires 1..=256 scalar fields"));}
         let name=format!("$tuple_{}",types.join("_"));
-        if !self.tuples.iter().any(|r|r.name==name){self.tuples.push(Record{name:name.clone(),fields:types.into_iter().enumerate().map(|(i,t)|(i.to_string(),t)).collect()});}Ok(name)
+        if !self.tuples.iter().any(|r|r.name==name){self.tuples.push(Record{name:name.clone(),fields:types.into_iter().enumerate().map(|(i,t)|(i.to_string(),t)).collect(),repr:RecordRepr::Rust});}Ok(name)
     }
     fn field(&mut self)->Result<String,String>{if let Kind::Integer(n)=self.peek(){if n.parse::<usize>().is_ok() && (n=="0" || !n.starts_with('0')){let n=n.clone();self.i+=1;return Ok(n);}}self.name()}
     fn tuple_literal(&mut self, values:Vec<Expr>)->Result<Expr,String>{let types=values.iter().map(|e|match e{Expr::Bool(_)=>"bool",Expr::Integer(n)=>["i8","u8","i16","u16","usize","isize","i64","u64","u32","i32"].into_iter().find(|t|n.ends_with(t)).unwrap_or("i32"),_=>"i32"}.to_string()).collect();let name=self.tuple_type(types)?;Ok(Expr::Record(name,values.into_iter().enumerate().map(|(i,e)|(i.to_string(),e)).collect()))}
@@ -139,9 +141,15 @@ impl Parser {
         Ok(Function{name,params,result,statements,tail,param_lifetimes,result_lifetime,lifetime_bounds})
     }
 }
-pub fn parse_program(s:&str)->Result<Program,String>{let mut p=Parser{tokens:lex(s)?,i:0,tuples:vec![],pending:vec![],unsafe_depth:0};let mut functions=Vec::new();let mut records=Vec::new();let mut constants=Vec::new();let mut statics=Vec::new();while *p.peek()!=Kind::Eof{if p.word("const") || p.peek()==&Kind::Word("static".into()){let is_static=p.word("static");let n=p.name()?;if is_static{statics.push(n.clone());}p.expect(':')?;let t=p.local_type()?;p.expect('=')?;let e=p.expr(0,0)?;p.expect(';')?;constants.push((n,t,e));}else if p.word("struct"){let name=p.name()?;p.expect('{')?;let mut fields=Vec::new();while !p.sym('}'){let field=p.name()?;p.expect(':')?;fields.push((field,p.name()?));if !p.sym(','){p.expect('}')?;break;}}records.push(Record{name,fields});}else{functions.push(p.function()?);}}records.extend(p.tuples);Ok(Program{records,functions,constants,statics})}
+pub fn parse_program(s:&str)->Result<Program,String>{let mut p=Parser{tokens:lex(s)?,i:0,tuples:vec![],pending:vec![],unsafe_depth:0};let mut functions=Vec::new();let mut records=Vec::new();let mut constants=Vec::new();let mut statics=Vec::new();while *p.peek()!=Kind::Eof{if p.word("const") || p.peek()==&Kind::Word("static".into()){let is_static=p.word("static");let n=p.name()?;if is_static{statics.push(n.clone());}p.expect(':')?;let t=p.local_type()?;p.expect('=')?;let e=p.expr(0,0)?;p.expect(';')?;constants.push((n,t,e));}else {let repr=if p.sym('#'){p.expect('[')?;if !p.word("repr"){return Err(p.err("only repr attributes on records are supported"));}p.expect('(')?;if !p.word("C"){return Err(p.err("only repr(C) is supported"));}p.expect(')')?;p.expect(']')?;RecordRepr::C}else{RecordRepr::Rust};if p.word("struct"){let name=p.name()?;p.expect('{')?;let mut fields=Vec::new();while !p.sym('}'){let field=p.name()?;p.expect(':')?;fields.push((field,p.name()?));if !p.sym(','){p.expect('}')?;break;}}records.push(Record{name,fields,repr});}else{if repr!=RecordRepr::Rust{return Err(p.err("repr(C) requires a struct declaration"));}functions.push(p.function()?);}}}records.extend(p.tuples);Ok(Program{records,functions,constants,statics})}
 pub fn parse(s:&str)->Result<Vec<Function>,String>{Ok(parse_program(s)?.functions)}
 #[cfg(test)] mod tests {use super::*;
+#[test] fn repr_c_record_parsing(){
+    let p=parse_program("#[repr(C)] struct A { z:u8, a:i64 } struct B { x:i32 } fn main()->i32{0}").unwrap();
+    assert_eq!(p.records[0].repr,RecordRepr::C);
+    assert_eq!(p.records[0].fields[0].0,"z");
+    assert_eq!(p.records[1].repr,RecordRepr::Rust);
+}
 #[test] fn precedence(){let f=parse("fn f(x:i32)->i32 { let y=2; x+y*3 }").unwrap();assert_eq!(f[0].tail,Some(Expr::Binary('+',Box::new(Expr::Name("x".into())),Box::new(Expr::Binary('*',Box::new(Expr::Name("y".into())),Box::new(Expr::Integer("3".into())))))));}
 #[test] fn comments_calls(){assert!(parse("/* a /* b */ c */ fn f(){g(1,2,);return;}").is_ok());}
 #[test] fn invalid(){for s in ["fn f( {", "fn f(){let x=;}","/*", "fn f(){x", "fn f(){\"hi\"}"]{assert!(parse(s).is_err(),"{s}");}}

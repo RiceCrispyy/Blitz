@@ -80,3 +80,10 @@ Retain source declaration order and supported repr metadata in record declaratio
 then map the checked natural-byte descriptor to native loads, stores, and argument
 passing in an incrementally testable path. Preserve scalar-slot lowering for old
 programs until byte-addressed tests and rustc comparisons pass.
+
+## Representation-aware record milestone
+- [x] Retain `#[repr(C)]` record metadata and declaration order in the frontend.
+- [x] Propagate metadata to recursive byte-layout validation; reject unsupported attributes.
+- [x] Verify nested source-order layout, native Linux execution (current slot ABI), and rustc matching behavior.
+- [ ] Introduce byte-addressed record loads/stores; prove native x86-64 field offsets and alignment against C layout before enabling FFI.
+- [ ] Separate Linux SysV and Windows x64 by-value aggregate ABI lowering.

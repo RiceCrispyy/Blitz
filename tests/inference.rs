@@ -1234,3 +1234,29 @@ fn nested_local_record_assignment_x86() {
     ] {assert!(ir::compile_source(invalid).is_err(),"should reject: {invalid}");}
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn repr_c_nested_record_x86_regression() {
+    // The source attribute is retained for the byte-layout descriptor, while
+    // native execution deliberately continues to use Blitz's internal slots.
+    let source = "#[repr(C)] struct Inner { z: i32, a: i32 } #[repr(C)] struct Outer { prefix: i32, inner: Inner, suffix: i32 } fn answer()->i32 { let r=Outer { prefix:1, inner:Inner { z:19, a:20 }, suffix:3 }; r.inner.z + r.inner.a + r.suffix } fn main()->i32 { answer() }";
+    let directory = std::env::temp_dir().join(format!("blitz-repr-c-{}",std::process::id()));
+    fs::create_dir_all(&directory).unwrap();
+    let mut module = ir::compile_source(source).unwrap();
+    for opt in [false,true] {
+        if opt { optimizer::optimize(&mut module); }
+        let exe = directory.join(if opt {"blitz-opt"}else{"blitz-debug"});
+        fs::write(&exe,native::executable(&module).unwrap()).unwrap();
+        fs::set_permissions(&exe,fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
+    }
+    let reference = directory.join("reference.rs");
+    fs::write(&reference,source.replace("fn main()->i32 { answer() }","fn main() { std::process::exit(answer()); }")).unwrap();
+    let rustc_exe=directory.join("rustc-reference");
+    assert!(Command::new("rustc").arg(&reference).arg("-o").arg(&rustc_exe).status().unwrap().success());
+    assert_eq!(Command::new(&rustc_exe).status().unwrap().code(),Some(42));
+    for bad in ["#[repr(packed)] struct A{x:i32} fn main()->i32{0}", "#[repr(C)] fn main()->i32{0}"] {
+        assert!(ir::compile_source(bad).is_err());
+    }
+    fs::remove_dir_all(directory).unwrap();
+}

@@ -109,3 +109,23 @@ timed out during graph; graph and remaining suites passed independently.
 `src/ir.rs` now derives an additional natural-byte record descriptor from the frontend's **ordered** record field declarations, recursively preserving nested declaration order, natural scalar alignment, and trailing padding. The descriptor is checked in the production `compile_source` record-validation path alongside the established lexical scalar-slot representation. Three new library tests cover nonalphabetical declaration order, nested padding, recursive and duplicate record rejection, and successful source compilation through the production path.
 
 This increment **does not change runtime record loads/stores, scalar-slot ordering, representation attributes or external ABI**. It is preparation for an explicitly tested byte-addressed lowering migration, not `repr(C)` support. Offline Cargo check passed, all nine regression suites passed (171/171, including a serial rerun of inference after an unrelated generated-executable ETXTBSY collision), and optimized release build passed. Executable still reports `blitz 0.4.47`. Logs: `verification/declaration-order-byte-layout/`.
+
+## 2026-12-03 — Explicit C representation metadata (verified incremental frontend/layout feature)
+
+`src/frontend.rs` accepts a single `#[repr(C)]` before a record declaration,
+retains `RecordRepr::{Rust,C}` alongside the ordered field declarations, and
+rejects unsupported record attributes (`packed`, `align`, `Rust`, stacked or
+misplaced attributes) rather than silently ignoring them. The record-validation
+path in `src/ir.rs` carries the declared representation into `RecordByteLayout`
+and computes nested source-order natural-byte offsets and padding. The existing
+register-slot storage/calling convention remains unchanged: **this is not C ABI
+interop** and cannot yet be used for pointer-based native struct loads/stores.
+
+Tests: three new unit tests and one Linux native x86-64 behavior/rustc differential
+test. Offline check and optimized release build passed. Nine test suites pass
+175/175 (45 lib, 2 casts, 16 CLI, 2 compound, 7 differential, 2 graph,
+77 inference, 2 IR, 22 native), graph run separately after the aggregate test
+command timed out. See `verification/repr-c-metadata/` for logs. Binary
+still reports `blitz 0.4.47`. Next implement byte-addressed record field
+loads/stores on Linux behind a representation-aware codegen boundary; verify
+actual ABI layout and pointer semantics separately before permitting FFI.

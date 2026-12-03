@@ -87,3 +87,18 @@ Activate PATH=/mnt/data/blitz-rust-local/bin:$PATH in this container.
 ## Verified declaration-order byte descriptor (2026-12-03)
 
 Continue after the latest development commit. `declared_record_byte_layout` in `src/ir.rs` walks the frontend record declarations in source order, maintaining nested natural field widths, checked alignment/padding and explicit cycle detection. `compile_source` now validates this descriptor for every record before lowering. Runtime scalar slots remain alphabetic and unchanged, so do **not** use the new descriptor's byte offsets for native memory access or FFI yet. The next actionable milestone is representation attributes and a distinct tested byte-addressed aggregate load/store path; Linux x86-64 first, Windows unverified, ARM64 maintenance-only. Run `PATH=/mnt/data/blitz-rust-local/bin:$PATH cargo check --locked --offline`; run all nine test suites separately with `--test-threads=1` for inference if generated binaries collide. Logs: `verification/declaration-order-byte-layout/`. Full regression: 171/171, release build passed, version 0.4.47.
+
+## Verified representation metadata continuation (2026-12-03)
+
+Continue from the latest development commit. `frontend::Record` retains an
+explicit `RecordRepr::{Rust,C}` attribute; only `#[repr(C)]` is accepted, and
+unsupported attributes are rejected. `compile_source` carries the representation
+metadata into the validated declaration-ordered `RecordByteLayout`; internal
+scalar-slot lowering remains unchanged. Native Linux x86-64 optimized and
+unoptimized execution of nested repr(C) records and rustc behavior matched.
+All nine serial suites passed 175/175; offline Cargo check and optimized build
+passed, executable is `blitz 0.4.47`. Logs: `verification/repr-c-metadata/`.
+**Do not claim actual C ABI or Rust struct layout compatibility:** the next
+milestone is separately verified byte-addressed native field loads/stores with
+representation-specific alignment and calling convention checks. Windows has
+not been executed; ARM64 remains maintenance-only.

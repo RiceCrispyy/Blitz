@@ -62,3 +62,12 @@ The current eight-byte-slot representation remains verified and unchanged.
 ## Declaration-order layout follow-up
 
 Source-order natural-byte layout is now validated in compilation but is not yet emitted as a runtime representation. `repr(C)` parsing, target ABI selection, byte-addressed struct loads/stores, and verified ELF/COFF interop remain outstanding. Internal scalar-slot lowering intentionally remains unchanged; no Windows native testing was performed. Parallel test execution occasionally produces `ETXTBSY` from concurrently written test executables; serial inference passed.
+
+## Representation metadata versus binary ABI
+`#[repr(C)]` is now parsed and propagated into source-ordered byte-layout
+validation; it does not yet select the native aggregate memory representation.
+By-value record operations still use Blitz's internal 8-byte-per-leaf slots.
+Passing records through C interfaces, deriving field pointers using byte
+layout, or exposing them to external code would be unsound without an explicit
+byte-addressed lowering path and verified calling convention. Unsupported
+representation attributes are rejected rather than ignored.

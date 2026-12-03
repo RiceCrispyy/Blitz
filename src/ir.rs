@@ -133,6 +133,7 @@ fn record_storage_layout(name:&str,records:&HashMap<String,HashMap<String,Type>>
 // order or repr attributes, so these offsets must not be exposed as Rust ABI.
 #[derive(Debug, PartialEq, Eq)]
 struct RecordByteLayout {
+    repr: frontend::RecordRepr,
     leaves: HashMap<String,(usize,Type)>,
     size: usize,
     align: usize,
@@ -189,7 +190,7 @@ fn record_byte_layout(name:&str,records:&HashMap<String,HashMap<String,Type>>)->
     let mut leaves=HashMap::new();
     let (size,align)=record_byte_node(&root,"",0,&mut leaves)?;
     if leaves.len()>256{return Err("aggregate exceeds 256 slots".into());}
-    Ok(RecordByteLayout{leaves,size,align})
+    Ok(RecordByteLayout{repr:frontend::RecordRepr::Rust,leaves,size,align})
 }
 // Byte-layout validation in source field declaration order. This descriptor is
 // intentionally separate from the internal register-slot ABI, whose ordering
@@ -242,7 +243,7 @@ fn declared_record_byte_layout(name:&str,raw:&HashMap<String,Vec<(String,String)
     }
     let mut leaves=HashMap::new();
     let (size,align)=walk(name,raw,"",0,&mut HashSet::new(),&mut leaves)?;
-    Ok(RecordByteLayout{leaves,size,align})
+    Ok(RecordByteLayout{repr:frontend::RecordRepr::Rust,leaves,size,align})
 }
 fn record_leaf_layout(name:&str,records:&HashMap<String,HashMap<String,Type>>)->Result<HashMap<String,(usize,Type)>,String>{
     let layout=record_storage_layout(name,records)?;
@@ -1651,7 +1652,7 @@ fn heap_signature(name:&str)->Option<(&'static [Type],Type)>{Some(match name{
     "$heap$blitz_store_f64"=>(&[Type::Usize,Type::F64],Type::Unit),
     _=>return None,
 })}
-pub fn compile_source(source:&str)->Result<Module,String>{{let mut program=frontend::parse_program(source)?;let statics=crate::module_constants::expand(&mut program)?;crate::float_constants::fold(&mut program)?;crate::wide_constants::fold(&mut program)?;crate::wide_runtime::lower(&mut program)?;let mut raw=HashMap::new();for r in program.records{if r.fields.is_empty()||raw.insert(r.name,r.fields).is_some(){return Err("empty or duplicate struct".into());}}
+pub fn compile_source(source:&str)->Result<Module,String>{{let mut program=frontend::parse_program(source)?;let statics=crate::module_constants::expand(&mut program)?;crate::float_constants::fold(&mut program)?;crate::wide_constants::fold(&mut program)?;crate::wide_runtime::lower(&mut program)?;let mut raw=HashMap::new();let mut reprs=HashMap::new();for r in program.records{if r.fields.is_empty()||raw.contains_key(&r.name){return Err("empty or duplicate struct".into());}reprs.insert(r.name.clone(),r.repr);raw.insert(r.name,r.fields);}
     fn flatten(name:&str,raw:&HashMap<String,Vec<(String,String)>>,active:&mut HashSet<String>)->Result<HashMap<String,Type>,String>{
         if !active.insert(name.to_owned()){return Err("recursive record definition".into());}
         let fields=raw.get(name).ok_or("unknown record")?;
@@ -1666,11 +1667,34 @@ pub fn compile_source(source:&str)->Result<Module,String>{{let mut program=front
         active.remove(name);Ok(result)
     }
     let declarations:HashMap<String,HashMap<String,String>>=raw.iter().map(|(name,fields)|(name.clone(),fields.iter().cloned().collect())).collect();
-    let mut records=HashMap::new();for name in raw.keys(){let flattened=flatten(name,&raw,&mut HashSet::new())?;let declared=declared_record_byte_layout(name,&raw)?;if declared.leaves.len()!=flattened.len()||declared.size>256*8{return Err("declared record byte layout mismatch".into());}records.insert(name.clone(),flattened);}
+    let mut records=HashMap::new();for name in raw.keys(){let flattened=flatten(name,&raw,&mut HashSet::new())?;let mut declared=declared_record_byte_layout(name,&raw)?;declared.repr=reprs[name].clone();if declared.leaves.len()!=flattened.len()||declared.size>256*8{return Err("declared record byte layout mismatch".into());}records.insert(name.clone(),flattened);}
     lower_records(&program.functions,&records,&declarations,&statics)}}
 
 #[cfg(test)] mod tests {
     use super::*;
+    #[test] fn repr_c_nested_layout_metadata(){
+        let source="#[repr(C)] struct Inner { small: u8, large: i64 } #[repr(C)] struct Outer { prefix: u16, child: Inner, end: u8 } fn main()->i32 { let x=Outer { prefix:1, child: Inner { small:2, large:3 }, end:4 }; x.child.large as i32 + x.end as i32 }";
+        let program=frontend::parse_program(source).unwrap();
+        assert_eq!(program.records[0].repr,frontend::RecordRepr::C);
+        assert_eq!(program.records[1].repr,frontend::RecordRepr::C);
+        let raw:HashMap<_,_>=program.records.iter().map(|r|(r.name.clone(),r.fields.clone())).collect();
+        let mut layout=declared_record_byte_layout("Outer",&raw).unwrap();
+        layout.repr=program.records[1].repr.clone();
+        assert_eq!(layout.repr,frontend::RecordRepr::C);
+        assert_eq!((layout.size,layout.align),(32,8));
+        assert_eq!(layout.leaves["prefix"].0,0);
+        assert_eq!(layout.leaves["child.small"].0,8);
+        assert_eq!(layout.leaves["child.large"].0,16);
+        assert_eq!(layout.leaves["end"].0,24);
+        assert!(compile_source(source).is_ok());
+    }
+    #[test] fn repr_attributes_reject_unsupported_forms(){
+        for prefix in ["#[repr(packed)]", "#[repr(align(8))]", "#[repr(Rust)]", "#[inline]", "#[repr(C, packed)]", "#[repr(C)] #[repr(C)]"] {
+            let src=format!("{prefix} struct A {{ x: i32 }} fn main()->i32 {{ 0 }}");
+            assert!(compile_source(&src).is_err(),"unexpected acceptance of {prefix}");
+        }
+        assert!(compile_source("#[repr(C)] fn main()->i32 { 0 }").is_err());
+    }
     #[test] fn integer_spellings(){
         for text in ["0x2a", "0b101010", "0o52", "4_2i32"] { assert_eq!(integer_magnitude(text),Ok(42)); }
         for text in ["0x", "0b2", "42u64", "0o8", "0x_i32", "0x1u64"] { assert!(compile_source(&format!("fn f()->i32{{{text}}}")).is_err()); }
