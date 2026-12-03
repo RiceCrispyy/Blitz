@@ -1120,3 +1120,36 @@ fn direct_static_reference_call_dereference_x86() {
     ] {assert!(ir::compile_source(source).is_err(),"{source}");}
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn direct_borrowed_reference_call_dereference_x86() {
+    let dir=std::env::temp_dir().join(format!("blitz-borrowed-call-deref-{}",std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let cases=[
+        ("fn id(x:&i32)->&i32{x}fn main()->i32{let x=42;*id(&x)}",42),
+        ("fn id(x:&i32)->&i32{x}fn wrap(y:&i32)->&i32{id(y)}fn main()->i32{let x=21;*wrap(&x)+*wrap(&x)}",42),
+        ("fn id(x:&i32)->&i32{x}fn main()->i32{let x=19;let y=23;*id(&x)+*id(&y)}",42),
+    ];
+    for (i,(source,expected)) in cases.iter().enumerate() {
+        let mut module=ir::compile_source(source).expect("compile immediate dereference of borrowed call result");
+        for opt in [false,true] {
+            if opt {optimizer::optimize(&mut module);}
+            let executable=dir.join(format!("blitz-{i}-{opt}"));
+            fs::write(&executable,native::executable(&module).unwrap()).unwrap();
+            fs::set_permissions(&executable,fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!(Command::new(&executable).status().unwrap().code(),Some(*expected));
+        }
+        let reference=dir.join(format!("rustc-{i}.rs"));
+        fs::write(&reference,source.replace("fn main()->i32", "fn answer()->i32")+"fn main(){std::process::exit(answer())}").unwrap();
+        let exe=dir.join(format!("rustc-{i}"));
+        assert!(Command::new("rustc").arg(&reference).arg("-o").arg(&exe).status().unwrap().success());
+        assert_eq!(Command::new(exe).status().unwrap().code(),Some(*expected));
+    }
+    for source in [
+        "fn make()->&i32{let x=42;&x}fn main()->i32{*make()}",
+        "fn f(x:&mut i32)->&i32{x}fn main()->i32{let x=42;*f(&x)}",
+        "fn f(x:&i32)->&i32{x}fn main()->i32{*f(&missing)}",
+        "fn main()->i32{*missing()}",
+    ] {assert!(ir::compile_source(source).is_err(),"accepted invalid call dereference: {source}");}
+    fs::remove_dir_all(dir).unwrap();
+}

@@ -59,3 +59,10 @@ Do not increment a milestone until its documented acceptance requirements are ve
 
 ## Next dependency after direct static-reference call dereference
 Implement non-static call-result dereferencing only after deriving and validating the returned borrow region from actual arguments (including mutable/shared access checks); avoid treating the return address as universally static. Then extend aggregate layout descriptors for recursively nested records and projections without duplicating Linux and Windows frontends. Preserve existing native x86-64 regression coverage.
+
+## Immediate borrowed call-result dereference (verified)
+- [x] Accept `*f(args)` for safe scalar reference returns with validated input-origin lifetimes; reject raw pointers.
+- [x] Add positive Linux optimized/unoptimized native execution, rustc comparisons and negative lifetime/type tests.
+- [x] Verify 161/161 regressions, offline Cargo check, optimized release build and executable version.
+- [ ] Implement general nested record layouts and references with explicit memory descriptors.
+- [ ] Implement shorter-lived conditional joins with proper region analysis; Windows native execution remains unverified.

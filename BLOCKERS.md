@@ -34,3 +34,6 @@ No blocker for Linux offline compilation. The umbrella `cargo test` command time
 
 ## Direct call dereference boundary (2026-12-03)
 `*f(args)` is supported only when `f` has a proven immutable `'static` scalar-reference return. General returned-reference lifetime constraints and wide aggregate dereference need explicit region/memory representation before enabling. Windows native runtime validation remains unavailable; this incremental acceptance uses Linux x86-64 and rustc differential execution. ARM64 is in preservation-only mode per owner directive. No toolchain blocker remains.
+
+## Immediate borrowed call-result dereference boundary
+Safe scalar reference-return calls with identifiable parameter provenance are supported only as immediate dereference expressions. Arbitrary reference return values, nested record layouts, and general escape/region joins require further development. Raw pointers are deliberately excluded from safe direct-call dereference. No external toolchain blocker; Windows native execution remains unavailable.

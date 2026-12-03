@@ -665,7 +665,7 @@ impl Lowerer<'_> {
             Expr::Name(n) => self.variables.get(n).map(|v|v.1),
             Expr::Field(n,f) => match self.aggregates.get(n).or_else(||self.aggregate_refs.get(n)).or_else(||self.box_layouts.get(n))? { Aggregate::Record(fields,_,_)=>fields.get(f).map(|v|v.1), _=>None },
             Expr::Index(n,_) => match self.aggregates.get(n).or_else(||self.aggregate_refs.get(n)).or_else(||self.box_layouts.get(n))? { Aggregate::Array(v,_,_)=>v.first().map(|v|v.1), _=>None },
-            Expr::Call(n,_) if n.starts_with("$deref_call$") => self.static_returns.get(n.trim_start_matches("$deref_call$")).copied(),
+            Expr::Call(n,_) if n.starts_with("$deref_call$") => {let callee=n.trim_start_matches("$deref_call$");self.static_returns.get(callee).copied().or_else(||self.reference_returns.get(callee).map(|r|r.0))},
             Expr::Call(n,_) => heap_signature(n).map(|s|s.1).or_else(||self.signatures.get(n).map(|v|v.1)),
             Expr::Cast(_,t) => Type::parse(t).ok(),
             Expr::Neg(v)|Expr::Not(v) => self.hint(v),
@@ -712,7 +712,13 @@ impl Lowerer<'_> {
             Expr::Deref(n)=>{if let Some((pointer,ty,_))=self.box_binding(n){if ty==Type::Unit{return Err("whole aggregate Box dereference unsupported".into());}self.check_borrow_access(pointer,false)?;let id=self.assign();self.operations.push(Op::IndirectLoad{id,pointer,ty});return Ok((id,ty));}self.check_reference_access(n,false)?;let (pointer,ty,_,_)=self.deref_binding(n).copied().ok_or("unknown local reference or raw pointer dereference outside unsafe")?;if ty==Type::Unit{return Err("wide raw pointer dereference requires typed wide lowering".into());}let id=self.assign();self.operations.push(Op::IndirectLoad{id,pointer,ty});Ok((id,ty))},
             Expr::Call(n,args) if n.starts_with("$deref_call$") => {
                 let callee=n.trim_start_matches("$deref_call$");
-                let ty=*self.static_returns.get(callee).ok_or("direct call dereference requires proven static scalar reference return")?;
+                // A non-static reference return is sound to consume immediately: call_inputs
+                // validates the input borrows, and no returned pointer escapes this
+                // expression. The callee's return provenance is checked separately.
+                let ty=self.static_returns.get(callee).copied()
+                    .or_else(||self.reference_returns.get(callee).and_then(|r|
+                        if self.raw_returns.contains(callee) {None} else {Some(r.0)}))
+                    .ok_or("direct call dereference requires a safe scalar reference return")?;
                 let inputs=self.call_inputs(callee,args)?;
                 let pointer=self.assign();
                 self.operations.push(Op::Call{id:Some(pointer),name:callee.into(),args:inputs});

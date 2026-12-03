@@ -1,0 +1,10 @@
+   Compiling blitz v0.4.47 (/mnt/data/blitz-work/blitz)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.54s
+     Running tests/compound.rs (target/debug/deps/compound-5bfdd49ea53531f1)
+
+running 2 tests
+test compound_differential ... ok
+test compound_rejections_and_single_index ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 20.24s
+
