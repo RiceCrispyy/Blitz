@@ -1207,3 +1207,30 @@ fn nested_local_record_literal_x86() {
     ]{assert!(ir::compile_source(invalid).is_err(),"should reject {invalid}");}
     fs::remove_dir_all(dir).unwrap();
 }
+
+
+#[test]
+fn nested_local_record_assignment_x86() {
+    let source="struct Leaf{value:i32} struct Middle{leaf:Leaf,extra:i32} struct Root{middle:Middle,tail:i32} fn main()->i32{let mut r=Root{middle:Middle{leaf:Leaf{value:1},extra:2},tail:3};let m=Middle{leaf:Leaf{value:19},extra:20};r.middle=m;r.middle=r.middle;r.middle.leaf=Leaf{value:19};r.middle.leaf.value+r.middle.extra+r.tail}";
+    let dir=std::env::temp_dir().join(format!("blitz-nested-assign-{}",std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let mut module=ir::compile_source(source).expect("nested assignment must compile");
+    for optimized in [false,true] {
+        if optimized {optimizer::optimize(&mut module);}
+        let exe=dir.join(if optimized{"optimized"}else{"unoptimized"});
+        fs::write(&exe,native::executable(&module).unwrap()).unwrap();
+        fs::set_permissions(&exe,fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
+    }
+    let reference=dir.join("reference.rs");let reference_exe=dir.join("reference");
+    fs::write(&reference,format!("{} fn main(){{std::process::exit(answer());}}",source.replace("fn main()->i32", "fn answer()->i32"))).unwrap();
+    assert!(Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&reference).arg("-o").arg(&reference_exe).status().unwrap().success());
+    assert_eq!(Command::new(&reference_exe).status().unwrap().code(),Some(42));
+    for invalid in [
+        "struct Leaf{x:i32} struct Root{leaf:Leaf} fn main()->i32{let r=Root{leaf:Leaf{x:1}};r.leaf=Leaf{x:2};r.leaf.x}",
+        "struct A{x:i32} struct B{x:i32} struct Root{a:A} fn main()->i32{let mut r=Root{a:A{x:1}};r.a=B{x:2};r.a.x}",
+        "struct Leaf{x:i32} struct Root{leaf:Leaf} fn main()->i32{let mut r=Root{leaf:Leaf{x:1}};r.leaf=Leaf{};r.leaf.x}",
+        "struct Leaf{x:i32} struct Root{leaf:Leaf} fn main()->i32{let mut r=Root{leaf:Leaf{x:1}};r.leaf=42;r.leaf.x}",
+    ] {assert!(ir::compile_source(invalid).is_err(),"should reject: {invalid}");}
+    fs::remove_dir_all(dir).unwrap();
+}

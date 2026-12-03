@@ -647,6 +647,19 @@ impl Lowerer<'_> {
     fn record_snapshot(&mut self,e:&Expr)->Result<(String,HashMap<String,(usize,Type)>),String>{
         let (record,values)=match e {
             Expr::Name(n)=>match self.aggregates.get(n){Some(Aggregate::Record(v,_,r))=>(r.clone(),v.clone()),_=>return Err("expected struct value".into())},
+            Expr::Field(n,path)=>{
+                let Aggregate::Record(fields,_,root)=self.aggregates.get(n).ok_or("expected record projection")? else{return Err("expected record projection".into())};
+                let mut record=root.clone();
+                for component in path.split('.') {
+                    let next=self.record_declarations.get(&record).and_then(|fields|fields.get(component)).ok_or("unknown record projection")?;
+                    if !self.record_declarations.contains_key(next){return Err("expected nested record projection".into());}
+                    record=next.clone();
+                }
+                let prefix=format!("{path}.");
+                let values=fields.iter().filter_map(|(name,value)|name.strip_prefix(&prefix).map(|leaf|(leaf.to_owned(),*value))).collect::<HashMap<_,_>>();
+                if values.len()!=self.records[&record].len(){return Err("incomplete nested record projection".into());}
+                (record,values)
+            },
             Expr::Record(r,fields)=>{let mut values=HashMap::new();self.record_literal_leaves(r,fields,"",self.record_declarations,&mut values)?;if values.len()!=self.records.get(r).ok_or("unknown struct")?.len(){return Err("invalid nested struct layout".into());}(r.clone(),values)},
             Expr::Call(n,args)=>{let r=self.record_returns.get(n).ok_or("expected struct return")?.clone();let mut keys:Vec<_>=self.records[&r].keys().cloned().collect();keys.sort();let mut inputs=self.call_inputs(n,args)?;let mut slots=vec![];for _ in &keys{let id=self.assign();self.operations.push(Op::UnsignedConstant{id,value:0,ty:Type::Usize});slots.push(id);}slots.reverse();let pointer=self.assign();self.operations.push(Op::Address{id:pointer,base:slots[0]});inputs.push(pointer);self.operations.push(Op::Call{id:None,name:n.clone(),args:inputs});let mut values=HashMap::new();for (k,slot) in keys.into_iter().zip(slots){let t=self.records[&r][&k];let id=self.assign();self.operations.push(Op::Cast{id,value:slot,from:Type::Usize,to:t,raw:true});values.insert(k,(id,t));}(r,values)},
             _=>return Err("expected struct value".into())
@@ -1175,7 +1188,35 @@ impl Lowerer<'_> {
                     if let Some((base,len,index))=indexed{self.operations.push(Op::IndexedStore{base,len,index,value:id});}else{self.operations.push(Op::Copy{id:slot,value:id});}
                 }
                 Stmt::IndexAssign(name,index,expr)=>{if self.projected_assignment(&Expr::Index(name.clone(),index.clone()),expr,None)?{continue;}if matches!(self.aggregates.get(name),Some(Aggregate::Array(_,_,s)) if index.len()<s.len()){self.array_write(name,index,expr)?;continue;}let hint=match self.aggregates.get(name){Some(Aggregate::Array(v,true,_))=>v[0].1,_=>return Err("indexed assignment requires mutable array".into())};let (value,ty)=self.contextual(expr,Some(hint))?;if ty!=hint{return Err("array assignment type mismatch".into());}let (slot,_,indexed)=self.array_place(name,index,true)?;if let Some((base,len,index))=indexed{self.operations.push(Op::IndexedStore{base,len,index,value});}else{self.operations.push(Op::Copy{id:slot,value});}}
-                Stmt::FieldAssign(name,field,expr)=>{if self.projected_assignment(&Expr::Field(name.clone(),field.clone()),expr,None)?{continue;}let (id,ty)=match self.aggregates.get(name){Some(Aggregate::Record(fields,true,_))=>fields.get(field).copied().ok_or("unknown field")?,_=>return Err("field assignment requires mutable record".into())};self.check_borrow_access(id,true)?;let (value,actual)=self.contextual(expr,Some(ty))?;if ty!=actual{return Err("field assignment type mismatch".into());}self.operations.push(Op::Copy{id,value});}
+                Stmt::FieldAssign(name,field,expr)=>{
+                    // A nested record field represents a range of scalar slots. Resolve
+                    // its *declared* nominal type, rather than accepting equal leaf layouts.
+                    if let Some(Aggregate::Record(dest,mutable,root))=self.aggregates.get(name).cloned(){
+                        let mut record=root.clone();
+                        let mut nested=true;
+                        for component in field.split('.') {
+                            let declared=self.record_declarations.get(&record).and_then(|f|f.get(component));
+                            match declared {
+                                Some(next) if self.record_declarations.contains_key(next)=>record=next.clone(),
+                                _=>{nested=false;break;}
+                            }
+                        }
+                        if nested {
+                            if !mutable{return Err("nested record assignment requires mutable binding".into());}
+                            let (source,values)=self.record_snapshot(expr)?;
+                            if source!=record{return Err("nested record assignment nominal type mismatch".into());}
+                            let prefix=format!("{field}.");
+                            for (leaf,(value,ty)) in values {
+                                let target=format!("{prefix}{leaf}");
+                                let (slot,expected)=dest.get(&target).copied().ok_or("invalid nested record destination")?;
+                                if ty!=expected{return Err("nested record assignment leaf mismatch".into());}
+                                self.check_borrow_access(slot,true)?;
+                                self.operations.push(Op::Copy{id:slot,value});
+                            }
+                            continue;
+                        }
+                    }
+                    if self.projected_assignment(&Expr::Field(name.clone(),field.clone()),expr,None)?{continue;}let (id,ty)=match self.aggregates.get(name){Some(Aggregate::Record(fields,true,_))=>fields.get(field).copied().ok_or("unknown field")?,_=>return Err("field assignment requires mutable record".into())};self.check_borrow_access(id,true)?;let (value,actual)=self.contextual(expr,Some(ty))?;if ty!=actual{return Err("field assignment type mismatch".into());}self.operations.push(Op::Copy{id,value});}
                 Stmt::Assign(name,expr)=>{if let Some((slot,t,mutable))=self.box_slots.get(name).copied(){
                     if !mutable{return Err("assignment requires mutable Box".into());}
                     let live=self.box_binding(name).is_some();

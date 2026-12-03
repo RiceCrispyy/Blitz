@@ -43,3 +43,7 @@ Static record references now support nested scalar projections. General nested l
 
 ## Nested local records (2026-12-03)
 Nested local construction from nested literals and matching named record values is implemented and verified on Linux x86-64. The record leaf layout remains eight-byte scalar slots with lexically sorted fields, not the Rust ABI representation. General nested sub-record assignment, aligned layout descriptors and Windows native execution remain open. The original 0.4.48/0.4.49 archives remain unrecovered.
+
+## Nested local sub-record assignment follow-up (2026-12-03)
+
+Implemented and verified nested local record assignment, including multi-level destinations, snapshot-safe self-assignment and nominal type checks. Remaining architecture work: general alignment-aware aggregate memory descriptors, by-reference sub-record mutation, and ABI-compatible nested record passing. Windows execution has not been tested. No Rust toolchain blocker.

@@ -115,7 +115,13 @@ impl Parser {
             self.i=saved;
         }
         if matches!(self.peek(),Kind::Word(_)) && self.tokens.get(self.i+1).is_some_and(|t|t.kind==Kind::Symbol('=')){let n=self.name()?;self.expect('=')?;let e=self.expr(0,0)?;self.expect(';')?;return Ok(Some(Stmt::Assign(n,e)));}
-        if matches!(self.peek(),Kind::Word(_)) && self.tokens.get(self.i+1).is_some_and(|t|t.kind==Kind::Symbol('.')) && self.tokens.get(self.i+3).is_some_and(|t|t.kind==Kind::Symbol('=')){let n=self.name()?;self.expect('.')?;let f=self.field()?;self.expect('=')?;let e=self.expr(0,0)?;self.expect(';')?;return Ok(Some(Stmt::FieldAssign(n,f,e)));}
+        if matches!(self.peek(),Kind::Word(_)) && self.tokens.get(self.i+1).is_some_and(|t|t.kind==Kind::Symbol('.')) {
+            let saved=self.i;
+            let n=self.name()?;self.expect('.')?;let mut f=self.field()?;
+            while self.sym('.') { f.push('.');f.push_str(&self.field()?); }
+            if self.sym('=') {let e=self.expr(0,0)?;self.expect(';')?;return Ok(Some(Stmt::FieldAssign(n,f,e)));}
+            self.i=saved;
+        }
         if matches!(self.peek(),Kind::Word(_)) && self.tokens.get(self.i+1).is_some_and(|t|t.kind==Kind::Symbol('[')) {
             let saved=self.i; let n=self.name()?; self.expect('[')?; let index=self.expr(0,0)?; self.expect(']')?;
             let mut indices=vec![index];while self.sym('['){indices.push(self.expr(0,0)?);self.expect(']')?;}if self.sym('='){let value=self.expr(0,0)?;self.expect(';')?;return Ok(Some(Stmt::IndexAssign(n,indices,value)));} self.i=saved;

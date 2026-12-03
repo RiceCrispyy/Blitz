@@ -1,0 +1,19 @@
+Baseline: 11a771e
+Change: nested local record field assignment and record-valued projections
+Toolchain: rustc/cargo 1.85.1 offline
+cargo check --locked --offline: passed
+Targeted test nested_local_record_assignment_x86: 1/1 passed (optimized and unoptimized native x86-64; rustc comparison; four negative programs)
+Library: 35/35
+Casts: 2/2
+CLI: 16/16
+Compound: 2/2
+Differential: 7/7
+Graph: 2/2
+Inference: 76/76
+IR: 2/2
+Native: 22/22
+Total: 164/164
+cargo build --release --locked --offline: passed
+target/release/blitz --version: blitz 0.4.47
+Windows: not tested
+ARM64: existing suites retained; no new parity required
