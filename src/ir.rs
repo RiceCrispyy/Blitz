@@ -336,14 +336,27 @@ fn loan_expr(e:&Expr,live:&mut HashSet<String>){match e{
     Expr::If(c,a,b)=>{loan_expr(c,live);loan_expr(a,live);loan_expr(b,live);},
     Expr::Integer(_)|Expr::Bool(_)=>{},
 }}
-// A terminating branch cannot reach the enclosing continuation. Do not keep
-// its reference loans live solely because another branch uses them later.
-fn loan_block_terminates(statements:&[Stmt])->bool{
-    statements.last().is_some_and(|stmt|match stmt{
-        Stmt::Return(_)|Stmt::Break|Stmt::Continue=>true,
-        Stmt::If(_,yes,no)=>loan_block_terminates(yes)&&loan_block_terminates(no),
-        _=>false,
-    })
+// Record the bindings read on each reachable branch, and whether any path
+// reaches the enclosing continuation. Reads in terminating branches must not
+// hold unrelated outer loans alive at the subsequent join.
+#[derive(Default)]
+struct LoanBranchEffects {
+    reads: HashSet<String>,
+    reaches_continuation: bool,
+}
+fn loan_branch_effects(statements:&[Stmt])->LoanBranchEffects {
+    let mut effects=LoanBranchEffects { reaches_continuation:true, ..Default::default() };
+    for stmt in statements {
+        if !effects.reaches_continuation { break; }
+        loan_stmt(stmt,&mut effects.reads);
+        effects.reaches_continuation=match stmt {
+            Stmt::Return(_)|Stmt::Break|Stmt::Continue=>false,
+            Stmt::If(_,yes,no)=>loan_branch_effects(yes).reaches_continuation
+                ||loan_branch_effects(no).reaches_continuation,
+            _=>true,
+        };
+    }
+    effects
 }
 fn loan_stmt(s:&Stmt,live:&mut HashSet<String>){match s{
     // A declaration creates its binding; it does not read an older loan with
@@ -353,7 +366,11 @@ fn loan_stmt(s:&Stmt,live:&mut HashSet<String>){match s{
     Stmt::Assign(n,e)|Stmt::DerefAssign(n,e)|Stmt::FieldAssign(n,_,e)=>{loan_name(n,live);loan_expr(e,live);},
     Stmt::IndexAssign(n,v,e)=>{loan_name(n,live);for i in v{loan_expr(i,live);}loan_expr(e,live);},
     Stmt::Compound(a,_,b)=>{loan_expr(a,live);loan_expr(b,live);},
-    Stmt::If(c,a,b)=>{loan_expr(c,live);for s in a.iter().chain(b){loan_stmt(s,live);}},
+    Stmt::If(c,a,b)=>{
+        loan_expr(c,live);
+        live.extend(loan_branch_effects(a).reads);
+        live.extend(loan_branch_effects(b).reads);
+    },
     Stmt::While(c,b)=>{loan_expr(c,live);for s in b{loan_stmt(s,live);}},
     Stmt::Return(Some(e))|Stmt::Expr(e)=>loan_expr(e,live),
     Stmt::Return(None)|Stmt::Break|Stmt::Continue=>{},
@@ -1594,14 +1611,14 @@ impl Lowerer<'_> {
                     let allow_merge=self.loops.is_empty();
                     let mut after=continuation.clone();
                     for (name,&last) in &last_use {if last>index {after.insert(name.clone());}}
-                    let mut yes_after=after.clone();
-                    if loan_block_terminates(yes){yes_after.clear();}
+                    let yes_effects=loan_branch_effects(yes);
+                    let yes_after=if yes_effects.reaches_continuation {after.clone()} else {HashSet::new()};
                     let (yes_ends,yes_boxes)=self.statements(yes,true,allow_merge,&yes_after)?;
                     self.variables=scope.clone();self.aggregates=aggregates.clone();
                     if !yes_ends{self.operations.push(Op::Jump{label:end});}
                     self.operations.push(Op::Label{label:otherwise});
-                    let mut no_after=after.clone();
-                    if loan_block_terminates(no){no_after.clear();}
+                    let no_effects=loan_branch_effects(no);
+                    let no_after=if no_effects.reaches_continuation {after.clone()} else {HashSet::new()};
                     let (no_ends,no_boxes)=self.statements(no,true,allow_merge,&no_after)?;
                     if allow_merge{if !yes_ends&&!no_ends&&yes_boxes!=no_boxes{return Err("conditional Box ownership states disagree".into());}if !yes_ends{self.boxes=yes_boxes;}else if !no_ends{self.boxes=no_boxes;}}
                     self.variables=scope;self.aggregates=aggregates;
@@ -2160,5 +2177,35 @@ mod synthetic_loan_owner_tests {
         assert_eq!(synthetic_loan_owner("$region$selected$1"), Some("selected"));
         assert_eq!(synthetic_loan_owner("$call_borrow_8"), None);
         assert_eq!(synthetic_loan_owner("ordinary"), None);
+    }
+}
+
+#[cfg(test)]
+mod branch_loan_effect_tests {
+    use super::{loan_branch_effects, Expr, Stmt};
+
+    #[test]
+    fn nested_termination_keeps_only_reachable_branch_origins() {
+        let nested=Stmt::If(Expr::Bool(true),
+            vec![Stmt::Return(Some(Expr::Name("left".into())))],
+            vec![Stmt::Return(Some(Expr::Name("right".into())))],
+        );
+        let effects=loan_branch_effects(&[
+            Stmt::Let("selected".into(),None,Expr::Name("parent".into())),
+            nested,
+            Stmt::Expr(Expr::Name("unreachable".into())),
+        ]);
+        assert!(!effects.reaches_continuation);
+        for name in ["parent","left","right"] {
+            assert!(effects.reads.contains(name),"missing reachable origin {name}");
+        }
+        assert!(!effects.reads.contains("selected"));
+        assert!(!effects.reads.contains("unreachable"));
+
+        let mixed=loan_branch_effects(&[Stmt::If(Expr::Bool(true),
+            vec![Stmt::Return(Some(Expr::Name("left".into())))],
+            vec![Stmt::Expr(Expr::Name("right".into()))],
+        )]);
+        assert!(mixed.reaches_continuation);
     }
 }

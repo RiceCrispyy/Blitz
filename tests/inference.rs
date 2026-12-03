@@ -2036,3 +2036,49 @@ fn nested_terminating_aggregate_borrow_paths_x86() {
     assert!(ir::compile_source(&invalid).is_err(),"continuing path released a live aggregate loan");
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn branch_effects_nested_aggregate_continuation_x86() {
+    use std::os::unix::fs::PermissionsExt;
+    let template=r#"#[repr(C)] struct Inner { small:u16, guard:u32 }
+        #[repr(C)] struct Outer { inner:Inner, tail:u8 }
+        fn run(outer:bool,inner:bool)->i32 {
+            let mut a=Box::new(Outer{inner:Inner{small:19,guard:0x12345678},tail:1});
+            let mut b=Box::new(Outer{inner:Inner{small:19,guard:0x12345678},tail:2});
+            let left=&a.inner.small;
+            let right=&b.inner.small;
+            if outer {
+                let picked=if inner { left } else { right };
+                let used=*picked;
+                a.inner.small+=1;
+                b.inner.small+=1;
+                return used as i32+23;
+            }
+            let used=*left;
+            used as i32+23
+        }
+        fn main()->i32{run(OUTER,INNER)}"#;
+    let dir=std::env::temp_dir().join(format!("blitz-branch-effects-{}",std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    for (label,outer,inner) in [("left","true","true"),("right","true","false"),("fallthrough","false","true")] {
+        let source=template.replace("OUTER",outer).replace("INNER",inner);
+        let module=ir::compile_source(&source).expect("nested aggregate join must compile");
+        for opt in [false,true] {
+            let mut m=module.clone();
+            if opt {optimizer::optimize(&mut m);}
+            let executable=dir.join(format!("{label}-{opt}"));
+            fs::write(&executable,native::executable(&m).unwrap()).unwrap();
+            fs::set_permissions(&executable,fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!(Command::new(&executable).status().unwrap().code(),Some(42));
+        }
+        let reference=dir.join(format!("{label}.rs"));
+        fs::write(&reference,source.replace(&format!("fn main()->i32{{run({outer},{inner})}}"),&format!("fn main(){{std::process::exit(run({outer},{inner}));}}"))).unwrap();
+        let executable=dir.join(format!("rustc-{label}"));
+        assert!(Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&reference).arg("-o").arg(&executable).status().unwrap().success());
+        assert_eq!(Command::new(&executable).status().unwrap().code(),Some(42));
+    }
+    // The borrow remains active on the path that reaches its later use.
+    let invalid=template.replace("let used=*left;\n            used as i32+23","a.inner.small+=1;\n            let used=*left;\n            used as i32+23").replace("OUTER","false").replace("INNER","true");
+    assert!(ir::compile_source(&invalid).is_err());
+    fs::remove_dir_all(dir).unwrap();
+}

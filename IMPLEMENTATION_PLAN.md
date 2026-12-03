@@ -158,3 +158,7 @@ Completed nested terminating aggregate borrow regression and declaration-site li
 ## Next after synthetic loan owner expiration
 
 Add finer branch-specific creation and expiration tracking for nested aggregate projected loans, with live-conflict and safe-final-use rustc differential cases. Preserve verified x86-64 regression behavior and retain conservative handling of dynamic aliases.
+
+## Continuation after reachable branch-effects verification
+
+Preserve verified branch-sensitive continuation reachability. Next implement bounded loop backedge liveness for aggregate projections, with negative tests for live aliases and positive tests after final use. Avoid release version promotion until complete acceptance criteria are satisfied. Keep Linux x86-64 native and rustc differential behavior as the primary validation target.

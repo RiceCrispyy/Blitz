@@ -148,3 +148,7 @@ No toolchain blocker: offline Rust/Cargo 1.85.1 build and tests pass. The new de
 ## Synthetic aggregate reborrow ownership follow-up (2026-12-03)
 
 The scope of the verified change is metadata expiration for synthetic aggregate and region reborrow keys. This does not implement a full path-sensitive lifetime solver; branch-specific alias sets, dynamic projected offsets, and loop-carried loans remain conservative. No verified Windows execution.
+
+## 2026-12-03 reachability-aware branch analysis
+
+No external implementation blocker for this increment. General loop path-sensitive region analysis, Rust-compatible non-lexical lifetime solving, and Windows native runtime verification remain incomplete. The new branch-effects model deliberately does not claim to solve these.
