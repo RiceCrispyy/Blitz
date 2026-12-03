@@ -358,12 +358,19 @@ fn loan_stmt(s:&Stmt,live:&mut HashSet<String>){match s{
     Stmt::Return(Some(e))|Stmt::Expr(e)=>loan_expr(e,live),
     Stmt::Return(None)|Stmt::Break|Stmt::Continue=>{},
 }}
+// Synthetic reference keys are owned by a source-level reference binding.
+// They must not act as independent liveness roots across a conditional join.
+fn synthetic_loan_owner(key:&str)->Option<&str>{
+    key.strip_prefix("$aggregate$")
+        .or_else(||key.strip_prefix("$region$"))
+        .and_then(|rest|rest.rsplit_once('$').map(|(owner,_)|owner))
+}
 impl Lowerer<'_> {
     // Expire ordinary reference loans at statement boundaries. Outer loans remain
     // live inside nested control flow; raw aliases stay lexical. Aggregate loans follow their owning binding.
     fn expire_reference_loans(&mut self,mut live:HashSet<String>){
-        loop {let before=live.len();for (child,(parent,_)) in &self.reborrows{if live.contains(child)||child.strip_prefix("$region$").and_then(|v|v.rsplit_once('$')).is_some_and(|(owner,_)|live.contains(owner)){live.insert(parent.clone());}}if live.len()==before{break;}}
-        self.reborrows.retain(|child,_|if let Some((owner,_))=child.strip_prefix("$region$").and_then(|v|v.rsplit_once('$')){live.contains(owner)}else{child.starts_with('$')||live.contains(child)});
+        loop {let before=live.len();for (child,(parent,_)) in &self.reborrows{if live.contains(child)||synthetic_loan_owner(child).is_some_and(|owner|live.contains(owner)){live.insert(parent.clone());}}if live.len()==before{break;}}
+        self.reborrows.retain(|child,_|if let Some(owner)=synthetic_loan_owner(child){live.contains(owner)}else{child.starts_with('$')||live.contains(child)});
         self.aggregate_refs.retain(|name,_|live.contains(name));
         self.static_aggregate_bindings.retain(|name|self.aggregate_refs.contains_key(name));
         self.references.retain(|name,_|{
@@ -2140,4 +2147,18 @@ fn conditional_loan_liveness_excludes_declaration_names() {
     loan_stmt(&Stmt::If(Expr::Bool(true),vec![Stmt::Let("branch_reference".into(),None,Expr::Name("parent".into()))],vec![]),&mut nested);
     assert!(nested.contains("parent"));
     assert!(!nested.contains("branch_reference"));
+}
+
+#[cfg(test)]
+mod synthetic_loan_owner_tests {
+    use super::synthetic_loan_owner;
+
+    #[test]
+    fn projected_and_conditional_loans_share_owner_liveness() {
+        assert_eq!(synthetic_loan_owner("$aggregate$selected$inherited0"), Some("selected"));
+        assert_eq!(synthetic_loan_owner("$aggregate$selected$17"), Some("selected"));
+        assert_eq!(synthetic_loan_owner("$region$selected$1"), Some("selected"));
+        assert_eq!(synthetic_loan_owner("$call_borrow_8"), None);
+        assert_eq!(synthetic_loan_owner("ordinary"), None);
+    }
 }

@@ -144,3 +144,7 @@ No compiler or regression blocker for this increment: all nine suites (194/194) 
 
 ## 2026-12-03 conditional aggregate liveness status
 No toolchain blocker: offline Rust/Cargo 1.85.1 build and tests pass. The new declaration-site liveness correction and nested terminating aggregate test pass (196/196). Remaining limitation: conservative branch-sensitive region solving, especially aliases that survive conditional joins; no claim of complete Rust NLL. Native Windows not yet executed. ARM64 feature expansion deferred by platform directive.
+
+## Synthetic aggregate reborrow ownership follow-up (2026-12-03)
+
+The scope of the verified change is metadata expiration for synthetic aggregate and region reborrow keys. This does not implement a full path-sensitive lifetime solver; branch-specific alias sets, dynamic projected offsets, and loop-carried loans remain conservative. No verified Windows execution.

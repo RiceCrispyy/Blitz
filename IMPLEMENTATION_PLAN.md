@@ -154,3 +154,7 @@ Preserve the verified terminating-arm loan handling. Next extend branch-sensitiv
 
 ## Post-de34089 verified incremental work
 Completed nested terminating aggregate borrow regression and declaration-site liveness correction (196/196, offline check, release). Next: explicit path-sensitive generated/killed loan sets for aliases across conditional joins; preserve inherited origins and reject overlapping live mutable loans. Linux x86-64 is primary; Windows native remains unverified, ARM64 maintenance-only.
+
+## Next after synthetic loan owner expiration
+
+Add finer branch-specific creation and expiration tracking for nested aggregate projected loans, with live-conflict and safe-final-use rustc differential cases. Preserve verified x86-64 regression behavior and retain conservative handling of dynamic aliases.
