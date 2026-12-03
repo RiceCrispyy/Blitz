@@ -1,0 +1,8 @@
+/mnt/data/blitz-deliverables/blitz-synthetic-loan-owner-33810f8.bundle is okay
+The bundle contains these 4 refs:
+33810f80353f2478cde631266e4b7796fbc950de refs/heads/master
+cc7244b83814de053a5310902b1251068856b117 refs/remotes/origin/HEAD
+cc7244b83814de053a5310902b1251068856b117 refs/remotes/origin/master
+33810f80353f2478cde631266e4b7796fbc950de HEAD
+The bundle records a complete history.
+The bundle uses this hash algorithm: sha1
