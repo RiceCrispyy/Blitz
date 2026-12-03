@@ -201,3 +201,6 @@ Loop-origin partitions avoid injecting break-only origins into a subsequent iter
 
 ### Remaining after conditional-source parent transfer (2026-12-03)
 The loop-join implementation preserves additional parent provenance for named conditional alternatives but still uses conservative origin unions; no complete fixed-point iteration-value solver or Rust NLL claim is justified. Projected aggregate reference rebinding and Windows execution remain insufficiently verified. Keep release 0.4.47.
+
+### Loop reference convergence remains incomplete (2026-12-03)
+Storage-slot consistency and projected alternative offsets are verified at joins, but the compiler still conservatively unions loop-header and exit provenance rather than solving fully path-sensitive reference definitions/replacements to convergence. This is a correctness/precision development limitation, not a toolchain blocker. The offline Rust/Cargo 1.85.1 toolchain is available at `/mnt/data/blitz-local/bin`. Windows native execution remains unverified.

@@ -215,3 +215,9 @@ Replace conservative loop-header summary with explicit fixed-point transfer func
 - [x] Forward named-source synthetic alternate origins with their corresponding reborrow parents and verify types/mutability.
 - [x] Add native/rustc positive and negative regression and rerun all nine suites and release build (219/219).
 - [ ] Compute precise path-specific reference-value fixed points across loop backedges, with definition kills/gens and nested projected aggregate addresses.
+
+### Verified loop predecessor join checks (2026-12-03)
+- [x] Validate stable pointer storage slot across incoming, fallthrough, continue, and break provenance alternatives.
+- [x] Preserve projected offsets from synthetic alternative or matching region metadata.
+- [x] Add positive and negative unit tests, check Cargo, nine regressions (220/220), and optimized release.
+- [ ] Implement actual iterative value-transfer convergence and edge-specific expiration for nested aggregate projections, with rustc-positive and -negative native tests.

@@ -1,0 +1,243 @@
+
+running 1 test
+test local_scalar_references ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.09s
+
+
+running 1 test
+test loop_carried_conditional_reference_origins_x86 ... error[E0506]: cannot assign to `x` because it is borrowed
+ --> /tmp/blitz-loop-origin-union-239764/invalid.rs:3:9
+  |
+1 | fn run()->i32 {let mut x=19;let y=23;let a=&x;let b=&y;
+  |                                            -- `x` is borrowed here
+2 |         let mut i=0;while i<2 {let selected=if i==0 {a}else{b};
+  |                                                      - borrow later used here
+3 |         x+=1;let seen=*selected;i+=1;}x}
+  |         ^^^^ `x` is assigned to here but it was already borrowed
+
+error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0506`.
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.10s
+
+
+running 1 test
+test loop_carried_reference_reassignment_frontend_boundary_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.12s
+
+
+running 1 test
+test loop_local_projected_borrow_expires_before_next_iteration_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.12s
+
+
+running 1 test
+test loop_mutable_reference_rebinding_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.17s
+
+
+running 1 test
+test loop_path_reference_origin_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.08s
+
+
+running 1 test
+test loop_reassignment_preserves_conditional_source_origins_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.13s
+
+
+running 1 test
+test loop_terminal_reference_rebinding_edges_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.11s
+
+
+running 1 test
+test mixed_region_origins ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.61s
+
+
+running 1 test
+test module_constants_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.29s
+
+
+running 1 test
+test module_float_constants_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.11s
+
+
+running 1 test
+test module_static_parameter_provenance ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.77s
+
+
+running 1 test
+test module_static_storage_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.52s
+
+
+running 1 test
+test module_wide_constants_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.09s
+
+
+running 1 test
+test multidimensional_arrays ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.50s
+
+
+running 1 test
+test mutable_shared_reference_binding_reassignment_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.11s
+
+
+running 1 test
+test narrow_integer_edges ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.00s
+
+
+running 1 test
+test narrow_integer_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.35s
+
+
+running 1 test
+test nested_conditional_named_projected_borrow_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.27s
+
+
+running 1 test
+test nested_local_record_assignment_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.09s
+
+
+running 1 test
+test nested_local_record_literal_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.10s
+
+
+running 1 test
+test nested_projected_conditional_alias_expires_after_last_use_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.28s
+
+
+running 1 test
+test nested_static_record_projection_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.08s
+
+
+running 1 test
+test nested_terminating_aggregate_borrow_paths_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.27s
+
+
+running 1 test
+test owned_aggregate_box_borrowing ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.09s
+
+
+running 1 test
+test owned_aggregate_box_function_transfer ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.11s
+
+
+running 1 test
+test owned_box_balanced_conditional_moves ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.09s
+
+
+running 1 test
+test owned_box_function_transfer ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.12s
+
+
+running 1 test
+test owned_box_lexical_scope_and_loop_cleanup ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.39s
+
+
+running 1 test
+test owned_box_pointee_borrowing ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.09s
+
+
+running 1 test
+test owned_box_reassignment_and_aggregate_storage ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.25s
+
+
+running 1 test
+test owned_box_temporary_cleanup_and_nested_borrows ... warning: unused return value of `Box::<T>::new` that must be used
+ --> /tmp/blitz-box-temp-240667/ref.rs:1:163
+  |
+1 | ...er()->i32{let a=Box::new(21);let mut n=0;while n<4200{make();Box::new(1);n+=1;}combine(&*a,read(&*a))} fn main(){std::process::exit(an...
+  |                                                                 ^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_must_use)]` on by default
+help: use `let _ = ...` to ignore the resulting value
+  |
+1 | fn make()->Box<i32>{Box::new(1)} fn read(r:&i32)->i32{*r} fn combine(r:&i32,x:i32)->i32{*r+x} fn answer()->i32{let a=Box::new(21);let mut n=0;while n<4200{make();let _ = Box::new(1);n+=1;}combine(&*a,read(&*a))} fn main(){std::process::exit(answer());}
+  |                                                                                                                                                                   +++++++
+
+warning: 1 warning emitted
+
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.33s
+
+
+running 1 test
+test owned_heap_projection_safety_and_bounds ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.01s
+
+
+running 1 test
+test owned_scalar_boxes_move_and_drop ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.12s
+
+
+running 1 test
+test projected_reborrows_and_disjoint_loans ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 1.28s
+
+
+running 1 test
+test projected_scalar_borrows ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.08s
+

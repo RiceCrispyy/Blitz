@@ -1,0 +1,3 @@
+   Compiling blitz v0.4.47 (/mnt/data/blitz-dev)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.21s
+  Executable tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)

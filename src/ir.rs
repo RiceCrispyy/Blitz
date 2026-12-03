@@ -583,21 +583,23 @@ fn synthetic_loan_owner(key:&str)->Option<&str>{
 // join. Deduplication prevents repeated passes over a backedge from creating
 // unbounded duplicate loan alternatives.
 fn loop_predecessor_origins(
-    name:&str, ty:Type, writable:bool,
+    name:&str, slot:usize, ty:Type, writable:bool,
     refs:&HashMap<String,(usize,Type,bool,usize)>,
     parents:&HashMap<String,(String,bool)>, offsets:&HashMap<String,usize>,
 )->Result<Vec<(usize,Option<(String,bool)>,Option<usize>)>,String> {
     let mut origins=Vec::new();
-    if let Some(&(_,t,m,o))=refs.get(name) {
+    if let Some(&(pointer,t,m,o))=refs.get(name) {
+        if pointer!=slot {return Err("loop-carried reference storage slot mismatch".into());}
         if t!=ty||m!=writable {return Err("loop-carried reference type mismatch".into());}
         origins.push((o,parents.get(name).cloned(),offsets.get(name).copied()));
     }
     let prefix=format!("$aggregate${name}$");
-    for (key,&(_,t,m,o)) in refs {
+    for (key,&(pointer,t,m,o)) in refs {
         if let Some(suffix)=key.strip_prefix(&prefix) {
+            if pointer!=slot {return Err("loop-carried aggregate alternative storage slot mismatch".into());}
             if t!=ty||m!=writable {return Err("loop-carried aggregate alternative type mismatch".into());}
             let region=format!("$region${name}${suffix}");
-            origins.push((o,parents.get(&region).cloned(),None));
+            origins.push((o,parents.get(&region).cloned(),offsets.get(key).or_else(||offsets.get(&region)).copied()));
         }
     }
     let mut seen=HashSet::new();
@@ -617,30 +619,30 @@ struct LoopReferenceOrigins {
     exit:Vec<(usize,Option<(String,bool)>,Option<usize>)>,
 }
 fn loop_reference_origin_edges(
-    name:&str,ty:Type,writable:bool,
+    name:&str,slot:usize,ty:Type,writable:bool,
     incoming:&ReferenceState, fallthrough:Option<&ReferenceState>,
     edges:&[(bool,ReferenceState)],
 )->Result<LoopReferenceOrigins,String>{
     fn add(
         result:&mut Vec<(usize,Option<(String,bool)>,Option<usize>)>,
-        name:&str,ty:Type,writable:bool,state:&ReferenceState,
+        name:&str,slot:usize,ty:Type,writable:bool,state:&ReferenceState,
     )->Result<(),String>{
-        for origin in loop_predecessor_origins(name,ty,writable,&state.0,&state.1,&state.2)? {
+        for origin in loop_predecessor_origins(name,slot,ty,writable,&state.0,&state.1,&state.2)? {
             if !result.contains(&origin){result.push(origin);}
         }
         Ok(())
     }
     let mut result=LoopReferenceOrigins::default();
-    add(&mut result.header,name,ty,writable,incoming)?;
-    if let Some(state)=fallthrough{add(&mut result.header,name,ty,writable,state)?;}
+    add(&mut result.header,name,slot,ty,writable,incoming)?;
+    if let Some(state)=fallthrough{add(&mut result.header,name,slot,ty,writable,state)?;}
     for (is_break,state) in edges {
-        if !is_break{add(&mut result.header,name,ty,writable,state)?;}
+        if !is_break{add(&mut result.header,name,slot,ty,writable,state)?;}
     }
     // A false condition can exit after zero or more backedges. The header
     // already contains the conservative fixed-point union of those origins.
     result.exit=result.header.clone();
     for (is_break,state) in edges {
-        if *is_break{add(&mut result.exit,name,ty,writable,state)?;}
+        if *is_break{add(&mut result.exit,name,slot,ty,writable,state)?;}
     }
     Ok(result)
 }
@@ -2052,7 +2054,7 @@ impl Lowerer<'_> {
                             // only break edges feed the exit directly. A later
                             // false condition lets header origins reach exit.
                             let joined=loop_reference_origin_edges(
-                                &name,ty,writable,&incoming,
+                                &name,slot,ty,writable,&incoming,
                                 if returns {None}else{body_state.as_ref()},
                                 &edge_states,
                             )?;
@@ -2667,14 +2669,14 @@ mod loop_loan_edge_tests {
         }
         let incoming=state(11);
         let edges=vec![(false,state(13)),(true,state(17))];
-        let joined=loop_reference_origin_edges("carried",Type::I32,false,&incoming,None,&edges).unwrap();
+        let joined=loop_reference_origin_edges("carried",5,Type::I32,false,&incoming,None,&edges).unwrap();
         assert_eq!(joined.header.len(),2);
         assert!(joined.header.iter().any(|entry|entry.0==11));
         assert!(joined.header.iter().any(|entry|entry.0==13));
         assert!(!joined.header.iter().any(|entry|entry.0==17));
         assert_eq!(joined.exit.len(),3);
         assert!(joined.exit.iter().any(|entry|entry.0==17));
-        let joined=loop_reference_origin_edges("carried",Type::I32,false,&incoming,Some(&state(19)),&edges).unwrap();
+        let joined=loop_reference_origin_edges("carried",5,Type::I32,false,&incoming,Some(&state(19)),&edges).unwrap();
         assert!(joined.header.iter().any(|entry|entry.0==19));
         assert_eq!(joined.exit.len(),4);
     }
@@ -2690,11 +2692,37 @@ mod loop_loan_edge_tests {
         parents.insert("$region$carried$join3_0".into(),("parent".into(),false));
         parents.insert("$region$carried$join3_1".into(),("parent".into(),false));
         let offsets=HashMap::new();
-        let origins=loop_predecessor_origins("carried",Type::I32,false,&refs,&parents,&offsets).unwrap();
+        let origins=loop_predecessor_origins("carried",5,Type::I32,false,&refs,&parents,&offsets).unwrap();
         assert_eq!(origins.len(),2);
         assert!(origins.contains(&(11,None,None)));
         assert!(origins.contains(&(13,Some(("parent".into(),false)),None)));
-        assert!(loop_predecessor_origins("carried",Type::I32,true,&refs,&parents,&offsets).is_err());
+        assert!(loop_predecessor_origins("carried",5,Type::I32,true,&refs,&parents,&offsets).is_err());
+        // The slot is a stable runtime pointer location, not a provenance
+        // alternative. Never join a shadowed or mismatched binding's slot.
+        refs.insert("$aggregate$carried$join3_2".into(),(6,Type::I32,false,17));
+        assert!(loop_predecessor_origins("carried",5,Type::I32,false,&refs,&parents,&offsets).is_err());
+        refs.remove("$aggregate$carried$join3_2");
+        refs.insert("carried".into(),(6,Type::I32,false,11));
+        assert!(loop_predecessor_origins("carried",5,Type::I32,false,&refs,&parents,&offsets).is_err());
+    }
+
+    #[test]
+    fn loop_join_retains_projected_alternative_offsets_and_checks_predecessor_slots() {
+        use super::{loop_reference_origin_edges,ReferenceState,Type};
+        fn state(slot:usize, origin:usize)->ReferenceState {
+            let mut refs=HashMap::new();
+            refs.insert("carried".into(),(slot,Type::I32,false,origin));
+            (refs,HashMap::new(),HashMap::new())
+        }
+        let incoming=state(5,11);
+        let mut projected=state(5,13);
+        projected.0.insert("$aggregate$carried$join4_0".into(),(5,Type::I32,false,17));
+        projected.1.insert("$region$carried$join4_0".into(),("owner".into(),false));
+        projected.2.insert("$region$carried$join4_0".into(),8);
+        let joined=loop_reference_origin_edges("carried",5,Type::I32,false,&incoming,Some(&projected),&[]).unwrap();
+        assert!(joined.header.contains(&(17,Some(("owner".into(),false)),Some(8))));
+        assert!(joined.exit.contains(&(17,Some(("owner".into(),false)),Some(8))));
+        assert!(loop_reference_origin_edges("carried",5,Type::I32,false,&incoming,Some(&state(6,19)),&[]).is_err());
     }
 
     #[test]
