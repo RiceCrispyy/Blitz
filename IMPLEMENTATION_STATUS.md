@@ -53,3 +53,9 @@ Production lowering now recognizes unannotated shared static conditionals, unifi
 
 ## Verified projection/provenance increment
 Extended actual lowering in src/ir.rs for unannotated static scalar leaf projections and nested block provenance restoration; checked subarray offsets. Added two positive and three negative programs to the existing harness, including three-dimensional static subarray forwarding and scalar record-field forwarding. Cargo check passed; 159/159 regression functions passed, including expanded cross-backend/rustc tests; optimized build passed (0.4.47). Logs in verification/projection-provenance/. Full nested record representation and wide frontend inference remain unfinished.
+
+## Development checkpoint: unannotated wide-reference inference (2026-12-03)
+- `src/wide_runtime.rs` infers wide referent types for unannotated borrows of local and static `i128`/`u128` values, and retains static return provenance when inferring conditional references from static-returning calls.
+- Conditional inference only unifies identical inferred types; the frontend no longer arbitrarily chooses the first arm's type. Existing IR provenance checks reject stack-to-static upgrades and incompatible wide reference types.
+- `tests/inference.rs::static_wide_typed_reference_execution` includes additional local/static, conditional and mixed-origin positive/negative programs with native x86-64, ARM virtual backend and rustc comparison coverage.
+- Verified: Cargo check offline; targeted test; 71 inference tests (serial); 22 native tests; 7 differential tests; 2 IR tests; optimized offline release build. The full `cargo test` umbrella invocation timed out; a parallel inference run independently failed with `ETXTBSY` on a shared generated test executable, then succeeded serially. No Windows native execution performed. Package remains v0.4.47 pending full milestone acceptance.

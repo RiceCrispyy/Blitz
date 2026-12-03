@@ -955,6 +955,11 @@ fn static_aggregate_return_execution() {
 fn static_wide_typed_reference_execution() {
     let prefix="static W:u128=0x0102030405060708090a0b0c0d0e0f10u128; static N:i128=-42i128; fn get()->&'static u128{&W} fn relay(r:&'static u128)->&'static u128{r} fn negative()->&'static i128{&N} ";
     let bodies=[
+        "let x=42u128;let r=&x;if (*r as u64)==42u64 {42}else{1}",
+        "let r=if true {get()} else {relay(get())};if (*r as u64)==0x090a0b0c0d0e0f10u64 {42}else{1}",
+        "let r=&W;if (*r as u64)==0x090a0b0c0d0e0f10u64 {42}else{1}",
+        "let r=if true {&W} else {&W};if (*r as u64)==0x090a0b0c0d0e0f10u64 {42}else{1}",
+        "let r=if false {&N} else {&N};if (*r as i64)==-42i64 {42}else{1}",
         "let r=get();if (*r as u64)==0x090a0b0c0d0e0f10u64 {42}else{1}",
         "let r=relay(get());if (*r as u64)==0x090a0b0c0d0e0f10u64 {42}else{1}",
         "let r=negative();if (*r as i64)==-42i64 {42}else{1}",
@@ -967,6 +972,9 @@ fn static_wide_typed_reference_execution() {
         let src=dir.join(format!("reference{i}.rs"));let exe=dir.join(format!("reference{i}"));fs::write(&src,format!("{prefix}fn answer()->i32{{{body}}}fn main(){{std::process::exit(answer());}}")).unwrap();assert!(Command::new("rustc").arg(&src).arg("-Awarnings").arg("-o").arg(&exe).status().unwrap().success());assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
     }
     for bad in [
+        "fn bad()->&'static u128{let r=if true {&W} else {&N};r}",
+        "fn bad()->&'static u128{let x=42u128;let r=if true {&W} else {&x};r}",
+        "fn bad()->&'static i128{let x=-42i128;let r=if false {&N} else {&x};r}",
         "fn bad()->&'static u128{let x=42u128;&x}",
         "fn bad(x:&u128)->&'static u128{x}",
         "fn bad()->&'static i128{let x=-42i128;&x}",

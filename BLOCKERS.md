@@ -28,3 +28,6 @@ No new external build blocker. Offline Rust 1.85.1 remains operational. Remainin
 
 ## Projection/provenance increment
 No new external blocker. Direct dereferencing of function call results remains unsupported by frontend; test fixtures use explicit intermediate bindings. Combined regression execution timed out and remaining suites were completed separately. Original later archives, official archive checksum authentication and physical ARM64 execution remain outstanding.
+
+## 2026-12-03 validation notes
+No blocker for Linux offline compilation. The umbrella `cargo test` command timed out in this environment and the parallel inference run encountered an OS `ETXTBSY` race when launching a generated test binary. Serial inference succeeded (71/71); native, differential, and IR suites passed individually. Windows execution remains unavailable and unverified.
