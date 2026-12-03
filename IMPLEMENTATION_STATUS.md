@@ -129,3 +129,11 @@ command timed out. See `verification/repr-c-metadata/` for logs. Binary
 still reports `blitz 0.4.47`. Next implement byte-addressed record field
 loads/stores on Linux behind a representation-aware codegen boundary; verify
 actual ABI layout and pointer semantics separately before permitting FFI.
+
+## Verified incremental milestone — native byte-addressed boxed repr(C) records (2026-12-03)
+
+Starting at `59d7b6c`, native boxed `#[repr(C)]` records now derive actual heap field offsets from the declaration-ordered recursive byte layout rather than eight-byte scalar slots. Nested fields retain natural widths, alignment and padding; `Box::new` uses the matching offsets for each typed heap store, and Box-returning functions/parameters recover the same layout. Direct field assignment and compound operations use width-aware `HeapStore` rather than the eight-byte `ReturnStore` operation, preventing neighboring packed fields from being overwritten. Linux native `bool` heap loads/stores are byte-width; ARM64 type selection was kept consistent without introducing an ARM64 feature requirement.
+
+A new Linux x86-64 regression covers nested `u8`, `u16`, `u32` and `bool` fields, return-through-function, compound assignment and mutable direct field reborrowing, optimized/unoptimized native execution and rustc behavioral comparison. A unit test checks actual byte offsets and alignment; negative tests reject alias conflicts and whole-aggregate or mutable packed-reference call paths that still use scalar-slot writes. Nine existing regression suites pass **177/177** (46 library, 2 casts, 16 CLI, 2 compound, 7 differential, 2 graph, 78 inference, 2 IR, 22 native). `cargo check --locked --offline` and optimized release build pass; executable version remains 0.4.47. Results are in `verification/repr-c-boxed-byte/`.
+
+**Scope limitation:** This is a native heap field access increment, not a general C ABI implementation. By-value records, static records, Rust-repr records and aggregate reference bundles retain their prior scalar-slot lowering. Packed whole-record references and mutable packed-field calls are rejected until byte width metadata can be propagated through reference parameter IR. No native Windows execution was performed.

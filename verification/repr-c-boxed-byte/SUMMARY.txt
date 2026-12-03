@@ -1,0 +1,10 @@
+Blitz Linux x86-64 native repr(C) boxed record byte-addressed field lowering
+Baseline: 59d7b6c
+Rust/Cargo: 1.85.1 (offline)
+New tests: library 1; inference 1 (including negative cases, rustc comparison, native debug/release modes)
+Suites (serial): lib 46, casts 2, cli 16, compound 2, differential 7, graph 2, inference 78, ir 2, native 22; total 177 passed, 0 failed.
+Cargo check --locked --offline: passed.
+Cargo build --release --locked --offline: passed.
+Executable: blitz 0.4.47.
+Windows: unverified; ARM64: existing regression paths preserved, no new native hardware validation.
+No release version promotion.

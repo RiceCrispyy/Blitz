@@ -1260,3 +1260,55 @@ fn repr_c_nested_record_x86_regression() {
     }
     fs::remove_dir_all(directory).unwrap();
 }
+
+#[test]
+fn repr_c_boxed_record_byte_addressed_x86() {
+    let source = r#"
+        #[repr(C)] struct Inner { small: u16, large: u32 }
+        #[repr(C)] struct Outer { prefix: u8, inner: Inner, flag: bool, suffix: u8 }
+        fn make() -> Box<Outer> {
+            Box::new(Outer { prefix: 1, inner: Inner { small: 19, large: 18 }, flag: true, suffix: 2 })
+        }
+        fn run() -> i32 {
+            let mut p = make();
+            p.inner.large += 2;
+            { let r = &mut p.inner.small; *r = 19; }
+            if p.flag && p.prefix == 1 && p.suffix == 2 {
+                p.inner.small as i32 + p.inner.large as i32 + p.suffix as i32 + 1
+            } else { 1 }
+        }
+        fn main() -> i32 { run() }
+    "#;
+    let dir=std::env::temp_dir().join(format!("blitz-repr-c-box-{}",std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let mut module=ir::compile_source(source).expect("repr(C) boxed record must compile");
+    for opt in [false,true] {
+        if opt {optimizer::optimize(&mut module);}
+        let exe=dir.join(if opt {"blitz-opt"} else {"blitz-debug"});
+        fs::write(&exe,native::executable(&module).unwrap()).unwrap();
+        fs::set_permissions(&exe,fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
+    }
+    let reference=dir.join("reference.rs");
+    fs::write(&reference,source.replace("fn main() -> i32 { run() }","fn main() { std::process::exit(run()); }")).unwrap();
+    let exe=dir.join("rustc-reference");
+    assert!(Command::new("rustc").arg("-Awarnings").arg(&reference).arg("-o").arg(&exe).status().unwrap().success());
+    assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
+    let invalid = r#"#[repr(C)] struct Inner { small:u16, large:u32 }
+        #[repr(C)] struct Outer { prefix:u8, inner:Inner, flag:bool, suffix:u8 }
+        fn main()->i32{let mut p=Box::new(Outer{prefix:1,inner:Inner{small:2,large:3},flag:true,suffix:4});
+        let r=&p.inner.small;p.inner.small=5;*r as i32}"#;
+    assert!(ir::compile_source(invalid).is_err(),"borrow conflict must be rejected");
+    let packed="#[repr(C)] struct P { a:u8, b:u32 }";
+    for body in [
+        "let mut p=Box::new(P{a:1,b:2});let r=&mut *p;0",
+        "let mut p=Box::new(P{a:1,b:2});edit(&mut *p);0",
+        "let mut p=Box::new(P{a:1,b:2});edit_scalar(&mut p.a);0",
+        "let mut p=Box::new(P{a:1,b:2});let r=&mut p.a;edit_scalar(r);0",
+    ] {
+        let source=format!("{packed} fn edit(r:&mut P){{r.a=3;}} fn edit_scalar(x:&mut u8){{*x=4;}} fn main()->i32{{{body}}}");
+        assert!(ir::compile_source(&source).is_err(),"unsafe packed borrow accepted: {body}");
+    }
+
+    fs::remove_dir_all(dir).unwrap();
+}

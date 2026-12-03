@@ -127,10 +127,9 @@ fn record_storage_layout(name:&str,records:&HashMap<String,HashMap<String,Type>>
     if leaves.len()>256{return Err("aggregate exceeds 256 slots".into());}
     Ok(RecordStorageLayout{leaves,size,align:8})
 }
-// A separate byte-addressed descriptor for future platform ABI lowering. It
-// deliberately does not replace Blitz's existing eight-byte register slots:
-// the current frontend records nested field names, but not source declaration
-// order or repr attributes, so these offsets must not be exposed as Rust ABI.
+// Natural-byte offsets are used for boxed repr(C) record fields.
+// By-value arguments and local record values still use Blitz scalar slots;
+// this is not yet a C ABI for passing or returning whole records.
 #[derive(Debug, PartialEq, Eq)]
 struct RecordByteLayout {
     repr: frontend::RecordRepr,
@@ -255,9 +254,9 @@ fn record_leaf_layout(name:&str,records:&HashMap<String,HashMap<String,Type>>)->
     Ok(layout.leaves)
 }
 fn boxed_inner(t:&str)->Option<&str>{t.strip_prefix("Box<").and_then(|v|v.strip_suffix('>'))}
-fn box_layout(t:&str,records:&HashMap<String,HashMap<String,Type>>)->Result<Option<Aggregate>,String>{
+fn box_layout(t:&str,records:&HashMap<String,HashMap<String,Type>>,bytes:&HashMap<String,RecordByteLayout>)->Result<Option<Aggregate>,String>{
     let Some(inner)=boxed_inner(t) else{return Ok(None)};
-    if records.contains_key(inner){return Ok(Some(Aggregate::Record(record_leaf_layout(inner,records)?,false,inner.into())));}
+    if records.contains_key(inner){let leaves=if let Some(layout)=bytes.get(inner){layout.leaves.clone()}else{record_leaf_layout(inner,records)?};return Ok(Some(Aggregate::Record(leaves,false,inner.into())));}
     if inner.starts_with('['){let (t,shape)=array_annotation(inner)?;let count=shape.iter().try_fold(1usize,|a,b|a.checked_mul(*b)).unwrap_or(usize::MAX);if count==0||count>256||t==Type::Unit{return Err("invalid boxed array shape".into());}return Ok(Some(Aggregate::Array((0..count).map(|i|(i*8,t)).collect(),false,shape)));}Ok(None)
 }
 fn box_type(t:&str)->Result<Option<Type>,String>{if let Some(inner)=t.strip_prefix("Box<").and_then(|v|v.strip_suffix('>')){let t=Type::parse(inner)?;if t==Type::Unit{return Err("Box requires non-unit scalar".into());}Ok(Some(t))}else{Ok(None)}}
@@ -288,6 +287,7 @@ struct Lowerer<'a> {
     inferred: HashMap<usize,Type>,
     records: &'a HashMap<String,HashMap<String,Type>>,
     record_declarations: &'a HashMap<String,HashMap<String,String>>,
+    record_bytes: &'a HashMap<String,RecordByteLayout>,
     aggregates: HashMap<String,Aggregate>,
     signatures: &'a HashMap<String, (Vec<Type>, Type)>,
     parameter_shapes: &'a HashMap<String,Vec<Vec<usize>>>,
@@ -543,6 +543,12 @@ impl Lowerer<'_> {
                 if self.static_aggregate_bindings.contains(n){self.static_aggregate_bindings.insert(name.into());}self.aggregate_refs.insert(name.into(),alias);self.reborrows.insert(name.into(),(n.into(),m));return Ok(true);
             }
             if let Some(layout)=self.box_layouts.get(n).cloned(){
+                // Bundled aggregate references currently assume scalar-slot writes.
+                // Reject boxed repr(C) bundles until their reference ABI carries
+                // byte-addressed field widths as well as addresses.
+                if matches!(&layout,Aggregate::Record(_,_,r) if self.record_bytes.contains_key(r)){
+                    return Err("whole repr(C) Box borrow needs byte-aware aggregate reference stores".into());
+                }
                 let (base,_,writable)=self.box_binding(n).ok_or("borrow of moved Box")?;
                 if m&&!writable{return Err("mutable aggregate borrow requires mutable Box".into());}
                 if let Some(t)=annotation{let inner=if m{t.strip_prefix("&mut ")}else{t.strip_prefix('&')}.ok_or("aggregate reference annotation mismatch")?;if !aggregate_matches(&layout,inner,false)?{return Err("aggregate reference annotation mismatch".into());}}
@@ -570,7 +576,8 @@ impl Lowerer<'_> {
         let (pointer,actual)=self.aggregate_ref_place(place,true)?.ok_or("missing aggregate projection")?;
         if actual!=ty{return Err("aggregate projection type mismatch".into());}
         let value=if let Some(op)=operator{let lhs=self.assign();self.operations.push(Op::IndirectLoad{id:lhs,pointer,ty});let id=self.assign();self.operations.push(arithmetic_op(id,op,lhs,rhs,ty)?);id}else{rhs};
-        self.operations.push(Op::ReturnStore{pointer,offset:0,value});Ok(true)
+        if self.box_layouts.contains_key(name){self.operations.push(Op::HeapStore{pointer,value,ty});}
+        else{self.operations.push(Op::ReturnStore{pointer,offset:0,value});}Ok(true)
     }
     // Projected borrows resolve to stable, independently allocated scalar slots.
     fn borrow_place(&self, name:&str)->Result<(usize,Type,bool),String>{
@@ -728,14 +735,14 @@ impl Lowerer<'_> {
     fn aggregate_box_value(&mut self,e:&Expr,annotation:Option<&str>,hint:Option<Type>)->Result<(usize,Aggregate),String>{
         let (pointer,layout)=match e{
             Expr::Name(n)=>{let layout=self.box_layouts.get(n).cloned().ok_or("expected aggregate Box")?;let (p,_)=self.owned_value(e,Some(Type::Unit))?;(p,layout)},
-            Expr::Call(n,_) if self.box_return_layouts.contains_key(n)=>{let layout=box_layout(&format!("Box<{}>",self.box_return_layouts[n]),self.records)?.ok_or("missing boxed return layout")?;let (p,_)=self.owned_value(e,Some(Type::Unit))?;(p,layout)},
+            Expr::Call(n,_) if self.box_return_layouts.contains_key(n)=>{let layout=box_layout(&format!("Box<{}>",self.box_return_layouts[n]),self.records,self.record_bytes)?.ok_or("missing boxed return layout")?;let (p,_)=self.owned_value(e,Some(Type::Unit))?;(p,layout)},
             Expr::Call(n,a) if n=="$box_new"&&a.len()==1=>{
                 let value=&a[0];
-                let (layout,values)=if self.is_record(value){let (record,fields)=self.record_snapshot(value)?;let mut keys:Vec<_>=fields.keys().cloned().collect();keys.sort();let mut layout=HashMap::new();let mut values=vec![];for k in keys{let (v,t)=fields[&k];layout.insert(k,(values.len()*8,t));values.push((v,t));}(Aggregate::Record(layout,false,record),values)}else{
+                let (layout,values)=if self.is_record(value){let (record,fields)=self.record_snapshot(value)?;let layout=box_layout(&format!("Box<{record}>"),self.records,self.record_bytes)?.ok_or("missing boxed record layout")?;let Aggregate::Record(offsets,_,_)=&layout else{unreachable!()};let mut keys:Vec<_>=fields.keys().cloned().collect();keys.sort();let values=keys.into_iter().map(|k|{let (v,t)=fields[&k];(offsets[&k].0,v,t)}).collect::<Vec<_>>();(layout,values)}else{
                     let (values,shape)=if self.is_array(value){self.array_snapshot(value)?}else{let shape=array_shape(value)?;if shape.is_empty()||shape.contains(&0)||shape.iter().try_fold(1usize,|a,b|a.checked_mul(*b)).unwrap_or(usize::MAX)>256{return Err("invalid boxed array size".into());}let element=annotation.map(array_annotation).transpose()?.map(|v|v.0).or(hint);(self.array_values(value,element)?,shape)};
-                    if values.is_empty()||values.len()>256||values.iter().any(|v|v.1==Type::Unit||v.1!=values[0].1){return Err("invalid boxed array elements".into());}let layout=Aggregate::Array(values.iter().enumerate().map(|(i,v)|(i*8,v.1)).collect(),false,shape);(layout,values)
+                    if values.is_empty()||values.len()>256||values.iter().any(|v|v.1==Type::Unit||v.1!=values[0].1){return Err("invalid boxed array elements".into());}let layout=Aggregate::Array(values.iter().enumerate().map(|(i,v)|(i*8,v.1)).collect(),false,shape);(layout,values.into_iter().enumerate().map(|(i,(v,t))|(i*8,v,t)).collect())
                 };
-                if values.is_empty()||values.len()>256{return Err("invalid boxed aggregate size".into());}let p=self.assign();self.operations.push(Op::HeapAlloc{id:p,size:None});for (i,(value,ty)) in values.into_iter().enumerate(){let pointer=self.heap_offset(p,i*8);self.operations.push(Op::HeapStore{pointer,value,ty});}(p,layout)
+                if values.is_empty()||values.len()>256{return Err("invalid boxed aggregate size".into());}let p=self.assign();self.operations.push(Op::HeapAlloc{id:p,size:None});for (offset,value,ty) in values{let pointer=self.heap_offset(p,offset);self.operations.push(Op::HeapStore{pointer,value,ty});}(p,layout)
             },_=>return Err("expected aggregate Box value".into())
         };if let Some(t)=annotation{if !aggregate_matches(&layout,t,false)?{return Err("aggregate Box type mismatch".into());}}Ok((pointer,layout))
     }
@@ -764,6 +771,11 @@ impl Lowerer<'_> {
     }
     fn check_heap_field_access(&self,base:usize,offset:usize,write:bool)->Result<(),String>{
         if self.references.iter().any(|(key,r)|r.3==base&&(write||r.2)&&self.heap_field_loans.get(key).is_none_or(|o|*o==offset)){return Err("conflicting heap field loan".into());}Ok(())
+    }
+    fn packed_heap_field_owner(&self,base:usize)->bool{
+        self.box_layouts.iter().any(|(name,layout)|
+            matches!(layout,Aggregate::Record(_,_,r) if self.record_bytes.contains_key(r))
+            &&self.box_binding(name).is_some_and(|(pointer,_,_)|pointer==base))
     }
     fn heap_field_borrow(&mut self,target:&str,m:bool)->Result<Option<(usize,Type,usize,usize)>,String>{
         let Some((name,field))=target.split_once('.') else{return Ok(None)};
@@ -1033,6 +1045,9 @@ impl Lowerer<'_> {
                                 let mut origins=HashSet::new();for (pointer,_) in aggregate_slots(&alias){let origin=self.references.values().find(|r|r.0==pointer).map(|r|r.3).filter(|b|*b!=usize::MAX).unwrap_or(pointer);if origins.insert(origin){if used_refs.get(&origin).is_some_and(|p|*p||*m){return Err("conflicting aggregate reference arguments".into());}used_refs.insert(origin,*m);}inputs.push(pointer);}continue;
                             }
                             if let Some(layout)=self.box_layouts.get(n).cloned(){
+                            if matches!(&layout,Aggregate::Record(_,_,r) if self.record_bytes.contains_key(r)){
+                                return Err("whole repr(C) Box argument needs byte-aware aggregate reference stores".into());
+                            }
                             let (base,_,mutable)=self.box_binding(n).ok_or("borrow of moved Box")?;
                             if (writable&&!*m)||(*m&&!mutable)||!aggregate_matches(&layout,&element,false)?{return Err("aggregate Box borrow mismatch".into());}
                             self.check_borrow_access(base,*m)?;
@@ -1054,10 +1069,12 @@ impl Lowerer<'_> {
                             inputs.push(pointer);continue;
                         }
                         let (pointer,actual,mutable,base)=match arg {
-                            Expr::Name(binding)=>{self.check_reference_access(binding,writable)?;let info=self.references.get(&if raw{format!("$raw${binding}")}else{binding.clone()}).copied().ok_or("expected matching reference or raw pointer argument")?;if !raw{let key=format!("$call_reborrow_{}",self.assign());self.reborrows.insert(key.clone(),(binding.clone(),writable));temporary_reborrows.push(key);}info},
+                            Expr::Name(binding)=>{self.check_reference_access(binding,writable)?;let info=self.references.get(&if raw{format!("$raw${binding}")}else{binding.clone()}).copied().ok_or("expected matching reference or raw pointer argument")?;
+                                if writable&&self.heap_field_loans.contains_key(binding)&&self.packed_heap_field_owner(info.3){return Err("mutable repr(C) packed field reference argument needs byte-aware reference stores".into());}if !raw{let key=format!("$call_reborrow_{}",self.assign());self.reborrows.insert(key.clone(),(binding.clone(),writable));temporary_reborrows.push(key);}info},
                             Expr::Borrow(binding,mutable)=>{
                                 let target=if raw{binding.strip_prefix("$raw$").ok_or("expected raw address argument")?}else{if binding.starts_with("$raw$"){return Err("raw pointer cannot be passed as reference".into());}binding};
                                 if !raw {if let Some((pointer,t,base,offset))=self.heap_field_borrow(target,*mutable)?{
+                                    if writable&&self.packed_heap_field_owner(base){return Err("mutable repr(C) packed field reference argument needs byte-aware reference stores".into());}
                                     if t!=element||(writable&&!*mutable){return Err("reference argument type or mutability mismatch".into());}
                                     let key=format!("$call_borrow_{}",self.assign());self.references.insert(key.clone(),(pointer,t,*mutable,base));self.heap_field_loans.insert(key.clone(),offset);temporary_borrows.push(key);inputs.push(pointer);continue;
                                 }}
@@ -1344,7 +1361,7 @@ impl Lowerer<'_> {
                     let id=if mutable || self.borrowing{let id=self.assign();self.operations.push(Op::Copy{id,value});id}else{value};
                     self.variables.insert(name.clone(),(id,actual,mutable));
                 }
-                Stmt::DerefAssign(n,e)=>{if let Some((pointer,ty,mutable))=self.box_binding(n){if ty==Type::Unit{return Err("whole aggregate Box assignment unsupported".into());}if !mutable{return Err("immutable Box".into());}self.check_borrow_access(pointer,true)?;let (value,actual)=self.contextual(e,Some(ty))?;if self.box_binding(n).map(|v|v.0)!=Some(pointer){return Err("Box moved during assignment".into());}self.check_borrow_access(pointer,true)?;if actual!=ty{return Err("Box assignment type mismatch".into());}self.operations.push(Op::HeapStore{pointer,value,ty});continue;}self.check_reference_access(n,true)?;let (pointer,ty,mutable,_)=self.deref_binding(n).copied().ok_or("unknown local reference or raw pointer dereference outside unsafe")?;if !mutable{return Err("cannot write through shared reference".into());}let (value,actual)=self.contextual(e,Some(ty))?;if actual!=ty{return Err("reference assignment type mismatch".into());}self.operations.push(Op::ReturnStore{pointer,offset:0,value});}
+                Stmt::DerefAssign(n,e)=>{if let Some((pointer,ty,mutable))=self.box_binding(n){if ty==Type::Unit{return Err("whole aggregate Box assignment unsupported".into());}if !mutable{return Err("immutable Box".into());}self.check_borrow_access(pointer,true)?;let (value,actual)=self.contextual(e,Some(ty))?;if self.box_binding(n).map(|v|v.0)!=Some(pointer){return Err("Box moved during assignment".into());}self.check_borrow_access(pointer,true)?;if actual!=ty{return Err("Box assignment type mismatch".into());}self.operations.push(Op::HeapStore{pointer,value,ty});continue;}self.check_reference_access(n,true)?;let (pointer,ty,mutable,_)=self.deref_binding(n).copied().ok_or("unknown local reference or raw pointer dereference outside unsafe")?;if !mutable{return Err("cannot write through shared reference".into());}let (value,actual)=self.contextual(e,Some(ty))?;if actual!=ty{return Err("reference assignment type mismatch".into());}if self.heap_field_loans.contains_key(n){self.operations.push(Op::HeapStore{pointer,value,ty});}else{self.operations.push(Op::ReturnStore{pointer,offset:0,value});}}
                 Stmt::Compound(place,operator,expr)=>{
                     if self.projected_assignment(place,expr,Some(*operator))?{continue;}
                     // Primitive compound assignment evaluates RHS before the place.
@@ -1517,14 +1534,14 @@ impl Lowerer<'_> {
     }
 }
 
-pub fn lower(functions: &[Function]) -> Result<Module,String> { lower_records(functions,&HashMap::new(),&HashMap::new(),&HashMap::new()) }
+pub fn lower(functions: &[Function]) -> Result<Module,String> { lower_records(functions,&HashMap::new(),&HashMap::new(),&HashMap::new(),&HashMap::new()) }
 fn arithmetic_op(id:usize,operator:char,lhs:usize,rhs:usize,ty:Type)->Result<Op,String>{
     if matches!(ty,Type::F32|Type::F64){if operator=='%'{return Ok(Op::Call{id:Some(id),name:if ty==Type::F32{"$blitz_frem32"}else{"$blitz_frem64"}.into(),args:vec![lhs,rhs]});}if !matches!(operator,'+'|'-'|'*'|'/'){return Err("invalid floating-point operator".into());}}
     Ok(Op::Binary{id,operator,lhs,rhs})
 }
 const STATIC_ORIGIN: usize = usize::MAX - 1;
 
-fn lower_records(functions:&[Function],records:&HashMap<String,HashMap<String,Type>>,record_declarations:&HashMap<String,HashMap<String,String>>,statics:&HashMap<String,crate::module_constants::StaticData>)->Result<Module,String>{
+fn lower_records(functions:&[Function],records:&HashMap<String,HashMap<String,Type>>,record_declarations:&HashMap<String,HashMap<String,String>>,statics:&HashMap<String,crate::module_constants::StaticData>,record_bytes:&HashMap<String,RecordByteLayout>)->Result<Module,String>{
     let mut static_aggregate_returns=HashMap::new();
     let mut static_returns=HashMap::new();let mut static_params=HashSet::new();for f in functions{for (i,l) in f.param_lifetimes.iter().enumerate(){if l.as_deref()==Some("static"){if let Some((_,m))=aggregate_reference(&f.params[i].1,records)?{
                     if m{return Err("only shared static aggregate parameters supported".into());}
@@ -1541,7 +1558,7 @@ fn lower_records(functions:&[Function],records:&HashMap<String,HashMap<String,Ty
     let mut box_params=HashMap::new();let mut box_returns=HashMap::new();let mut box_param_layouts=HashMap::new();let mut box_return_layouts=HashMap::new();
     let mut region_origins=HashMap::new();let mut aggregate_returns=HashMap::new();let mut aggregate_params=HashMap::new();let mut raw_returns=HashSet::new();let mut raw_params=HashSet::new();let mut reference_returns=HashMap::new();let mut reference_params=HashMap::new();let mut record_params=HashMap::new();let mut record_returns=HashMap::new();let mut signatures=HashMap::new();let mut parameter_shapes=HashMap::new();let mut return_shapes=HashMap::new();
     for f in functions {
-        let bp=f.params.iter().enumerate().map(|(i,(_,t))|{if box_layout(t,records)?.is_some(){box_param_layouts.insert((f.name.clone(),i),boxed_inner(t).unwrap().to_string());Ok(Some(Type::Unit))}else{box_type(t)}}).collect::<Result<Vec<_>,String>>()?;if f.name=="main"&&bp.iter().any(Option::is_some){return Err("main cannot accept Box".into());}box_params.insert(f.name.clone(),bp);if let Some(t)=&f.result{if let Some(t)=if box_layout(t,records)?.is_some(){box_return_layouts.insert(f.name.clone(),boxed_inner(t).unwrap().to_string());Some(Type::Unit)}else{box_type(t)?}{if f.name=="main"{return Err("main cannot return Box".into());}box_returns.insert(f.name.clone(),t);}}
+        let bp=f.params.iter().enumerate().map(|(i,(_,t))|{if box_layout(t,records,record_bytes)?.is_some(){box_param_layouts.insert((f.name.clone(),i),boxed_inner(t).unwrap().to_string());Ok(Some(Type::Unit))}else{box_type(t)}}).collect::<Result<Vec<_>,String>>()?;if f.name=="main"&&bp.iter().any(Option::is_some){return Err("main cannot accept Box".into());}box_params.insert(f.name.clone(),bp);if let Some(t)=&f.result{if let Some(t)=if box_layout(t,records,record_bytes)?.is_some(){box_return_layouts.insert(f.name.clone(),boxed_inner(t).unwrap().to_string());Some(Type::Unit)}else{box_type(t)?}{if f.name=="main"{return Err("main cannot return Box".into());}box_returns.insert(f.name.clone(),t);}}
         let mut names=HashSet::new();
         for (name,_) in &f.params {if !names.insert(name){return Err(format!("function '{}': duplicate parameter '{name}'",f.name));}}
         for (i,(_,t)) in f.params.iter().enumerate(){if raw_pointer_type(t)?.is_some(){raw_params.insert((f.name.clone(),i));}}
@@ -1597,10 +1614,10 @@ fn lower_records(functions:&[Function],records:&HashMap<String,HashMap<String,Ty
     for f in functions {
         let (params,result)=signatures.get(&f.name).unwrap().clone();
         let mut boxes=HashMap::new();let mut box_layouts=HashMap::new();let mut scope=HashMap::new();let mut operations=Vec::new();let mut aggregates=HashMap::new();let mut physical=vec![];let mut references=HashMap::new();let mut aggregate_refs=HashMap::new();
-        for (i,(name,_)) in f.params.iter().enumerate(){if let Some(t)=box_params[&f.name][i]{let index=physical.len();physical.push(Type::Usize);operations.push(Op::Parameter{id:index,index});boxes.insert(name.clone(),Some((index,t,false)));if let Some(inner)=box_param_layouts.get(&(f.name.clone(),i)){box_layouts.insert(name.clone(),box_layout(&format!("Box<{inner}>"),records)?.unwrap());}continue;}if let Some((inner,m))=&aggregate_params[&f.name][i]{let mut slot=|t:Type|{let index=physical.len();physical.push(Type::Usize);operations.push(Op::Parameter{id:index,index});(index,t)};let a=if let Some(fields)=records.get(inner){let mut keys:Vec<_>=fields.keys().cloned().collect();keys.sort();Aggregate::Record(keys.into_iter().map(|k|{let t=fields[&k];(k,slot(t))}).collect(),*m,inner.clone())}else{let (t,shape)=array_annotation(inner)?;Aggregate::Array((0..shape.iter().product::<usize>()).map(|_|slot(t)).collect(),*m,shape)};aggregate_refs.insert(name.clone(),a);continue;}if let Some((t,m))=reference_params[&f.name][i]{let index=physical.len();physical.push(Type::Usize);operations.push(Op::Parameter{id:index,index});references.insert(if raw_params.contains(&(f.name.clone(),i)){format!("$raw${name}")}else{name.clone()},(index,t,m,if static_params.contains(&(f.name.clone(),i)){STATIC_ORIGIN}else{usize::MAX}));continue;}if let Some(r)=&record_params[&f.name][i]{let mut keys:Vec<_>=records[r].keys().cloned().collect();keys.sort();let mut values=HashMap::new();for k in keys{let t=records[r][&k];let index=physical.len();physical.push(t);operations.push(Op::Parameter{id:index,index});values.insert(k,(index,t));}aggregates.insert(name.clone(),Aggregate::Record(values,false,r.clone()));continue;}let shape=&parameter_shapes[&f.name][i];let ty=params[i];if shape.is_empty(){let index=physical.len();physical.push(ty);scope.insert(name.clone(),(index,ty,false));operations.push(Op::Parameter{id:index,index});}else{let start=physical.len();let count=shape.iter().product::<usize>();let mut values=vec![];for j in 0..count{let index=start+j;physical.push(ty);operations.push(Op::Parameter{id:start+count-1-j,index});values.push((start+count-1-j,ty));}aggregates.insert(name.clone(),Aggregate::Array(values,false,shape.clone()));}}
+        for (i,(name,_)) in f.params.iter().enumerate(){if let Some(t)=box_params[&f.name][i]{let index=physical.len();physical.push(Type::Usize);operations.push(Op::Parameter{id:index,index});boxes.insert(name.clone(),Some((index,t,false)));if let Some(inner)=box_param_layouts.get(&(f.name.clone(),i)){box_layouts.insert(name.clone(),box_layout(&format!("Box<{inner}>"),records,record_bytes)?.unwrap());}continue;}if let Some((inner,m))=&aggregate_params[&f.name][i]{let mut slot=|t:Type|{let index=physical.len();physical.push(Type::Usize);operations.push(Op::Parameter{id:index,index});(index,t)};let a=if let Some(fields)=records.get(inner){let mut keys:Vec<_>=fields.keys().cloned().collect();keys.sort();Aggregate::Record(keys.into_iter().map(|k|{let t=fields[&k];(k,slot(t))}).collect(),*m,inner.clone())}else{let (t,shape)=array_annotation(inner)?;Aggregate::Array((0..shape.iter().product::<usize>()).map(|_|slot(t)).collect(),*m,shape)};aggregate_refs.insert(name.clone(),a);continue;}if let Some((t,m))=reference_params[&f.name][i]{let index=physical.len();physical.push(Type::Usize);operations.push(Op::Parameter{id:index,index});references.insert(if raw_params.contains(&(f.name.clone(),i)){format!("$raw${name}")}else{name.clone()},(index,t,m,if static_params.contains(&(f.name.clone(),i)){STATIC_ORIGIN}else{usize::MAX}));continue;}if let Some(r)=&record_params[&f.name][i]{let mut keys:Vec<_>=records[r].keys().cloned().collect();keys.sort();let mut values=HashMap::new();for k in keys{let t=records[r][&k];let index=physical.len();physical.push(t);operations.push(Op::Parameter{id:index,index});values.insert(k,(index,t));}aggregates.insert(name.clone(),Aggregate::Record(values,false,r.clone()));continue;}let shape=&parameter_shapes[&f.name][i];let ty=params[i];if shape.is_empty(){let index=physical.len();physical.push(ty);scope.insert(name.clone(),(index,ty,false));operations.push(Op::Parameter{id:index,index});}else{let start=physical.len();let count=shape.iter().product::<usize>();let mut values=vec![];for j in 0..count{let index=start+j;physical.push(ty);operations.push(Op::Parameter{id:start+count-1-j,index});values.push((start+count-1-j,ty));}aggregates.insert(name.clone(),Aggregate::Array(values,false,shape.clone()));}}
         let return_pointer=if return_shapes[&f.name].is_empty()&&!record_returns.contains_key(&f.name)&&!aggregate_returns.contains_key(&f.name){None}else{let id=physical.len();physical.push(Type::Usize);operations.push(Op::Parameter{id,index:id});Some(id)};
         let static_aggregate_bindings:HashSet<String>=f.params.iter().enumerate().filter(|(i,_)|static_params.contains(&(f.name.clone(),*i))&&aggregate_params[&f.name][*i].is_some()).map(|(_,p)|p.0.clone()).collect();
-        let projection_return_origin=reference_returns.get(&f.name).map(|v|region_origins.get(&f.name).cloned().unwrap_or_else(||vec![v.2])).unwrap_or_default().into_iter().filter(|i|aggregate_params[&f.name][*i].is_some()).map(|i|f.params[i].0.clone()).collect();let scalar_return_origin=reference_returns.get(&f.name).map(|v|region_origins.get(&f.name).cloned().unwrap_or_else(||vec![v.2])).unwrap_or_default().into_iter().filter_map(|i|references.get(&if raw_returns.contains(&f.name){format!("$raw${}",f.params[i].0)}else{f.params[i].0.clone()}).map(|r|r.0)).collect();let box_slots=boxes.iter().filter_map(|(n,v)|v.map(|b|(n.clone(),b))).collect();let mut tail_loan_uses=HashSet::new();if let Some(e)=&f.tail{loan_expr(e,&mut tail_loan_uses);}let mut l=Lowerer{statics,static_aggregate_bindings,static_aggregate_returns:&static_aggregate_returns,static_returns:&static_returns,static_params:&static_params,region_origins:&region_origins,scalar_return_origin,projection_return_origin,tail_loan_uses,box_layouts,box_slots,boxes,box_param_layouts:&box_param_layouts,box_return_layouts:&box_return_layouts,box_params:&box_params,box_returns:&box_returns,protected_boxes:HashSet::new(),aggregate_returns:&aggregate_returns,aggregate_origin:aggregate_returns.get(&f.name).map(|v|region_origins.get(&f.name).cloned().unwrap_or_else(||vec![v.2])).unwrap_or_default().into_iter().map(|i|f.params[i].0.clone()).collect(),aggregate_params:&aggregate_params,raw_returns:&raw_returns,raw_params:&raw_params,reference_returns:&reference_returns,record_params:&record_params,record_returns:&record_returns,return_pointer,return_shapes:&return_shapes,inferred:infer_locals(f,&inference_signatures,records,&inference_shapes,&inference_records)?,records,record_declarations,aggregates,signatures:&signatures,parameter_shapes:&parameter_shapes,name:&f.name,result,variables:scope,references,reborrows:HashMap::new(),heap_field_loans:HashMap::new(),aggregate_refs,reference_params:&reference_params,borrowing:aggregate_params.values().any(|v|v.iter().any(Option::is_some))||reference_params.values().any(|v|v.iter().any(Option::is_some))||has_borrows(&f.statements),next_id:physical.len(),next_label:0,loops:Vec::new(),operations};
+        let projection_return_origin=reference_returns.get(&f.name).map(|v|region_origins.get(&f.name).cloned().unwrap_or_else(||vec![v.2])).unwrap_or_default().into_iter().filter(|i|aggregate_params[&f.name][*i].is_some()).map(|i|f.params[i].0.clone()).collect();let scalar_return_origin=reference_returns.get(&f.name).map(|v|region_origins.get(&f.name).cloned().unwrap_or_else(||vec![v.2])).unwrap_or_default().into_iter().filter_map(|i|references.get(&if raw_returns.contains(&f.name){format!("$raw${}",f.params[i].0)}else{f.params[i].0.clone()}).map(|r|r.0)).collect();let box_slots=boxes.iter().filter_map(|(n,v)|v.map(|b|(n.clone(),b))).collect();let mut tail_loan_uses=HashSet::new();if let Some(e)=&f.tail{loan_expr(e,&mut tail_loan_uses);}let mut l=Lowerer{statics,static_aggregate_bindings,static_aggregate_returns:&static_aggregate_returns,static_returns:&static_returns,static_params:&static_params,region_origins:&region_origins,scalar_return_origin,projection_return_origin,tail_loan_uses,box_layouts,box_slots,boxes,box_param_layouts:&box_param_layouts,box_return_layouts:&box_return_layouts,box_params:&box_params,box_returns:&box_returns,protected_boxes:HashSet::new(),aggregate_returns:&aggregate_returns,aggregate_origin:aggregate_returns.get(&f.name).map(|v|region_origins.get(&f.name).cloned().unwrap_or_else(||vec![v.2])).unwrap_or_default().into_iter().map(|i|f.params[i].0.clone()).collect(),aggregate_params:&aggregate_params,raw_returns:&raw_returns,raw_params:&raw_params,reference_returns:&reference_returns,record_params:&record_params,record_returns:&record_returns,return_pointer,return_shapes:&return_shapes,inferred:infer_locals(f,&inference_signatures,records,&inference_shapes,&inference_records)?,records,record_declarations,record_bytes,aggregates,signatures:&signatures,parameter_shapes:&parameter_shapes,name:&f.name,result,variables:scope,references,reborrows:HashMap::new(),heap_field_loans:HashMap::new(),aggregate_refs,reference_params:&reference_params,borrowing:aggregate_params.values().any(|v|v.iter().any(Option::is_some))||reference_params.values().any(|v|v.iter().any(Option::is_some))||has_borrows(&f.statements),next_id:physical.len(),next_label:0,loops:Vec::new(),operations};
         let (terminated,_)=l.statements(&f.statements,false,false)?;
         if terminated {
             if f.tail.is_some() {return Err(format!("function '{}': unreachable tail expression",f.name));}
@@ -1613,7 +1630,7 @@ fn lower_records(functions:&[Function],records:&HashMap<String,HashMap<String,Ty
         if procedures.iter().any(|p|p.operations.iter().any(|op|matches!(op,Op::Call{name:n,..} if n==name))) {
             // Internal helper uses exact power-of-two scaling and subtraction; no libm dependency.
             let source=format!("fn frem(a:{ty},b:{ty})->{ty}{{let z=0.0{ty};if a-a!=z || b!=b || b==z {{return z/z;}} let mut x=if a<z{{-a}}else{{a}};let y=if b<z{{-b}}else{{b}};if x<y || x==z{{return a;}}let mut d=y;while d<=x-d{{d=d+d;}}while d>y{{if x>=d{{x=x-d;}}d=d/2.0{ty};}}if x>=y{{x=x-y;}}if a<z{{-x}}else{{x}}}}");
-            let parsed=frontend::parse_program(&source)?;let mut helper=lower_records(&parsed.functions,&HashMap::new(),&HashMap::new(),&HashMap::new())?.procedures.remove(0);helper.name=name.into();procedures.push(helper);
+            let parsed=frontend::parse_program(&source)?;let mut helper=lower_records(&parsed.functions,&HashMap::new(),&HashMap::new(),&HashMap::new(),&HashMap::new())?.procedures.remove(0);helper.name=name.into();procedures.push(helper);
         }
     }
     let mut names:Vec<_>=statics.keys().collect();names.sort();for n in names{procedures.push(Procedure{name:format!("$static${n}"),params:vec![],result:Type::Usize,operations:vec![Op::StaticAddress{id:0,words:statics[n].words.clone(),align:statics[n].align},Op::Return{value:Some(0)}]});}
@@ -1667,8 +1684,8 @@ pub fn compile_source(source:&str)->Result<Module,String>{{let mut program=front
         active.remove(name);Ok(result)
     }
     let declarations:HashMap<String,HashMap<String,String>>=raw.iter().map(|(name,fields)|(name.clone(),fields.iter().cloned().collect())).collect();
-    let mut records=HashMap::new();for name in raw.keys(){let flattened=flatten(name,&raw,&mut HashSet::new())?;let mut declared=declared_record_byte_layout(name,&raw)?;declared.repr=reprs[name].clone();if declared.leaves.len()!=flattened.len()||declared.size>256*8{return Err("declared record byte layout mismatch".into());}records.insert(name.clone(),flattened);}
-    lower_records(&program.functions,&records,&declarations,&statics)}}
+    let mut records=HashMap::new();let mut record_bytes=HashMap::new();for name in raw.keys(){let flattened=flatten(name,&raw,&mut HashSet::new())?;let mut declared=declared_record_byte_layout(name,&raw)?;declared.repr=reprs[name].clone();if declared.leaves.len()!=flattened.len()||declared.size>256*8{return Err("declared record byte layout mismatch".into());}if declared.repr==frontend::RecordRepr::C {record_bytes.insert(name.clone(),declared);}records.insert(name.clone(),flattened);}
+    lower_records(&program.functions,&records,&declarations,&statics,&record_bytes)}}
 
 #[cfg(test)] mod tests {
     use super::*;
@@ -1810,7 +1827,7 @@ mod record_storage_layout_tests {
         assert_eq!(layout.leaves["middle.a.value"],(8,Type::I16));
         assert_eq!(layout.leaves["middle.z"],(16,Type::U8));
         assert_eq!(layout.leaves["tail"],(24,Type::I64));
-        let Aggregate::Record(boxed,_,_)=box_layout("Box<Outer>",&records).unwrap().unwrap() else{panic!("expected record")};
+        let Aggregate::Record(boxed,_,_)=box_layout("Box<Outer>",&records,&HashMap::new()).unwrap().unwrap() else{panic!("expected record")};
         assert_eq!(boxed,layout.leaves);
     }
     #[test]
@@ -1890,6 +1907,22 @@ mod record_storage_layout_tests {
         ] {
             records.insert(name.to_string(),fields.into_iter().map(|(k,t)|(k.to_string(),t)).collect());
             assert!(record_storage_layout(name,&records).is_err(),"{name}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod repr_c_boxed_byte_layout_tests {
+    use super::*;
+    #[test]
+    fn natural_offsets_match_packed_heap_field_storage() {
+        let source="#[repr(C)] struct Inner { small:u16, large:u32 } #[repr(C)] struct Outer { prefix:u8, inner:Inner, flag:bool, suffix:u8 } fn main()->i32{0}";
+        let program=frontend::parse_program(source).unwrap();
+        let raw:HashMap<_,_>=program.records.iter().map(|r|(r.name.clone(),r.fields.clone())).collect();
+        let layout=declared_record_byte_layout("Outer",&raw).unwrap();
+        assert_eq!((layout.size,layout.align),(16,4));
+        for (name,at) in [("prefix",0),("inner.small",4),("inner.large",8),("flag",12),("suffix",13)] {
+            assert_eq!(layout.leaves[name].0,at,"incorrect byte offset for {name}");
         }
     }
 }

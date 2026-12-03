@@ -1,0 +1,10 @@
+   Compiling blitz v0.4.47 (/mnt/data/blitz-work/blitz)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.19s
+     Running tests/graph.rs (target/debug/deps/graph-1a5d7e41911d5599)
+
+running 2 tests
+test parallel_and_serial_share_cache ... ok
+test selective_rebuild ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.22s
+

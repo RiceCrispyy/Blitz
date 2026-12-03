@@ -71,3 +71,7 @@ Passing records through C interfaces, deriving field pointers using byte
 layout, or exposing them to external code would be unsound without an explicit
 byte-addressed lowering path and verified calling convention. Unsupported
 representation attributes are rejected rather than ignored.
+
+## Remaining native repr(C) memory/ABI limitations (2026-12-03)
+
+Byte-addressed boxed repr(C) scalar fields now execute on Linux x86-64, but the generic aggregate-reference ABI still exposes bundles of addresses with scalar-slot stores. The compiler conservatively rejects whole-record references to packed boxed repr(C) values and mutable packed-field arguments to functions to avoid eight-byte writes into neighboring byte fields. General by-value repr(C) calls, external C symbols, real alignment guarantees for all Rust representations, static byte-addressed aggregates and native Windows execution are not yet implemented. The next actionable task is a typed indirect store/reference ABI so checked narrow-field mutation can cross function boundaries safely.
