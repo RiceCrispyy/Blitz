@@ -1,0 +1,176 @@
+=== module_constants_execution (0) ===
+
+running 1 test
+test module_constants_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.28s
+
+
+=== module_float_constants_execution (0) ===
+
+running 1 test
+test module_float_constants_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.13s
+
+
+=== module_static_parameter_provenance (0) ===
+
+running 1 test
+test module_static_parameter_provenance ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.87s
+
+
+=== module_static_storage_execution (0) ===
+
+running 1 test
+test module_static_storage_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.56s
+
+
+=== module_wide_constants_execution (0) ===
+
+running 1 test
+test module_wide_constants_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.10s
+
+
+=== multidimensional_arrays (0) ===
+
+running 1 test
+test multidimensional_arrays ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.46s
+
+
+=== mutable_shared_reference_binding_reassignment_x86 (0) ===
+
+running 1 test
+test mutable_shared_reference_binding_reassignment_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.09s
+
+
+=== narrow_integer_edges (0) ===
+
+running 1 test
+test narrow_integer_edges ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.00s
+
+
+=== narrow_integer_execution (0) ===
+
+running 1 test
+test narrow_integer_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.42s
+
+
+=== nested_conditional_named_projected_borrow_x86 (0) ===
+
+running 1 test
+test nested_conditional_named_projected_borrow_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.33s
+
+
+=== nested_local_record_assignment_x86 (0) ===
+
+running 1 test
+test nested_local_record_assignment_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.09s
+
+
+=== nested_local_record_literal_x86 (0) ===
+
+running 1 test
+test nested_local_record_literal_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.09s
+
+
+=== nested_projected_conditional_alias_expires_after_last_use_x86 (0) ===
+
+running 1 test
+test nested_projected_conditional_alias_expires_after_last_use_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.29s
+
+
+=== nested_static_record_projection_x86 (0) ===
+
+running 1 test
+test nested_static_record_projection_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.09s
+
+
+=== nested_terminating_aggregate_borrow_paths_x86 (0) ===
+
+running 1 test
+test nested_terminating_aggregate_borrow_paths_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.29s
+
+
+=== owned_aggregate_box_borrowing (0) ===
+
+running 1 test
+test owned_aggregate_box_borrowing ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.10s
+
+
+=== owned_aggregate_box_function_transfer (0) ===
+
+running 1 test
+test owned_aggregate_box_function_transfer ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.10s
+
+
+=== owned_box_balanced_conditional_moves (0) ===
+
+running 1 test
+test owned_box_balanced_conditional_moves ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.09s
+
+
+=== owned_box_function_transfer (0) ===
+
+running 1 test
+test owned_box_function_transfer ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.14s
+
+
+=== owned_box_lexical_scope_and_loop_cleanup (0) ===
+
+running 1 test
+test owned_box_lexical_scope_and_loop_cleanup ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.49s
+
+
+=== owned_box_pointee_borrowing (0) ===
+
+running 1 test
+test owned_box_pointee_borrowing ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.10s
+
+
+=== owned_box_reassignment_and_aggregate_storage (0) ===
+
+running 1 test
+test owned_box_reassignment_and_aggregate_storage ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 104 filtered out; finished in 0.22s
+
+

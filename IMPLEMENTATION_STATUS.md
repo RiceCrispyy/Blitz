@@ -309,3 +309,6 @@ Compiler version remains 0.4.47; generic NLL fixed-point analysis incomplete.
 
 ## Verified loop synthetic-parent provenance increment (2026-12-03)
 Production: `src/ir.rs` loop predecessor origin gathering retains parent region metadata for synthetic aggregate alternatives and deduplicates identical origin triples. Safety: incompatible type/mutability is rejected. Regression: 59 library, 2 casts, 16 CLI, 2 compound, 7 differential, 2 graph, 105 inference, 2 IR, 22 native = 217 passing. Offline Cargo check and optimized release passed, binary version 0.4.47. Logs: `verification_logs/loop_synthetic_parent/`. Not a v0.4.48 release promotion.
+
+### Loop-header versus loop-exit reference origins (2026-12-03)
+Production `src/ir.rs` separates incoming/fallthrough/continue provenance (header) from break-only provenance (post-loop exit), while retaining all header origins at exit because the condition may become false. New unit test covers edge distinctions. Offline Cargo check, optimized release and all 218 regression tests passed; see `verification_logs/loop_edge_split/`. Package version remains 0.4.47; no general lifetime correctness claim.

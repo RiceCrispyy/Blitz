@@ -605,6 +605,46 @@ fn loop_predecessor_origins(
     Ok(origins)
 }
 
+
+// Distinguish the fixed-point loop-header inputs from values reaching the
+// post-loop exit. A continue edge feeds the header, while a break edge feeds
+// only the exit; values from the header can also exit through a false loop
+// condition. Keeping those transfers distinct prevents a break-only value
+// from feeding the next iteration's provenance analysis.
+#[derive(Default,Debug)]
+struct LoopReferenceOrigins {
+    header:Vec<(usize,Option<(String,bool)>,Option<usize>)>,
+    exit:Vec<(usize,Option<(String,bool)>,Option<usize>)>,
+}
+fn loop_reference_origin_edges(
+    name:&str,ty:Type,writable:bool,
+    incoming:&ReferenceState, fallthrough:Option<&ReferenceState>,
+    edges:&[(bool,ReferenceState)],
+)->Result<LoopReferenceOrigins,String>{
+    fn add(
+        result:&mut Vec<(usize,Option<(String,bool)>,Option<usize>)>,
+        name:&str,ty:Type,writable:bool,state:&ReferenceState,
+    )->Result<(),String>{
+        for origin in loop_predecessor_origins(name,ty,writable,&state.0,&state.1,&state.2)? {
+            if !result.contains(&origin){result.push(origin);}
+        }
+        Ok(())
+    }
+    let mut result=LoopReferenceOrigins::default();
+    add(&mut result.header,name,ty,writable,incoming)?;
+    if let Some(state)=fallthrough{add(&mut result.header,name,ty,writable,state)?;}
+    for (is_break,state) in edges {
+        if !is_break{add(&mut result.header,name,ty,writable,state)?;}
+    }
+    // A false condition can exit after zero or more backedges. The header
+    // already contains the conservative fixed-point union of those origins.
+    result.exit=result.header.clone();
+    for (is_break,state) in edges {
+        if *is_break{add(&mut result.exit,name,ty,writable,state)?;}
+    }
+    Ok(result)
+}
+
 impl Lowerer<'_> {
     // Expire ordinary reference loans at statement boundaries. Outer loans remain
     // live inside nested control flow; raw aliases stay lexical. Aggregate loans follow their owning binding.
@@ -1989,31 +2029,18 @@ impl Lowerer<'_> {
                     // reachable on an iteration's backedge. Keep runtime
                     // pointer values in their stable binding slots.
                     {
+                        let incoming=(incoming_refs,incoming_parents,incoming_offsets);
                         for name in self.mutable_reference_bindings.clone() {
-                            let Some(&(slot,ty,writable,_))=incoming_refs.get(&name) else {continue};
-                            let mut origins=Vec::new();
-                            // Continue edges can re-enter the header and break
-                            // edges can reach the post-loop join. Neither is
-                            // represented by the ordinary body fallthrough.
-                            let mut predecessors=vec![(&incoming_refs,&incoming_parents,&incoming_offsets)];
-                            // A fully terminating body has no fallthrough
-                            // predecessor. Its continue and break snapshots
-                            // above are the only reachable loop-edge values.
-                            if !returns {
-                                if let Some((ref refs,ref parents,ref offsets))=body_state {
-                                    predecessors.push((refs,parents,offsets));
-                                }
-                            }
-                            for (_,state) in &edge_states {
-                                predecessors.push((&state.0,&state.1,&state.2));
-                            }
-                            for (refs,parents,offsets) in predecessors {
-                                origins.extend(loop_predecessor_origins(&name,ty,writable,refs,parents,offsets)?);
-                            }
-                            // An origin may reach the join through multiple
-                            // predecessors or through a loop-backedge cycle.
-                            let mut seen=HashSet::new();
-                            origins.retain(|origin|seen.insert(origin.clone()));
+                            let Some(&(slot,ty,writable,_))=incoming.0.get(&name) else {continue};
+                            // Fallthrough and continue edges feed the header;
+                            // only break edges feed the exit directly. A later
+                            // false condition lets header origins reach exit.
+                            let joined=loop_reference_origin_edges(
+                                &name,ty,writable,&incoming,
+                                if returns {None}else{body_state.as_ref()},
+                                &edge_states,
+                            )?;
+                            let origins=joined.exit;
                             if let Some((first,_,_))=origins.first(){self.references.insert(name.clone(),(slot,ty,writable,*first));}
                             self.reborrows.remove(&name);
                             self.heap_field_loans.remove(&name);
@@ -2613,6 +2640,28 @@ mod synthetic_loan_owner_tests {
 mod loop_loan_edge_tests {
     use super::{loan_loop_edges,loop_carried_origin_closure, Expr, Stmt};
     use std::collections::{HashMap,HashSet};
+
+    #[test]
+    fn loop_break_origins_do_not_flow_back_to_header() {
+        use super::{loop_reference_origin_edges,ReferenceState,Type};
+        fn state(origin:usize)->ReferenceState {
+            let mut refs=HashMap::new();
+            refs.insert("carried".into(),(5,Type::I32,false,origin));
+            (refs,HashMap::new(),HashMap::new())
+        }
+        let incoming=state(11);
+        let edges=vec![(false,state(13)),(true,state(17))];
+        let joined=loop_reference_origin_edges("carried",Type::I32,false,&incoming,None,&edges).unwrap();
+        assert_eq!(joined.header.len(),2);
+        assert!(joined.header.iter().any(|entry|entry.0==11));
+        assert!(joined.header.iter().any(|entry|entry.0==13));
+        assert!(!joined.header.iter().any(|entry|entry.0==17));
+        assert_eq!(joined.exit.len(),3);
+        assert!(joined.exit.iter().any(|entry|entry.0==17));
+        let joined=loop_reference_origin_edges("carried",Type::I32,false,&incoming,Some(&state(19)),&edges).unwrap();
+        assert!(joined.header.iter().any(|entry|entry.0==19));
+        assert_eq!(joined.exit.len(),4);
+    }
 
     #[test]
     fn loop_join_retains_synthetic_alternative_parent_and_deduplicates() {

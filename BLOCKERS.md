@@ -195,3 +195,6 @@ implemented. Windows native execution remains unverified.
 
 ## Outstanding after synthetic-parent loop join (2026-12-03)
 The loop join still conservatively combines zero-iteration, fallthrough, continue and break origins; preserving synthetic parent region relationships does not constitute a complete fixed-point loop value/lifetime solver. Windows native execution is unverified. Release metadata stays at 0.4.47 pending broader acceptance.
+
+### Remaining after loop-edge partition (2026-12-03)
+Loop-origin partitions avoid injecting break-only origins into a subsequent iteration's header summary, but cannot yet compute precise per-iteration reference-value kills/gens or full non-lexical lifetime convergence. Windows native execution still unverified; Linux x86-64 tested. No release promotion.

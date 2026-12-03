@@ -206,3 +206,6 @@ Remaining work: fine-grained edge-specific reachability for `break`/`continue` a
 
 ## Latest implemented step and next action (2026-12-03)
 Implemented synthetic aggregate alternative parent preservation at loop joins with deterministic duplicate elimination by origin tuple. Verified all nine suites and optimized release. Next: add explicit separate header-backedge and post-loop exit origin convergence, including nested aggregate projected references, with positive/negative rustc tests. Retain conservative guards until a proved path-sensitive solution exists.
+
+### Next implementation after loop-edge partition
+Replace conservative loop-header summary with explicit fixed-point transfer functions for mutable reference values, preserving per-edge parent and projected byte-range provenance. Include positive and negative rustc comparison and both native optimization settings; keep version 0.4.47 until wider milestone acceptance.

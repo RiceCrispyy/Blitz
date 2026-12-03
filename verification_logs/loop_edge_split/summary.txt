@@ -1,0 +1,19 @@
+Blitz loop header/exit provenance separation verification, 2026-12-03
+Baseline: ed471b9
+Production source: src/ir.rs
+Cargo check --locked --offline: PASS
+Library: 60/60
+casts: 2/2
+cli: 16/16
+compound: 2/2
+differential: 7/7
+graph: 2/2
+inference: 105/105 (five bounded independent batches)
+ir: 2/2
+native: 22/22
+Total 218/218
+Targeted loop terminal-edge native/rustc regression: PASS
+Cargo build --locked --offline --release: PASS
+Executable version: blitz 0.4.47
+Platform: Linux x86-64; Windows native execution not verified
+Scope: explicit separate header and post-loop exit origin sets. Header contains incoming, fallthrough, continue; exit contains header plus break. This is a conservative fixed-point approximation, not complete non-lexical lifetime analysis.
