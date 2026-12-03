@@ -103,3 +103,9 @@ nine regression suites (168/168), `cargo build --release --locked --offline`,
 and executable version `blitz 0.4.47` passed. Logs:
 `verification/byte-layout-descriptor/`. The combined regression invocation
 timed out during graph; graph and remaining suites passed independently.
+
+## Declaration-order natural-byte validation (2026-12-03)
+
+`src/ir.rs` now derives an additional natural-byte record descriptor from the frontend's **ordered** record field declarations, recursively preserving nested declaration order, natural scalar alignment, and trailing padding. The descriptor is checked in the production `compile_source` record-validation path alongside the established lexical scalar-slot representation. Three new library tests cover nonalphabetical declaration order, nested padding, recursive and duplicate record rejection, and successful source compilation through the production path.
+
+This increment **does not change runtime record loads/stores, scalar-slot ordering, representation attributes or external ABI**. It is preparation for an explicitly tested byte-addressed lowering migration, not `repr(C)` support. Offline Cargo check passed, all nine regression suites passed (171/171, including a serial rerun of inference after an unrelated generated-executable ETXTBSY collision), and optimized release build passed. Executable still reports `blitz 0.4.47`. Logs: `verification/declaration-order-byte-layout/`.

@@ -1,0 +1,19 @@
+Baseline: 8eff8d6
+Feature: declaration-order natural-byte record layout validation
+cargo check --locked --offline: PASS
+cargo test --lib: 42 passed
+cargo test --test casts: 2 passed
+cargo test --test cli: 16 passed
+cargo test --test compound: 2 passed
+cargo test --test differential: 7 passed
+cargo test --test graph: 2 passed
+cargo test --test inference -- --test-threads=1: 76 passed
+cargo test --test ir: 2 passed
+cargo test --test native: 22 passed
+Total: 171 passed, 0 failed (all suites)
+Initial parallel inference run: 75 passed, 1 ETXTBSY runtime harness collision; rerun serial: PASS
+cargo build --locked --offline --release: PASS
+Executable version: blitz 0.4.47
+Windows native runtime: NOT TESTED
+ARM64: maintenance-only, existing native suite includes legacy checks
+External repr/ABI: NOT IMPLEMENTED

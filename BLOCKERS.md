@@ -58,3 +58,7 @@ information, so their canonical alphabetical offsets are **not** Rust ABI offset
 Do not emit those byte offsets in ELF/COFF or FFI code until source ordering,
 repr semantics, and end-to-end native behavioral verification are implemented.
 The current eight-byte-slot representation remains verified and unchanged.
+
+## Declaration-order layout follow-up
+
+Source-order natural-byte layout is now validated in compilation but is not yet emitted as a runtime representation. `repr(C)` parsing, target ABI selection, byte-addressed struct loads/stores, and verified ELF/COFF interop remain outstanding. Internal scalar-slot lowering intentionally remains unchanged; no Windows native testing was performed. Parallel test execution occasionally produces `ETXTBSY` from concurrently written test executables; serial inference passed.

@@ -191,6 +191,59 @@ fn record_byte_layout(name:&str,records:&HashMap<String,HashMap<String,Type>>)->
     if leaves.len()>256{return Err("aggregate exceeds 256 slots".into());}
     Ok(RecordByteLayout{leaves,size,align})
 }
+// Byte-layout validation in source field declaration order. This descriptor is
+// intentionally separate from the internal register-slot ABI, whose ordering
+// remains unchanged until byte-addressed aggregate lowering is implemented.
+fn declared_record_byte_layout(name:&str,raw:&HashMap<String,Vec<(String,String)>>)->Result<RecordByteLayout,String>{
+    fn walk(name:&str,raw:&HashMap<String,Vec<(String,String)>>,prefix:&str,base:usize,
+        active:&mut HashSet<String>,leaves:&mut HashMap<String,(usize,Type)>)->Result<(usize,usize),String>{
+        if !active.insert(name.into()){return Err("recursive record definition".into());}
+        let fields=raw.get(name).ok_or("unknown record declaration")?;
+        if fields.is_empty(){return Err("empty record declaration".into());}
+        let mut cursor=base;
+        let mut alignment=1usize;
+        let mut seen=HashSet::new();
+        for (field,ty) in fields {
+            if !seen.insert(field)||field.is_empty()||field.contains('.') {return Err("duplicate or invalid record field".into());}
+            let path=if prefix.is_empty(){field.clone()}else{format!("{prefix}.{field}")};
+            if raw.contains_key(ty) {
+                // The field's own alignment must be determined independently
+                // of its offset, including for multiply nested structures.
+                let nested_align=declared_record_alignment(ty,raw,&mut HashSet::new())?;
+                cursor=align_storage(cursor,nested_align)?;
+                let (end,got_align)=walk(ty,raw,&path,cursor,active,leaves)?;
+                cursor=end;
+                alignment=alignment.max(got_align);
+            }else{
+                let scalar=Type::parse(ty)?;
+                let (size,align)=scalar_byte_layout(scalar)?;
+                cursor=align_storage(cursor,align)?;
+                if leaves.insert(path,(cursor,scalar)).is_some(){return Err("duplicate record leaf".into());}
+                cursor=cursor.checked_add(size).ok_or("aggregate byte layout overflow")?;
+                alignment=alignment.max(align);
+            }
+            if leaves.len()>256{return Err("aggregate exceeds 256 slots".into());}
+        }
+        active.remove(name);
+        Ok((align_storage(cursor,alignment)?,alignment))
+    }
+    fn declared_record_alignment(name:&str,raw:&HashMap<String,Vec<(String,String)>>,
+        active:&mut HashSet<String>)->Result<usize,String>{
+        if !active.insert(name.into()){return Err("recursive record definition".into());}
+        let fields=raw.get(name).ok_or("unknown record declaration")?;
+        if fields.is_empty(){return Err("empty record declaration".into());}
+        let mut align=1;
+        for (_,ty) in fields {
+            align=align.max(if raw.contains_key(ty){declared_record_alignment(ty,raw,active)?}
+                else{scalar_byte_layout(Type::parse(ty)?)?.1});
+        }
+        active.remove(name);
+        Ok(align)
+    }
+    let mut leaves=HashMap::new();
+    let (size,align)=walk(name,raw,"",0,&mut HashSet::new(),&mut leaves)?;
+    Ok(RecordByteLayout{leaves,size,align})
+}
 fn record_leaf_layout(name:&str,records:&HashMap<String,HashMap<String,Type>>)->Result<HashMap<String,(usize,Type)>,String>{
     let layout=record_storage_layout(name,records)?;
     // Validate the future byte-addressed representation at the same boundary.
@@ -1613,7 +1666,7 @@ pub fn compile_source(source:&str)->Result<Module,String>{{let mut program=front
         active.remove(name);Ok(result)
     }
     let declarations:HashMap<String,HashMap<String,String>>=raw.iter().map(|(name,fields)|(name.clone(),fields.iter().cloned().collect())).collect();
-    let mut records=HashMap::new();for name in raw.keys(){records.insert(name.clone(),flatten(name,&raw,&mut HashSet::new())?);}
+    let mut records=HashMap::new();for name in raw.keys(){let flattened=flatten(name,&raw,&mut HashSet::new())?;let declared=declared_record_byte_layout(name,&raw)?;if declared.leaves.len()!=flattened.len()||declared.size>256*8{return Err("declared record byte layout mismatch".into());}records.insert(name.clone(),flattened);}
     lower_records(&program.functions,&records,&declarations,&statics)}}
 
 #[cfg(test)] mod tests {
@@ -1762,6 +1815,34 @@ mod record_storage_layout_tests {
         let trailing=record_byte_layout("Trailing",&records).unwrap();
         assert_eq!((trailing.size,trailing.align),(12,4));
         assert_eq!(trailing.leaves["b"].0,8);
+    }
+    #[test]
+    fn declaration_order_layout_keeps_nested_field_order_and_padding() {
+        let raw=HashMap::from([
+            ("Inner".into(),vec![("z".into(),"u8".into()),("a".into(),"i32".into())]),
+            ("Outer".into(),vec![("tail".into(),"u8".into()),("inner".into(),"Inner".into()),("first".into(),"i16".into())]),
+        ]);
+        let layout=declared_record_byte_layout("Outer",&raw).unwrap();
+        assert_eq!((layout.size,layout.align),(16,4));
+        assert_eq!(layout.leaves["tail"],(0,Type::U8));
+        assert_eq!(layout.leaves["inner.z"],(4,Type::U8));
+        assert_eq!(layout.leaves["inner.a"],(8,Type::I32));
+        assert_eq!(layout.leaves["first"],(12,Type::I16));
+    }
+    #[test]
+    fn declared_byte_layout_validation_is_used_by_compiler() {
+        let src="struct Inner { z:u8, a:i32 } struct Outer { tail:u8, inner:Inner, first:i16 } fn main()->i32 { let x=Outer { tail:1, inner:Inner { z:2, a:39 }, first:3 }; x.inner.a + x.first as i32 }";
+        assert!(compile_source(src).is_ok());
+    }
+    #[test]
+    fn declaration_order_layout_rejects_recursive_and_duplicate_records() {
+        let mut raw=HashMap::from([
+            ("A".into(),vec![("b".into(),"B".into())]),
+            ("B".into(),vec![("a".into(),"A".into())]),
+        ]);
+        assert!(declared_record_byte_layout("A",&raw).is_err());
+        raw.insert("A".into(),vec![("b".into(),"u8".into()),("b".into(),"i32".into())]);
+        assert!(declared_record_byte_layout("A",&raw).is_err());
     }
     #[test]
     fn byte_layout_rejects_invalid_nested_paths() {
