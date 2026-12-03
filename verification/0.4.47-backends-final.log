@@ -1,0 +1,32 @@
+   Compiling blitz v0.4.46 (/mnt/data/blitz)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.72s
+     Running tests/ir.rs (target/debug/deps/ir-04d0a85201b96ba6)
+
+running 2 tests
+test cli_lowers_forward_calls ... ok
+test cli_reports_semantic_error ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/native.rs (target/debug/deps/native-4e14ecd4092188e5)
+
+running 21 tests
+test aggregate_errors ... ok
+test ascending_array_layout ... ok
+test compact_stack_slots_and_indexed_access ... ok
+test conditional_execution_and_boolean_calls ... ok
+test conditional_statement_blocks ... ok
+test conditional_type_errors ... ok
+test independent_machine_code_execution ... ok
+test indexed_bounds_and_field_errors ... ok
+test indexed_write_errors ... ok
+test invalid_source_is_rejected ... ok
+test loop_transfers ... ok
+test memory_backed_arrays_and_mutable_fields ... ok
+test mutable_array_writes ... ok
+test mutable_loop_errors ... ok
+test mutable_loops_and_scope ... ok
+test native_real_elf_and_relocation ... ok
+test no_main_rejected_for_executable ... ok
+test register_allocation_pressure_and_abi ... ok
+test scalarized_aggregates ... 

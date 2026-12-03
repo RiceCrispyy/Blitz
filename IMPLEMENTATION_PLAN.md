@@ -1,0 +1,30 @@
+# Implementation plan
+
+## Completed milestone: 0.4.47 — static lifetimes and static storage
+
+- [x] Module-level scalar, float, and 128-bit compile-time constants and initializer validation.
+- [x] Genuine persistent scalar, wide and aggregate static storage with stable addresses, distinct identities, alignment and read-only mappings.
+- [x] Serialize records, arrays, multidimensional arrays and repeated elements using existing internal aggregate layout.
+- [x] Integrate scalar, wide and aggregate static reference returns, arguments, forwarding, reborrows and direct getter calls with provenance checking.
+- [x] Verify native x86-64, ARM64 VM/ELF, differential rustc cases, negative lifetime tests and static write protection.
+- [x] Run all existing suites in bounded batches (156/156 passing), offline optimized build and executable version check.
+
+## Next actionable milestone: 0.4.48 (development only)
+
+- [ ] Extend static provenance through richer nested expressions and reference-returning control flow without unsound lifetime upgrades.
+- [ ] Improve aggregate layout and address descriptors to enable safe nested projections and future packed layouts.
+- [ ] Add path-sensitive lifetime/borrow analysis and further cross-backend negative memory-safety tests.
+
+## Longer-term work
+
+- Packed/ABI-compatible memory layout, full ownership and lifetime semantics, generics, traits, standard library compatibility, compiler bootstrap and physical ARM64 hardware validation.
+
+Do not increment a milestone until its documented acceptance requirements are verified.
+
+## Recovery branch: outstanding before milestone advancement
+
+- [x] Restore newest actually available source (0.4.47 verified archive).
+- [x] Implement branch-sensitive scalar static-reference return lowering and add regression coverage (unverified).
+- [ ] Restore Rust toolchain; compile and run cross-backend tests; diagnose and fix any failures.
+- [ ] Retrieve and reconcile missing 0.4.48/0.4.49 updates if a newer checkpoint becomes accessible.
+- [ ] Complete and verify remaining static aggregate, wide-reference and path-sensitive ownership features before release promotion.

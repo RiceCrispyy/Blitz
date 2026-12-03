@@ -1,0 +1,63 @@
+//! Lower wide scalar operations to private two-word records and ordinary Blitz calls.
+use crate::frontend::{self,Expr,Stmt,Program};
+use std::collections::HashMap;
+type Types=HashMap<String,String>;
+fn wide(t:&str)->bool {matches!(t,"i128"|"u128")}
+fn repr(t:&str)->String {
+    if wide(t){format!("$wide_{t}")}
+    else if let Some(inner)=t.strip_prefix("&'static "){if wide(inner){format!("&'static {}",repr(inner))}else{t.into()}}
+    else if let Some(inner)=t.strip_prefix("&mut "){if wide(inner){format!("&mut {}",repr(inner))}else{t.into()}}
+    else if let Some(inner)=t.strip_prefix('&'){if wide(inner){format!("&{}",repr(inner))}else{t.into()}}
+    else{t.into()}
+}
+fn helper(t:&str,op:&str)->String{format!("$wide_{t}_{op}")}
+fn call(t:&str,op:&str,args:Vec<Expr>)->Expr{Expr::Call(helper(t,op),args)}
+fn lit(bits:u128,t:&str)->Expr{Expr::Record(repr(t),vec![("lo".into(),Expr::Integer(format!("{}u64",bits as u64))),("hi".into(),Expr::Integer(format!("{}u64",(bits>>64) as u64)))])}
+fn kind(e:&Expr,env:&Types,sigs:&HashMap<String,(Vec<String>,String)>)->Option<String>{use Expr::*;match e{Integer(n)=>["i128","u128","usize","isize","i64","u64","i32","u32","i16","u16","i8","u8"].iter().find(|t|n.ends_with(**t)).map(|t|t.to_string()),Name(n)=>env.get(n).cloned(),Call(n,_)=>sigs.get(n).map(|s|s.1.clone()),Cast(_,t)=>Some(t.clone()),Neg(a)|Not(a)=>kind(a,env,sigs),Deref(n)=>env.get(n).and_then(|t|t.strip_prefix("&mut ").or_else(||t.strip_prefix("&'static ")).or_else(||t.strip_prefix('&'))).map(str::to_string),Binary(_,a,b)=>kind(a,env,sigs).or_else(||kind(b,env,sigs)),If(_,a,b)=>kind(a,env,sigs).or_else(||kind(b,env,sigs)),Bool(_)|Compare(..)|Logical(..)=>Some("bool".into()),_=>None}}
+fn number(n:&str,t:&str,negative:bool)->Result<Expr,String>{let s=n.strip_suffix(t).unwrap_or(n);let (s,r)=if let Some(s)=s.strip_prefix("0x"){(s,16)}else if let Some(s)=s.strip_prefix("0b"){(s,2)}else if let Some(s)=s.strip_prefix("0o"){(s,8)}else{(s,10)};let x=u128::from_str_radix(&s.replace('_',""),r).map_err(|_|"invalid wide literal")?;if negative&&t=="u128"||t=="i128"&&x>i128::MAX as u128+u128::from(negative){return Err("wide literal out of range".into())}Ok(lit(if negative{x.wrapping_neg()}else{x},t))}
+fn expr(e:&mut Expr,expected:Option<&str>,env:&Types,sigs:&HashMap<String,(Vec<String>,String)>)->Result<(),String>{use Expr::*;let k=kind(e,env,sigs);if let (Some(a),Some(b))=(k.as_deref(),expected){if a!=b&&(wide(a)||wide(b)){return Err("mixed wide integer types".into())}}let t=k.as_deref().or(expected).unwrap_or("");match e{
+Integer(n) if wide(t)=>*e=number(n,t,false)?,
+Deref(n) if wide(t)=>{
+    *e=Expr::Record(repr(t),vec![("lo".into(),Expr::Field(n.clone(),"lo".into())),("hi".into(),Expr::Field(n.clone(),"hi".into()))]);
+},
+Neg(a) if wide(t)=>{if t=="u128"{return Err("unsigned negation".into())}if let Integer(n)=a.as_ref(){*e=number(n,t,true)?}else{expr(a,Some(t),env,sigs)?;*e=call(t,"sub",vec![lit(0,t),*a.clone()]);}},
+Not(a) if wide(t)=>{expr(a,Some(t),env,sigs)?;*e=call(t,"not",vec![*a.clone()]);},
+Binary(op,a,b) if wide(t)=>{let op=match op{'+'=>"add",'-'=>"sub",'*'=>"mul",'&'=>"and",'|'=>"or",'^'=>"xor",'/'=>"div",'%'=>"rem",'<'=>"shl",'>'=>"shr",_=>return Err("unsupported wide operator".into())};expr(a,Some(t),env,sigs)?;if matches!(op,"shl"|"shr"){let bt=kind(b,env,sigs).unwrap_or(t.into());if bt!=t{let mut v=Cast(b.clone(),t.into());expr(&mut v,Some(t),env,sigs)?;*b=Box::new(v);}else{expr(b,Some(t),env,sigs)?;}}else{expr(b,Some(t),env,sigs)?;}*e=call(t,op,vec![*a.clone(),*b.clone()]);},
+Compare(op,a,b)=>{let t=kind(a,env,sigs).or_else(||kind(b,env,sigs)).unwrap_or_default();if wide(&t){let op=match op.as_str(){"=="=>"eq","!="=>"ne","<"=>"lt",">"=>"gt","<="=>"le",">="=>"ge",_=>return Err("invalid wide comparison".into())};expr(a,Some(&t),env,sigs)?;expr(b,Some(&t),env,sigs)?;*e=call(&t,op,vec![*a.clone(),*b.clone()]);}else{expr(a,None,env,sigs)?;expr(b,None,env,sigs)?;}},
+Cast(a,target)=>{let src=kind(a,env,sigs).unwrap_or("i32".into());if wide(&src){expr(a,Some(&src),env,sigs)?;if wide(target){if &src!=target{*e=call(&src,"convert",vec![*a.clone()]);}else{*e=*a.clone();}}else{*a=Box::new(call(&src,"low",vec![*a.clone()]));}}else if wide(target){expr(a,None,env,sigs)?;let signed=src.starts_with('i');if !signed&&!src.starts_with('u')&&src!="bool"{return Err("unsupported wide cast".into())}let arg=Cast(a.clone(),if signed{"i64"}else{"u64"}.into());*e=call(target,if signed{"from_signed"}else{"from_unsigned"},vec![arg]);}else{expr(a,None,env,sigs)?;}},
+Call(n,args)=>{let sig=sigs.get(n);for (i,a) in args.iter_mut().enumerate(){expr(a,sig.and_then(|s|s.0.get(i)).map(String::as_str),env,sigs)?;}},
+If(c,a,b)=>{if wide(t){return Err("wide conditional expression not yet supported".into())}expr(c,None,env,sigs)?;expr(a,expected,env,sigs)?;expr(b,expected,env,sigs)?;},
+Binary(_,a,b)|Logical(_,a,b)=>{expr(a,None,env,sigs)?;expr(b,None,env,sigs)?;},Neg(a)|Not(a)|Repeat(a,_)=>expr(a,None,env,sigs)?,Array(v)|Index(_,v)=>{for a in v{expr(a,None,env,sigs)?;}},Record(_,v)=>{for (_,a) in v{expr(a,None,env,sigs)?;}},_=>{}}Ok(())}
+fn block(stmts:&mut [Stmt],env:&mut Types,sigs:&HashMap<String,(Vec<String>,String)>,result:&str)->Result<(),String>{use Stmt::*;for s in stmts{match s{Let(n,t,e)|LetMut(n,t,e)=>{let k=t.clone().or_else(||kind(e,env,sigs));expr(e,k.as_deref(),env,sigs)?;if let Some(k)=k{if repr(&k)!=k{*t=Some(repr(&k));}env.insert(n.clone(),k);}else{env.remove(n);}},DerefAssign(_,e)=>expr(e,None,env,sigs)?,Assign(n,e)=>expr(e,env.get(n).map(String::as_str),env,sigs)?,Compound(frontend::Expr::Name(n),op,e) if env.get(n).is_some_and(|t|wide(t))=>{let n=n.clone();let mut v=frontend::Expr::Binary(*op,Box::new(frontend::Expr::Name(n.clone())),Box::new(e.clone()));expr(&mut v,env.get(&n).map(String::as_str),env,sigs)?;*s=Assign(n,v);},Compound(a,_,b)=>{expr(a,None,env,sigs)?;expr(b,None,env,sigs)?;},Return(Some(e))=>expr(e,Some(result),env,sigs)?,Expr(e)|FieldAssign(_,_,e)=>expr(e,None,env,sigs)?,IndexAssign(_,v,e)=>{for a in v{expr(a,None,env,sigs)?;}expr(e,None,env,sigs)?;},While(c,b)=>{expr(c,None,env,sigs)?;block(b,&mut env.clone(),sigs,result)?;},If(c,a,b)=>{expr(c,None,env,sigs)?;block(a,&mut env.clone(),sigs,result)?;block(b,&mut env.clone(),sigs,result)?;},_=>{}}}Ok(())}
+pub fn lower(p:&mut Program)->Result<(),String>{let sigs:HashMap<_,_>=p.functions.iter().map(|f|(f.name.clone(),(f.params.iter().map(|(_,t)|t.clone()).collect(),f.result.clone().unwrap_or("()".into())))).collect();let before=format!("{p:?}");if !before.contains("128"){return Ok(())}for f in &mut p.functions{let mut env:Types=f.params.iter().cloned().collect();let result=f.result.clone().unwrap_or("()".into());block(&mut f.statements,&mut env,&sigs,&result)?;if let Some(e)=&mut f.tail{expr(e,Some(&result),&env,&sigs)?;}for (_,t) in &mut f.params{*t=repr(t);}if let Some(t)=&mut f.result{*t=repr(t);}}
+if before==format!("{p:?}"){return Ok(())}
+// Parse ordinary source helpers, then rename into an inaccessible compiler namespace.
+let mut source=String::new();for t in ["i128","u128"]{let r=format!("Wide{t}");let other=if t=="i128"{"u128"}else{"i128"};source+=&format!("struct {r} {{ lo:u64, hi:u64 }}\n");let prefix=format!("wide_{t}_");let high=if t=="i128"{"(a.hi as i64) < (b.hi as i64)"}else{"a.hi < b.hi"};for (op,body) in [("add",format!("let lo=a.lo+b.lo; let carry=if lo<a.lo {{1u64}}else{{0u64}}; {r}{{lo:lo,hi:a.hi+b.hi+carry}}")),("sub",format!("let borrow=if a.lo<b.lo {{1u64}}else{{0u64}}; {r}{{lo:a.lo-b.lo,hi:a.hi-b.hi-borrow}}")),("and",format!("{r}{{lo:a.lo&b.lo,hi:a.hi&b.hi}}")),("or",format!("{r}{{lo:a.lo|b.lo,hi:a.hi|b.hi}}")),("xor",format!("{r}{{lo:a.lo^b.lo,hi:a.hi^b.hi}}")),("mul",format!("let x=a.lo&4294967295u64;let y=a.lo>>32u64;let z=b.lo&4294967295u64;let w=b.lo>>32u64;let p=x*z;let q=y*z+(p>>32u64);let s=x*w+(q&4294967295u64);{r}{{lo:a.lo*b.lo,hi:a.hi*b.lo+a.lo*b.hi+y*w+(q>>32u64)+(s>>32u64)}}"))]{source+=&format!("fn {prefix}{op}(a:{r},b:{r})->{r}{{{body}}}\n");}source+=&format!("fn {prefix}not(a:{r})->{r}{{{r}{{lo:!a.lo,hi:!a.hi}}}} fn {prefix}low(a:{r})->u64{{a.lo}} fn {prefix}from_signed(a:i64)->{r}{{{r}{{lo:a as u64,hi:if a<0i64{{18446744073709551615u64}}else{{0u64}}}}}} fn {prefix}from_unsigned(a:u64)->{r}{{{r}{{lo:a,hi:0u64}}}} fn {prefix}convert(a:{r})->Wide{other}{{Wide{other}{{lo:a.lo,hi:a.hi}}}} fn {prefix}eq(a:{r},b:{r})->bool{{a.hi==b.hi && a.lo==b.lo}} fn {prefix}lt(a:{r},b:{r})->bool{{{high} || (a.hi==b.hi && a.lo<b.lo)}} fn {prefix}ne(a:{r},b:{r})->bool{{!{prefix}eq(a,b)}} fn {prefix}gt(a:{r},b:{r})->bool{{{prefix}lt(b,a)}} fn {prefix}le(a:{r},b:{r})->bool{{!{prefix}lt(b,a)}} fn {prefix}ge(a:{r},b:{r})->bool{{!{prefix}lt(a,b)}}\n");}
+// Shift counts are checked before any machine-width shifts. Division is binary long division.
+for t in ["i128","u128"] {let r=format!("Wide{t}");let p=format!("wide_{t}_");let high=if t=="i128"{"((a.hi as i64)>>n) as u64"}else{"a.hi>>n"};let high2=if t=="i128"{"((a.hi as i64)>>(n-64u64)) as u64"}else{"a.hi>>(n-64u64)"};let fill=if t=="i128"{"((a.hi as i64)>>63i64) as u64"}else{"0u64"};
+source+=&format!("fn {p}shl(a:{r},b:{r})->{r}{{let n=b.lo;if b.hi!=0u64 || n>=128u64 {{let trap=1u64/(b.hi-b.hi);return {r}{{lo:trap,hi:0u64}};}}if n==0u64{{return a;}}if n>=64u64{{return {r}{{lo:0u64,hi:a.lo<<(n-64u64)}};}} {r}{{lo:a.lo<<n,hi:(a.hi<<n)|(a.lo>>(64u64-n))}}}}\n");
+// Existing scalar shifts require equal operand types; signed high word uses signed count.
+let high=high.replace(">>n)",">>(n as i64))");let high2=high2.replace(">>(n-64u64))",">>((n-64u64) as i64))");
+source+=&format!("fn {p}shr(a:{r},b:{r})->{r}{{let n=b.lo;if b.hi!=0u64 || n>=128u64{{let trap=1u64/(b.hi-b.hi);return {r}{{lo:trap,hi:0u64}};}}if n==0u64{{return a;}}if n>=64u64{{return {r}{{lo:{high2},hi:{fill}}};}} {r}{{lo:(a.lo>>n)|(a.hi<<(64u64-n)),hi:{high}}}}}\n");
+}
+source+=r#"
+fn wide_u128_divrem(a:Wideu128,b:Wideu128,want_rem:bool)->Wideu128 {
+ if b.hi==0u64 && b.lo==0u64 {let trap=1u64/b.lo;return Wideu128{lo:trap,hi:0u64};}
+ let mut q=Wideu128{lo:0u64,hi:0u64}; let mut r=Wideu128{lo:0u64,hi:0u64};let mut x=a;let mut n=128u64;
+ while n>0u64 {let bit=x.hi>>63u64;let carry=r.hi>>63u64; r=Wideu128{lo:(r.lo<<1u64)|bit,hi:(r.hi<<1u64)|(r.lo>>63u64)};x=Wideu128{lo:x.lo<<1u64,hi:(x.hi<<1u64)|(x.lo>>63u64)};q=Wideu128{lo:q.lo<<1u64,hi:(q.hi<<1u64)|(q.lo>>63u64)};
+ if carry!=0u64 || !wide_u128_lt(r,b){r=wide_u128_sub(r,b);q.lo=q.lo|1u64;}n-=1u64;}
+ if want_rem{return r;} q
+}
+fn wide_u128_div(a:Wideu128,b:Wideu128)->Wideu128{wide_u128_divrem(a,b,false)}
+fn wide_u128_rem(a:Wideu128,b:Wideu128)->Wideu128{wide_u128_divrem(a,b,true)}
+fn wide_i128_divrem(a:Widei128,b:Widei128,want_rem:bool)->Widei128{
+ if a.hi==9223372036854775808u64 && a.lo==0u64 && b.hi==18446744073709551615u64 && b.lo==18446744073709551615u64 {let trap=1u64/a.lo;return Widei128{lo:trap,hi:0u64};}
+ let an=(a.hi as i64)<0i64;let bn=(b.hi as i64)<0i64;let mut x=wide_i128_convert(a);let mut y=wide_i128_convert(b);let zero=Wideu128{lo:0u64,hi:0u64};if an{x=wide_u128_sub(zero,x);}if bn{y=wide_u128_sub(zero,y);}let mut z=wide_u128_divrem(x,y,want_rem);if (want_rem && an) || (!want_rem && an!=bn){z=wide_u128_sub(zero,z);}wide_u128_convert(z)
+}
+fn wide_i128_div(a:Widei128,b:Widei128)->Widei128{wide_i128_divrem(a,b,false)}
+fn wide_i128_rem(a:Widei128,b:Widei128)->Widei128{wide_i128_divrem(a,b,true)}
+"#;
+let mut helpers=frontend::parse_program(&source)?; // names are private after parsing
+fn rename(e:&mut Expr){use Expr::*;match e{Call(n,v)=>{if n.starts_with("wide_"){*n=format!("${n}");}for a in v{rename(a);}},Record(n,v)=>{if let Some(t)=n.strip_prefix("Wide"){*n=repr(t);}for (_,a) in v{rename(a);}},Binary(_,a,b)|Compare(_,a,b)|Logical(_,a,b)=>{rename(a);rename(b);},If(c,a,b)=>{rename(c);rename(a);rename(b);},Neg(a)|Not(a)|Cast(a,_)=>rename(a),_=>{}}}
+fn rename_stmt(s:&mut Stmt){match s{Stmt::Let(_,_,e)|Stmt::LetMut(_,_,e)|Stmt::Assign(_,e)|Stmt::DerefAssign(_,e)|Stmt::FieldAssign(_,_,e)|Stmt::Return(Some(e))|Stmt::Expr(e)=>rename(e),Stmt::Compound(a,_,b)=>{rename(a);rename(b);},Stmt::If(c,a,b)=>{rename(c);for s in a.iter_mut().chain(b){rename_stmt(s);}},Stmt::While(c,b)=>{rename(c);for s in b{rename_stmt(s);}},_=>{}}}
+for r in &mut helpers.records{r.name=repr(r.name.strip_prefix("Wide").unwrap());}for f in &mut helpers.functions{f.name=format!("${}",f.name);for (_,t) in &mut f.params{if let Some(s)=t.strip_prefix("Wide"){*t=repr(s);}}if let Some(t)=&mut f.result{if let Some(s)=t.strip_prefix("Wide"){*t=repr(s);}}for s in &mut f.statements{rename_stmt(s);}if let Some(e)=&mut f.tail{rename(e);}}p.records.extend(helpers.records);p.functions.extend(helpers.functions);Ok(())}

@@ -1,0 +1,15 @@
+Recovery date: 2026-12-03
+Recovered: blitz-v0.4.47.zip (release), blitz-v0.4.47-development-checkpoint.zip (older)
+Chosen baseline: blitz-v0.4.47.zip
+Cargo.toml baseline version: 0.4.47
+Changed: src/ir.rs, tests/native.rs, tests/inference.rs
+Attempted: cargo check --offline
+Result: bash: cargo: command not found (exit 127)
+Toolchain probe: neither rustc nor cargo executable found via PATH or filesystem search
+NOTE: Compiler and runtime tests NOT RUN for this patch. Historical v0.4.47 logs in archive are not evidence of patch verification.
+Static source consistency checks (not compilation):
+implementation present: PASS
+return path connected: PASS
+both branches checked: PASS
+version unchanged: PASS
+AGENTS preserved: PASS

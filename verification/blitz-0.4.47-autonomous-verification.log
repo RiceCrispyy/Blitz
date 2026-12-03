@@ -1,0 +1,158 @@
+   Compiling blitz v0.4.46 (/mnt/data/blitz)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.24s
+     Running unittests src/lib.rs (target/debug/deps/blitz-7b702683ba33a34a)
+
+running 35 tests
+test arm64::tests::arithmetic ... ok
+test arm64::tests::branches ... ok
+test arm64::tests::data_segments ... ok
+test arm64::tests::guest_write ... ok
+test arm64::tests::memory_bounds ... ok
+test arm64::tests::rejects ... ok
+test arm64::tests::relocated_elf ... ok
+test arm_codegen::arm_elf_executable ... ok
+test arm_codegen::arm_elf_object ... ok
+test arm_codegen::tests::control_flow_and_division ... ok
+test arm_codegen::tests::dynamic_arrays ... ok
+test arm_codegen::tests::known_encoding ... ok
+test arm_codegen::tests::leaf_arithmetic ... ok
+test arm_codegen::tests::rejects_unsupported ... ok
+test arm_codegen::tests::stack_calls ... ok
+test arm_codegen::unsigned_division_traps_and_elf ... ok
+test arm_codegen::wide_division_traps_and_arithmetic ... ok
+test discovery::tests::ambiguous_syntax_rejected ... ok
+test discovery::tests::escaped_space ... ok
+test frontend::tests::comments_calls ... ok
+test frontend::tests::invalid ... ok
+test frontend::tests::precedence ... ok
+test ir::tests::accept_unit_and_forward_calls ... ok
+test ir::tests::integer_spellings ... ok
+test ir::tests::lowering_calls_and_precedence ... ok
+test ir::tests::reject_bad_programs ... ok
+test ir::unsigned_tests::unsigned_ranges_and_backend_guards ... ok
+test ir::usize_tests::pointer_sized_type_is_distinct_and_folds ... ok
+test ir::wide_tests::wide_ir_preserves_values_and_rejects_narrow_codegen ... ok
+test native::tests::elf_headers_and_relocations ... ok
+test native::tests::reject_undefined_external ... ok
+test optimizer::tests::fold_and_remove_dead ... ok
+test optimizer::tests::retain_calls_and_trapping_division ... ok
+test optimizer::tests::unsigned_folding_and_traps ... ok
+test optimizer::tests::wide_folding_and_traps ... ok
+
+test result: ok. 35 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src/main.rs (target/debug/deps/blitz-cbedb56fe66062af)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/casts.rs (target/debug/deps/casts-181b945560d44e22)
+
+running 2 tests
+test all_integer_casts_against_rustc ... ok
+test cast_folding_and_precedence ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.34s
+
+     Running tests/cli.rs (target/debug/deps/cli-f542b84ffb4cdce3)
+
+running 16 tests
+test automatic_backend_and_host_dispatch ... ok
+test automatic_dependencies_and_path_changes ... ok
+test automatic_run_cache ... ok
+test backend_selection_and_probe ... ok
+test compiles_native_program ... ok
+test doctor_reports_healthy_and_missing_tools ... usage: blitz doctor
+ok
+test explicit_cache_reuses_and_invalidates ... ok
+test friendly_file_build_modes ... ok
+test friendly_run_and_release ... ok
+test included_source_and_bytes ... ok
+test package_custom_names ... ok
+test package_resources ... ok
+test package_strip ... ok
+test rejects_unknown_command ... blitz: unknown command; see --help
+ok
+test release_packaging ... ok
+test version ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.57s
+
+     Running tests/compound.rs (target/debug/deps/compound-cb566fe05c516774)
+
+running 2 tests
+test compound_differential ... ok
+test compound_rejections_and_single_index ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 17.96s
+
+     Running tests/differential.rs (target/debug/deps/differential-5e75295c9e7056e5)
+
+running 7 tests
+test bitwise_matches_rustc ... ok
+test dynamic_usize_arrays_match_rustc ... ok
+test full_width_rust_semantics ... ok
+test shared_rust_semantics ... ok
+test shifts_match_rustc_and_trap_invalid_counts ... ok
+test signed_wide_x86_matches_rustc ... warning: unused variable: `b`
+ --> /tmp/blitz-i64-15093/case.rs:1:17
+  |
+1 | fn helper(a:i64,b:i32,c:i64,d:i32,e:i64,f:i64)->i64{a+c+e+f} fn answer(x:i64)->i64{let mut y=x*4294967296i64; if x<0i64 {y=y/3i64;} else ...
+  |                 ^ help: if this is intentional, prefix it with an underscore: `_b`
+  |
+  = note: `#[warn(unused_variables)]` on by default
+
+warning: unused variable: `d`
+ --> /tmp/blitz-i64-15093/case.rs:1:29
+  |
+1 | fn helper(a:i64,b:i32,c:i64,d:i32,e:i64,f:i64)->i64{a+c+e+f} fn answer(x:i64)->i64{let mut y=x*4294967296i64; if x<0i64 {y=y/3i64;} else ...
+  |                             ^ help: if this is intentional, prefix it with an underscore: `_d`
+
+warning: 2 warnings emitted
+
+ok
+test unsigned_x86_matches_rustc ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.69s
+
+     Running tests/graph.rs (target/debug/deps/graph-288d8ab2e93326ec)
+
+running 2 tests
+test parallel_and_serial_share_cache ... ok
+test selective_rebuild ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.15s
+
+     Running tests/inference.rs (target/debug/deps/inference-17d1acc3a6998a0d)
+
+running 62 tests
+test aggregate_backward_constraints ... ok
+test aggregate_reborrowing_and_last_use ... ok
+test aggregate_reference_parameters ... warning: field `b` is never read
+ --> /tmp/blitz-aggregate-param-16399/ref.rs:1:19
+  |
+1 | struct Pair{a:i32,b:i32} fn update(p:&mut Pair,v:&mut [i32;2]){p.a+=2;v[1]+=4;} fn forward(p:&mut Pair,v:&mut [i32;2]){update(p,v);} fn r...
+  |        ----       ^
+  |        |
+  |        field in this struct
+  |
+  = note: `#[warn(dead_code)]` on by default
+
+warning: 1 warning emitted
+
+ok
+test aggregate_reference_returns ... warning: field `b` is never read
+ --> /tmp/blitz-aggregate-return-16399/ref.rs:1:19
+  |
+1 | struct Pair{a:i32,b:i32} fn update(p:&mut Pair)->&mut Pair{p.a+=2;p} fn array(v:&[i32;2])->&[i32;2]{return v;} fn answer()->i32{let mut p...
+  |        ----       ^
+  |        |
+  |        field in this struct
+  |
+  = note: `#[warn(dead_code)]` on by default
+
+warning: 1 warning emitted
+
+ok
+test aggregate_region_unions ... 
