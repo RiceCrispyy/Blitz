@@ -1,2 +1,2 @@
-+ cargo --version 
++ cargo --version
 scripts/verify-recovery.sh: line 10: cargo: command not found

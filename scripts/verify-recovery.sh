@@ -7,7 +7,7 @@ mkdir -p "$logs"
 run() {
     local name="$1"; shift
     printf '\n== %s ==\n' "$name"
-    { printf '+ '; printf '%q ' "$@"; printf '\n'; "$@"; } 2>&1 | tee "$logs/$name.log"
+    { printf '+'; printf ' %q' "$@"; printf '\n'; "$@"; } 2>&1 | tee "$logs/$name.log"
 }
 if [[ -f "$HOME/.cargo/env" ]]; then source "$HOME/.cargo/env"; fi
 if [[ -d /tmp/blitz-toolchain/bin ]]; then export PATH="/tmp/blitz-toolchain/bin:$PATH"; fi
