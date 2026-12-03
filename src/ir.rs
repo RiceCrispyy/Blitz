@@ -665,6 +665,7 @@ impl Lowerer<'_> {
             Expr::Name(n) => self.variables.get(n).map(|v|v.1),
             Expr::Field(n,f) => match self.aggregates.get(n).or_else(||self.aggregate_refs.get(n)).or_else(||self.box_layouts.get(n))? { Aggregate::Record(fields,_,_)=>fields.get(f).map(|v|v.1), _=>None },
             Expr::Index(n,_) => match self.aggregates.get(n).or_else(||self.aggregate_refs.get(n)).or_else(||self.box_layouts.get(n))? { Aggregate::Array(v,_,_)=>v.first().map(|v|v.1), _=>None },
+            Expr::Call(n,_) if n.starts_with("$deref_call$") => self.static_returns.get(n.trim_start_matches("$deref_call$")).copied(),
             Expr::Call(n,_) => heap_signature(n).map(|s|s.1).or_else(||self.signatures.get(n).map(|v|v.1)),
             Expr::Cast(_,t) => Type::parse(t).ok(),
             Expr::Neg(v)|Expr::Not(v) => self.hint(v),
@@ -709,6 +710,16 @@ impl Lowerer<'_> {
         match expr {
             Expr::Borrow(..)=>Err("reference creation requires a local let binding".into()),
             Expr::Deref(n)=>{if let Some((pointer,ty,_))=self.box_binding(n){if ty==Type::Unit{return Err("whole aggregate Box dereference unsupported".into());}self.check_borrow_access(pointer,false)?;let id=self.assign();self.operations.push(Op::IndirectLoad{id,pointer,ty});return Ok((id,ty));}self.check_reference_access(n,false)?;let (pointer,ty,_,_)=self.deref_binding(n).copied().ok_or("unknown local reference or raw pointer dereference outside unsafe")?;if ty==Type::Unit{return Err("wide raw pointer dereference requires typed wide lowering".into());}let id=self.assign();self.operations.push(Op::IndirectLoad{id,pointer,ty});Ok((id,ty))},
+            Expr::Call(n,args) if n.starts_with("$deref_call$") => {
+                let callee=n.trim_start_matches("$deref_call$");
+                let ty=*self.static_returns.get(callee).ok_or("direct call dereference requires proven static scalar reference return")?;
+                let inputs=self.call_inputs(callee,args)?;
+                let pointer=self.assign();
+                self.operations.push(Op::Call{id:Some(pointer),name:callee.into(),args:inputs});
+                let id=self.assign();
+                self.operations.push(Op::IndirectLoad{id,pointer,ty});
+                Ok((id,ty))
+            },
             Expr::Cast(v,t)=>{if let Some((pointer,_))=self.raw_value(v){if t!="usize"{return Err("raw pointer address cast requires usize".into());}return Ok((pointer,Type::Usize));}let (value,from)=self.expression(v)?;let to=Type::parse(t)?;if matches!(from,Type::Bool|Type::Unit)||matches!(to,Type::Bool|Type::Unit){return Err(err("cast requires integer types".into()));}let id=self.assign();self.operations.push(Op::Cast{id,value,from,to,raw:false});Ok((id,to))},
             Expr::Field(n,f)=>{let (slot,ty,mutable)=match self.aggregates.get(n){Some(Aggregate::Record(fields,m,_))=>{let (slot,ty)=fields.get(f).copied().ok_or_else(||err(format!("unknown field '{f}'")))?;(slot,ty,*m)},_=>return Err(err(format!("'{n}' is not a record")))};self.check_borrow_access(slot,false)?;if mutable{let id=self.assign();self.operations.push(Op::Copy{id,value:slot});Ok((id,ty))}else{Ok((slot,ty))}},
             Expr::Index(n,i)=>{let (slot,ty,indexed)=self.array_place(n,i,false)?;if indexed.is_some(){Ok((slot,ty))}else{let id=self.assign();self.operations.push(Op::Copy{id,value:slot});Ok((id,ty))}},

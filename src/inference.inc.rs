@@ -28,6 +28,7 @@ impl Inference<'_> {
             Expr::Logical(_,a,b)=>{for v in [a,b]{let x=self.expr(v)?;self.anchor(x,Type::Bool)?;}self.anchor(n,Type::Bool)?;},
             Expr::If(c,a,b)=>{let c=self.expr(c)?;self.anchor(c,Type::Bool)?;let a=self.expr(a)?;let b=self.expr(b)?;self.join(n,a)?;self.join(n,b)?;},
             Expr::Cast(v,t)=>{self.expr(v)?;self.anchor(n,Type::parse(t)?)?;},
+            Expr::Call(s,args) if s.starts_with("$deref_call$")=>{let callee=s.trim_start_matches("$deref_call$");let sig=self.signatures.get(callee).cloned();for (i,v) in args.iter().enumerate(){let a=self.expr(v)?;if let Some(t)=sig.as_ref().and_then(|s|s.0.get(i)){self.anchor(a,*t)?;}}if let Some((_,t))=sig{self.anchor(n,t)?;}},
             Expr::Call(s,args) if s=="$box_new"=>{if args.len()!=1{return Err("Box::new expects one value".into());}let a=self.expr(&args[0])?;self.join(n,a)?;},
             Expr::Call(s,args) if s.starts_with("$heap$")=>{let (params,result)=heap_signature(s).ok_or("unknown heap intrinsic")?;if args.len()!=params.len(){return Err("heap intrinsic argument count mismatch".into());}for (v,t) in args.iter().zip(params){let a=self.expr(v)?;self.anchor(a,*t)?;}self.anchor(n,result)?;},
             Expr::Call(s,args) if s.starts_with("$pointer_")=>{let a=self.expr(&args[0])?;self.join(n,a)?;let b=self.expr(&args[1])?;self.anchor(b,if s=="$pointer_offset"{Type::Isize}else{Type::Usize})?;},

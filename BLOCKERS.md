@@ -31,3 +31,6 @@ No new external blocker. Direct dereferencing of function call results remains u
 
 ## 2026-12-03 validation notes
 No blocker for Linux offline compilation. The umbrella `cargo test` command timed out in this environment and the parallel inference run encountered an OS `ETXTBSY` race when launching a generated test binary. Serial inference succeeded (71/71); native, differential, and IR suites passed individually. Windows execution remains unavailable and unverified.
+
+## Direct call dereference boundary (2026-12-03)
+`*f(args)` is supported only when `f` has a proven immutable `'static` scalar-reference return. General returned-reference lifetime constraints and wide aggregate dereference need explicit region/memory representation before enabling. Windows native runtime validation remains unavailable; this incremental acceptance uses Linux x86-64 and rustc differential execution. ARM64 is in preservation-only mode per owner directive. No toolchain blocker remains.

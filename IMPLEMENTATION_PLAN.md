@@ -56,3 +56,6 @@ Do not increment a milestone until its documented acceptance requirements are ve
 - [x] Use checked static subarray arithmetic; restore static provenance with nested block reference state.
 - [x] Add cross-backend and rustc positives plus lifetime/bounds negatives; verify full regression and optimized build.
 - [ ] Extend wide frontend reference-kind inference; recursively nested record layouts and safe shorter-lived joins.
+
+## Next dependency after direct static-reference call dereference
+Implement non-static call-result dereferencing only after deriving and validating the returned borrow region from actual arguments (including mutable/shared access checks); avoid treating the return address as universally static. Then extend aggregate layout descriptors for recursively nested records and projections without duplicating Linux and Windows frontends. Preserve existing native x86-64 regression coverage.

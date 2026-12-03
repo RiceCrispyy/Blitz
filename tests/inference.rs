@@ -1094,3 +1094,29 @@ fn reconstructed_static_conditional_forwarding(){
     ]{assert!(ir::compile_source(bad).is_err(),"accepted invalid static provenance: {bad}");}
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn direct_static_reference_call_dereference_x86() {
+    let dir=std::env::temp_dir().join(format!("blitz-direct-call-deref-{}",std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let source="static A:i32=19;static B:i32=23;fn pick(b:bool)->&'static i32{if b {&A}else{&B}}fn main()->i32{*pick(true)+*pick(false)}";
+    let mut module=ir::compile_source(source).expect("compile direct deref of static-reference call");
+    for opt in [false,true] {
+        if opt {optimizer::optimize(&mut module);}
+        let executable=dir.join(if opt {"optimized"} else {"debug"});
+        fs::write(&executable,native::executable(&module).unwrap()).unwrap();
+        fs::set_permissions(&executable,fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(Command::new(&executable).status().unwrap().code(),Some(42));
+    }
+    let ref_source=dir.join("rustc.rs");
+    fs::write(&ref_source,source.replace("fn main()->i32", "fn answer()->i32")+" fn main(){std::process::exit(answer());}").unwrap();
+    let ref_executable=dir.join("rustc");
+    assert!(Command::new("rustc").arg(&ref_source).arg("-o").arg(&ref_executable).status().unwrap().success());
+    assert_eq!(Command::new(ref_executable).status().unwrap().code(),Some(42));
+    for source in [
+        "fn make()->i32{42}fn main()->i32{*make()}",
+        "fn make()->&i32{let x=42;&x}fn main()->i32{*make()}",
+        "fn main()->i32{*missing()}"
+    ] {assert!(ir::compile_source(source).is_err(),"{source}");}
+    fs::remove_dir_all(dir).unwrap();
+}
