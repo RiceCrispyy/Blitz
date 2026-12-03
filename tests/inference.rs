@@ -2082,3 +2082,54 @@ fn branch_effects_nested_aggregate_continuation_x86() {
     assert!(ir::compile_source(&invalid).is_err());
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn loop_local_projected_borrow_expires_before_next_iteration_x86() {
+    let source=r#"#[repr(C)] struct Inner { small:u16, guard:u32 }
+        #[repr(C)] struct Outer { inner:Inner, tail:u8 }
+        fn run()->i32 {
+            let mut a=Box::new(Outer { inner:Inner { small:19, guard:7 }, tail:1 });
+            let mut i=0;
+            while i<2 {
+                let borrowed=&a.inner.small;
+                if i==0 {
+                    let seen=*borrowed;
+                    a.inner.small=seen+2;
+                } else {
+                    let seen=*borrowed;
+                    a.inner.small=seen+2;
+                }
+                i+=1;
+            }
+            a.inner.small as i32+19
+        }
+        fn main()->i32 { run() }"#;
+    let module=ir::compile_source(source).expect("loop-local projected loans must expire after their last use");
+    let dir=std::env::temp_dir().join(format!("blitz-loop-backedge-{}",std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    for optimized in [false,true] {
+        let mut variant=module.clone();
+        if optimized { optimizer::optimize(&mut variant); }
+        let binary=dir.join(format!("native-{optimized}"));
+        fs::write(&binary,native::executable(&variant).unwrap()).unwrap();
+        fs::set_permissions(&binary,fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(Command::new(&binary).status().unwrap().code(),Some(42));
+    }
+    let rust_source=source.replace("fn main()->i32 { run() }", "fn main() { std::process::exit(run()); }");
+    let input=dir.join("reference.rs");let binary=dir.join("reference");
+    fs::write(&input,rust_source).unwrap();
+    assert!(Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&input).arg("-o").arg(&binary).status().unwrap().success());
+    assert_eq!(Command::new(&binary).status().unwrap().code(),Some(42));
+    // A loop-header loan consumed on the next iteration must remain active.
+    let invalid=r#"fn main()->i32 {let mut x=19;let r=&x;let mut i=0;
+        while i<2 {x=23;let seen=*r;i+=1;} x}"#;
+    assert!(ir::compile_source(invalid).is_err(),"accepted mutation conflicting with loop-carried shared loan");
+    let invalid_field=r#"#[repr(C)] struct Inner { small:u16, guard:u32 }
+        #[repr(C)] struct Outer { inner:Inner, tail:u8 }
+        fn main()->i32 {let mut a=Box::new(Outer{inner:Inner{small:19,guard:1},tail:1});
+            let r=&a.inner.small;let mut i=0;while i<2 {
+                a.inner.small=23;let seen=*r;i+=1;
+            }42}"#;
+    assert!(ir::compile_source(invalid_field).is_err(),"accepted mutation conflicting with loop-carried projected loan");
+    fs::remove_dir_all(dir).unwrap();
+}

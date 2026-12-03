@@ -152,3 +152,6 @@ The scope of the verified change is metadata expiration for synthetic aggregate 
 ## 2026-12-03 reachability-aware branch analysis
 
 No external implementation blocker for this increment. General loop path-sensitive region analysis, Rust-compatible non-lexical lifetime solving, and Windows native runtime verification remain incomplete. The new branch-effects model deliberately does not claim to solve these.
+
+## 2026-12-03 — Loop-backedge liveness limitations
+No build blocker for the scoped loop-backedge refinement: offline Cargo, 200 regression tests and optimized release pass. It does not solve general loop fixed-point region inference, dynamic aliasing, precise edge-specific `break`/`continue` loans, or Windows native behavior. ARM64 remains maintenance-only per platform directive.

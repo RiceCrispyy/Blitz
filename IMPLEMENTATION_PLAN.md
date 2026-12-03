@@ -162,3 +162,6 @@ Add finer branch-specific creation and expiration tracking for nested aggregate 
 ## Continuation after reachable branch-effects verification
 
 Preserve verified branch-sensitive continuation reachability. Next implement bounded loop backedge liveness for aggregate projections, with negative tests for live aliases and positive tests after final use. Avoid release version promotion until complete acceptance criteria are satisfied. Keep Linux x86-64 native and rustc differential behavior as the primary validation target.
+
+## Next increment after loop-backedge liveness
+Extend the conservative header-visible backedge loan model to distinguish loop `continue`, `break`, and normal exits, verifying that references retained on `continue` paths cannot be mutated prematurely. Prioritize Linux x86-64 rustc comparisons and invalid projection-borrow tests. Preserve the existing scalar-slot and `repr(C)` byte-layout separation.

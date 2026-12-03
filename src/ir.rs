@@ -1183,11 +1183,12 @@ impl Lowerer<'_> {
         // A reference from an enclosing scope remains live only if the
         // continuation can use it. Keeping every outer loan live throughout
         // an if-arm incorrectly rejects mutations after the final use in
-        // that arm. Loops remain conservative because another iteration may
-        // reuse an outer reference.
+        // that arm. A loop passes the names read on its backedge explicitly;
+        // unrelated outer loans need not be held live merely because we are
+        // inside a loop.
         let persistent:HashSet<String>=if let Some((refs,aggregates,_,_,_))=&saved_refs{
             refs.keys().chain(aggregates.keys())
-                .filter(|name|continuation.contains(*name)||!self.loops.is_empty())
+                .filter(|name|continuation.contains(*name))
                 .cloned().collect()
         }else{continuation.clone()};
         for (index,stmt) in statements.iter().enumerate() {
@@ -1624,7 +1625,21 @@ impl Lowerer<'_> {
                     self.variables=scope;self.aggregates=aggregates;
                     self.operations.push(Op::Label{label:end});terminated=yes_ends&&no_ends;
                 }
-                Stmt::While(cond,body)=>{let start=self.next_label;let end=start+1;self.next_label+=2;self.operations.push(Op::Label{label:start});let (value,ty)=self.conditional_value(cond,None)?;if ty!=Type::Bool{return Err("while condition must be bool".into());}self.operations.push(Op::BranchFalse{value,label:end});let scope=self.variables.clone();let aggregates=self.aggregates.clone();self.loops.push((start,end,self.boxes.keys().cloned().collect()));let (returns,_)=self.statements(body,true,false,continuation)?;self.loops.pop();self.variables=scope;self.aggregates=aggregates;if !returns{self.operations.push(Op::Jump{label:start});}self.operations.push(Op::Label{label:end});}
+                Stmt::While(cond,body)=>{let start=self.next_label;let end=start+1;self.next_label+=2;self.operations.push(Op::Label{label:start});let (value,ty)=self.conditional_value(cond,None)?;if ty!=Type::Bool{return Err("while condition must be bool".into());}self.operations.push(Op::BranchFalse{value,label:end});let scope=self.variables.clone();let aggregates=self.aggregates.clone();
+                    // Every body iteration can be followed by another condition
+                    // evaluation and body iteration. Preserve only references
+                    // actually read on that cycle, plus those needed after exit.
+                    let mut backedge=continuation.clone();
+                    loan_expr(cond,&mut backedge);
+                    backedge.extend(loan_branch_effects(body).reads);
+                    // Bindings declared inside the loop are fresh on each
+                    // iteration. Only references visible at the loop header
+                    // can carry a loan across the backedge; intra-iteration
+                    // uses are tracked by the body's last-use map.
+                    backedge.retain(|name| self.references.contains_key(name)
+                        || self.aggregate_refs.contains_key(name));
+                    self.loops.push((start,end,self.boxes.keys().cloned().collect()));
+                    let (returns,_)=self.statements(body,true,false,&backedge)?;self.loops.pop();self.variables=scope;self.aggregates=aggregates;if !returns{self.operations.push(Op::Jump{label:start});}self.operations.push(Op::Label{label:end});}
                 Stmt::Break|Stmt::Continue=>{let (start,end,keep)=self.loops.last().cloned().ok_or("break or continue outside loop")?;self.free_boxes_except(&keep);self.operations.push(Op::Jump{label:if matches!(stmt,Stmt::Break){end}else{start}});terminated=true;}
                 Stmt::Return(expr)=>{self.emit_return(expr.as_ref())?;terminated=true;}
                 Stmt::Expr(Expr::Call(n,args)) if n=="drop" && !self.signatures.contains_key(n) && args.len()==1=>{let pointer=if self.aggregate_box_expr(&args[0]){self.aggregate_box_value(&args[0],None,None)?.0}else{self.owned_value(&args[0],None)?.0};self.operations.push(Op::HeapFree{pointer,size:None});},
