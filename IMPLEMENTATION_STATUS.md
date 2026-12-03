@@ -181,3 +181,10 @@ origins. Added positive/negative native x86-64 and rustc regression coverage.
 `cargo check --locked --offline` and optimized release build passed; all nine
 suites passed 182/182 (individual differential reruns after a combined timeout).
 This is not general Rust NLL inference. See `verification/conditional-bindings/`.
+
+## 2026-12-03 — Conditional direct-borrow local bindings (verified development increment)
+
+- Local bindings can select between direct scalar borrows (`if flag { &left } else { &right }`) or mix named scalar references with direct borrows. Lowering selects addresses at runtime and records both possible storage origins for conservative access checks.
+- Mixed pointee types, mutability mismatch, non-boolean conditions and mutable reference-binding declarations are rejected. Heap/nested projected direct borrows are not covered by this increment.
+- `cargo check --locked --offline`, `cargo build --locked --offline --release`, and the targeted native x86-64/rustc comparison passed. Regression suites: library 46, casts 2, CLI 16, compound 2, differential 7 (run individually following combined-command timeout), graph 2, inference 84, IR 2, native 22: **183/183 passed**.
+- Package version remains 0.4.47; no Windows native behavioral verification is claimed.

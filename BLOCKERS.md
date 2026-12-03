@@ -106,3 +106,7 @@ create new borrows, dynamic aggregate reference bundles, and general lexical
 or path-sensitive region analysis remain unsupported. This is a verified
 subset, not a general borrowing implementation; Windows native execution
 remains unverified.
+
+## Conditional direct-borrow reference bindings
+
+Supported for ordinary scalar locals, including named/direct mixed arms, with conservative union-of-origins access checks. Direct borrows of heap/nested aggregate projections are not handled by this path and require their own type-width, lifetime and parent-loan descriptors. General non-lexical lifetime analysis is not implemented. Windows native execution remains unverified.

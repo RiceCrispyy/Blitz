@@ -1157,34 +1157,59 @@ impl Lowerer<'_> {
                     }
                     if !declared.insert(name.clone()) || (!nested && (self.variables.contains_key(name)||self.aggregates.contains_key(name))){return Err(format!("duplicate binding '{name}'"));}
                     if self.references.contains_key(name)||self.references.contains_key(&format!("$raw${name}"))||self.aggregate_refs.contains_key(name)||((matches!(expr,Expr::Borrow(..))||matches!(expr,Expr::Call(c,_) if self.reference_returns.contains_key(c)||self.aggregate_returns.contains_key(c)))&&(self.variables.contains_key(name)||self.aggregates.contains_key(name))){return Err("reference shadowing unsupported".into());}
-                    // An unannotated conditional between named references keeps
-                    // every possible input loan alive.  The pointer is selected at
-                    // runtime, but its provenance is the union of both branches.
+                    // A conditional local reference can select either an existing loan
+                    // or a direct borrow. Preserve both origins regardless of the
+                    // runtime-selected branch, so subsequent writes cannot invalidate
+                    // either possible referent.
                     if let Expr::If(condition, yes, no)=expr {
-                        if let (Expr::Name(left),Expr::Name(right))=(yes.as_ref(),no.as_ref()) {
-                            if let (Some(&(lp,lt,lm,lb)),Some(&(rp,rt,rm,rb)))=(self.references.get(left),self.references.get(right)) {
-                                if lt!=rt || lm!=rm {return Err("conditional reference type or mutability mismatch".into());}
-                                if matches!(stmt,Stmt::LetMut(..)){return Err("reference binding must be immutable".into());}
-                                if let Some(annotation)=ty {if reference_type(annotation)?!=Some((lt,lm)){return Err("conditional reference annotation mismatch".into());}}
-                                self.check_reference_access(left,lm)?;
-                                self.check_reference_access(right,rm)?;
-                                let (predicate,ct)=self.expression(condition)?;
-                                if ct!=Type::Bool{return Err("conditional reference condition must be bool".into());}
-                                let selected=self.assign();
-                                let otherwise=self.next_label;self.next_label+=1;
-                                let done=self.next_label;self.next_label+=1;
-                                self.operations.push(Op::BranchFalse{value:predicate,label:otherwise});
-                                self.operations.push(Op::Copy{id:selected,value:lp});
-                                self.operations.push(Op::Jump{label:done});
-                                self.operations.push(Op::Label{label:otherwise});
-                                self.operations.push(Op::Copy{id:selected,value:rp});
-                                self.operations.push(Op::Label{label:done});
-                                self.references.insert(name.clone(),(selected,lt,lm,lb));
-                                if lb!=rb {self.references.insert(format!("$aggregate${name}${rb}"),(selected,rt,rm,rb));}
-                                self.reborrows.insert(format!("$region${name}$0"),(left.clone(),lm));
-                                if left!=right {self.reborrows.insert(format!("$region${name}$1"),(right.clone(),rm));}
-                                continue;
+                        let reference_arm = |arm: &Expr, this: &mut Self| -> Result<Option<(usize,Type,bool,usize,Option<String>)>,String> {
+                            match arm {
+                                Expr::Name(binding) => {
+                                    let Some(&(pointer,element,mutable,origin))=this.references.get(binding) else {return Ok(None)};
+                                    this.check_reference_access(binding,mutable)?;
+                                    Ok(Some((pointer,element,mutable,origin,Some(binding.clone()))))
+                                }
+                                Expr::Borrow(target,mutable) => {
+                                    // Heap projections have their own reference/loan
+                                    // descriptors and are intentionally not folded into
+                                    // an ordinary stack-address conditional here.
+                                    if target.contains('.') || target.contains('$') {return Ok(None)}
+                                    let (base,element,writable,heap)=this.scalar_borrow_place(target)?;
+                                    if *mutable && !writable {return Err("mutable reference requires mutable local".into())}
+                                    this.check_borrow_access(base,*mutable)?;
+                                    let pointer=if heap {base} else {let id=this.assign();this.operations.push(Op::Address{id,base});id};
+                                    let origin=if this.static_type(target).is_some(){STATIC_ORIGIN}else{base};
+                                    Ok(Some((pointer,element,*mutable,origin,None)))
+                                }
+                                _=>Ok(None),
                             }
+                        };
+                        // Only handle known reference-shaped arms here. Non-reference
+                        // conditions continue through normal expression lowering.
+                        let left_reference=matches!(yes.as_ref(),Expr::Borrow(..)) || matches!(yes.as_ref(),Expr::Name(n) if self.references.contains_key(n));
+                        let right_reference=matches!(no.as_ref(),Expr::Borrow(..)) || matches!(no.as_ref(),Expr::Name(n) if self.references.contains_key(n));
+                        if left_reference && right_reference {
+                            if matches!(stmt,Stmt::LetMut(..)){return Err("reference binding must be immutable".into());}
+                            let (lp,lt,lm,lb,left_parent)=reference_arm(yes,self)?.ok_or("unsupported conditional reference origin")?;
+                            let (rp,rt,rm,rb,right_parent)=reference_arm(no,self)?.ok_or("unsupported conditional reference origin")?;
+                            if lt!=rt || lm!=rm {return Err("conditional reference type or mutability mismatch".into());}
+                            if let Some(annotation)=ty {if reference_type(annotation)?!=Some((lt,lm)){return Err("conditional reference annotation mismatch".into());}}
+                            let (predicate,ct)=self.expression(condition)?;
+                            if ct!=Type::Bool{return Err("conditional reference condition must be bool".into());}
+                            let selected=self.assign();
+                            let otherwise=self.next_label;self.next_label+=1;
+                            let done=self.next_label;self.next_label+=1;
+                            self.operations.push(Op::BranchFalse{value:predicate,label:otherwise});
+                            self.operations.push(Op::Copy{id:selected,value:lp});
+                            self.operations.push(Op::Jump{label:done});
+                            self.operations.push(Op::Label{label:otherwise});
+                            self.operations.push(Op::Copy{id:selected,value:rp});
+                            self.operations.push(Op::Label{label:done});
+                            self.references.insert(name.clone(),(selected,lt,lm,lb));
+                            if lb!=rb {self.references.insert(format!("$aggregate${name}${rb}"),(selected,rt,rm,rb));}
+                            if let Some(parent)=left_parent {self.reborrows.insert(format!("$region${name}$0"),(parent,lm));}
+                            if let Some(parent)=right_parent {self.reborrows.insert(format!("$region${name}$1"),(parent,rm));}
+                            continue;
                         }
                     }
                     if let Expr::Call(callee,args)=expr {

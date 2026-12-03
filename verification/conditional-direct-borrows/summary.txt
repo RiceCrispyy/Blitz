@@ -1,0 +1,4 @@
+toolchain: rustc 1.85.1 (4eb161250 2025-03-15)
+cargo 1.85.1 (d73d2caf9 2024-12-31)
+
+Verification (2026-12-03): cargo check and release build passed; lib 46, casts 2, cli 16, compound 2, differential 7 individual, graph 2, inference 84, ir 2, native 22 = 183/183. Targeted direct borrow test passed x86-64 optimized/unoptimized and rustc.

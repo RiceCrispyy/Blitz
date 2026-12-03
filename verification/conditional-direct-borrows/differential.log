@@ -1,0 +1,8 @@
+   Compiling blitz v0.4.47 (/mnt/data/blitz-active)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.74s
+     Running tests/differential.rs (target/debug/deps/differential-af92f2af9e6f8406)
+
+running 7 tests
+test bitwise_matches_rustc ... ok
+test dynamic_usize_arrays_match_rustc ... ok
+test full_width_rust_semantics ...

@@ -182,3 +182,7 @@ execution limit, then every test passed when run individually. Offline Cargo
 check and optimized release build passed; version remains 0.4.47. Logs are in
 `verification/conditional-bindings/`. Continue with safe direct-borrow arms
 and alias-origin retention, without weakening borrow restrictions.
+
+## 2026-12-03 — Conditional direct-borrow bindings checkpoint
+
+Production source `src/ir.rs` now supports selecting a reference from direct borrows of two scalar locals, or between a named reference and direct borrow, retaining both origin slots. Targeted test `conditional_direct_borrow_origins_x86` in `tests/inference.rs` checks optimized and unoptimized native x86-64, rustc comparison and invalid cases. All nine regression suites passed (183 tests total); differential was run individually after a combined-run command timeout. Offline Cargo check and release build pass. See `verification/conditional-direct-borrows/` for logs. Next: lifetime-sensitive projected direct borrows, path-sensitive region joins, and general NLL support. Maintain existing scalar-slot/byte-layout separation.

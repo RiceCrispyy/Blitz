@@ -116,3 +116,7 @@ scalar origins. Validation: Linux native optimized/unoptimized, rustc,
 negative type/mutability cases, all 182 regressions, offline Cargo check,
 release build. Next bounded task: direct `&place` conditional arms with
 conservative loan-union analysis and lifetime escape rejection.
+
+## Next after conditional direct-borrow binding support
+
+Extend conditional reference provenance to field projections with explicit parent-loan descriptors; then improve path-sensitive region joins while preserving conservative escape rejection. Verify native Linux x86-64 with rustc differential testing before widening ABI support.

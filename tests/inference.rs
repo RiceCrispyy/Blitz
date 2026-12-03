@@ -1520,3 +1520,43 @@ fn conditional_local_reference_origin_union_x86() {
     ]{assert!(ir::compile_source(invalid).is_err(),"{invalid}");}
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn conditional_direct_borrow_origins_x86() {
+    let source=r#"fn choose(flag:bool)->i32 {
+        let left=19i32;let right=23i32;
+        let selected=if flag { &left } else { &right };
+        *selected
+    }
+    fn main()->i32{choose(true)+choose(false)}"#;
+    let mixed=r#"fn main()->i32 {
+        let left=19i32;let right=23i32;
+        let existing=&left;
+        let selected=if false { existing } else { &right };
+        *selected+19
+    }"#;
+    let dir=std::env::temp_dir().join(format!("blitz-conditional-direct-borrow-{}",std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    for (label,source) in [("direct",source),("mixed",mixed)] {
+        let mut module=ir::compile_source(source).expect("conditional direct borrow compiles");
+        for optimized in [false,true] {
+            if optimized {optimizer::optimize(&mut module);}
+            let exe=dir.join(format!("{label}-{optimized}"));
+            fs::write(&exe,native::executable(&module).unwrap()).unwrap();
+            fs::set_permissions(&exe,fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
+        }
+        let reference=dir.join(format!("{label}.rs"));
+        fs::write(&reference,source.replace("fn main()->i32{choose(true)+choose(false)}","fn main(){std::process::exit(choose(true)+choose(false))}").replace("fn main()->i32 {","fn main() {" ).replace("*selected+19\n    }","std::process::exit(*selected+19)\n    }")).unwrap();
+        let exe=dir.join(format!("{label}-rustc"));
+        assert!(Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&reference).arg("-o").arg(&exe).status().unwrap().success());
+        assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
+    }
+    for invalid in [
+        "fn main()->i32{let a=1i32;let b=2u32;let p=if true{&a}else{&b};0}",
+        "fn main()->i32{let mut a=1i32;let b=2i32;let p=if true{&mut a}else{&b};0}",
+        "fn main()->i32{let a=1i32;let b=2i32;let p=if 1i32{&a}else{&b};0}",
+        "fn main()->i32{let a=1i32;let b=2i32;let mut p=if true{&a}else{&b};0}",
+    ] {assert!(ir::compile_source(invalid).is_err(),"accepted invalid borrow: {invalid}");}
+    fs::remove_dir_all(dir).unwrap();
+}
