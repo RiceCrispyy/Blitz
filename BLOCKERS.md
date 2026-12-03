@@ -22,3 +22,6 @@ The outstanding v0.4.48 tasks are implementation work, not environmental blocker
 
 ## Offline activation update
 The missing Rust toolchain blocker is resolved: user-supplied components installed successfully and all 159 tests passed. Official checksum authentication remains unavailable; calculated hashes are recorded. Original later archives and physical ARM64 hardware remain unavailable. Long combined commands can time out; separate suite invocations succeeded.
+
+## Conditional inference increment
+No new external build blocker. Offline Rust 1.85.1 remains operational. Remaining nested record, wide frontend and shorter-lived reference inference work is an implementation limitation, not an external blocker. Official archive checksum authentication and physical ARM64 remain outstanding.

@@ -1,0 +1,4 @@
+Baseline: 1b98448
+Regression functions: 159 passed, 0 failed across nine suites.
+Targeted expanded harness: 11 positive programs, 14 rejection cases; 6 backend/optimization runs and rustc per positive.
+Release executable: blitz 0.4.47

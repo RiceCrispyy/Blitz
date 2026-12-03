@@ -43,3 +43,10 @@ Do not increment a milestone until its documented acceptance requirements are ve
 - [x] Restore rustc, rust-std and Cargo 1.85.1 locally; execute all verification-script commands (bounded batches after timeout).
 - [x] Verify recovered conditional reference implementation and all 159 regression tests; optimized build passes.
 - [ ] Continue unannotated conditional reference inference, nested subaggregate projections and broader lifetime analysis; original later archives remain missing.
+
+## Conditional inference increment
+- [x] Infer immutable conditional static scalar and aggregate references with matching branch types and static origins.
+- [x] Implement fixed static subarray projection forwarding and scalar projection inference.
+- [x] Verify expanded cross-backend/rustc cases, all 159 regression functions, and optimized build.
+- [ ] Integrate static aggregate shape/type constraints more fully into inference; expand wide-reference inference and nested record layout/projections.
+- [ ] Implement safe shorter-lived conditional reference joins and broader region analysis; only promote version after milestone acceptance.

@@ -1036,6 +1036,11 @@ fn conditional_static_scalar_returns_cross_backend(){
 #[test]
 fn reconstructed_static_conditional_forwarding(){
     let cases=[
+        ("static A:[[i32;2];2]=[[19,23],[3,4]];static B:[[i32;2];2]=[[1,2],[3,4]];fn row(p:&'static [[i32;2];2])->&'static [i32;2]{&p[0]}", "let p=if true {&A[0]}else{&B[1]};let q=row(&A);p[0]+q[1]"),
+        ("struct Pair{a:i32,b:i32} static A:Pair=Pair{a:19,b:23};", "let p=if true {&A.a}else{&A.b};let q=if false {&A.a}else{&A.b};*p+*q"),
+        ("static A:i32=19;static B:i32=23;fn get()->&'static i32{&A}", "let a=if true {get()}else{&B};let b=if false {a}else{&B};*a+*b"),
+        ("static A:[[i32;2];2]=[[19,2],[3,23]];static B:[[i32;2];2]=[[1,2],[3,4]];", "let p=if true {&A}else{&B};p[0][0]+p[1][1]"),
+        ("struct Pair{a:i32,b:i32} static A:Pair=Pair{a:19,b:23};static B:Pair=Pair{a:1,b:2};fn pick()->&'static Pair{&A}", "let p=if true {pick()}else{&B};p.a+p.b"),
         ("static A:i32=19;static B:i32=23;fn get()->&'static i32{&A} fn read(r:&'static i32)->i32{*r}","let r:&'static i32=if true {get()} else {&B};*r+read(if false {&A} else {&B})"),
         ("struct Pair{a:i32,b:i32} static A:Pair=Pair{a:19,b:23};static B:Pair=Pair{a:1,b:2};fn pass(p:&'static Pair)->&'static Pair{p} fn pick(f:bool)->&'static Pair{if f {pass(&A)} else {&B}}", "let p:&'static Pair=if false {&B} else {pick(true)};let r=pass(if true {p} else {&B});r.a+r.b"),
         ("static A:u128=0x10000000000000013u128;static B:u128=0x20000000000000017u128;fn pass(p:&'static u128)->&'static u128{p} fn pick(f:bool)->&'static u128{if f {pass(&A)} else {&B}}", "let a:&'static u128=if true {pick(true)} else {&B};let b=pass(if false {&A} else {pick(false)});if *a==0x10000000000000013u128 && *b==0x20000000000000017u128 {42}else{1}"),
@@ -1059,6 +1064,11 @@ fn reconstructed_static_conditional_forwarding(){
         assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42),"rustc result {i}");
     }
     for bad in [
+        "static A:[[i32;2];2]=[[1,2],[3,4]];fn main()->i32{let r=if true {&A[0]}else{&A[2]};r[0]}",
+        "static A:[[i32;2];2]=[[1,2],[3,4]];fn bad(p:&[[i32;2];2])->&'static [i32;2]{&p[0]}fn main()->i32{0}",
+        "static A:i32=1;fn main()->i32{let x=2;let r=if true {&A}else{&x};*r}",
+        "static A:i32=1;static B:u32=2;fn main()->i32{let r=if true {&A}else{&B};*r}",
+        "static A:[i32;2]=[1,2];static B:[i32;3]=[1,2,3];fn main()->i32{let r=if true {&A}else{&B};r[0]}",
         "static A:i32=1;fn read(r:&'static i32)->i32{*r}fn main()->i32{let x=2;read(if true {&A}else{&x})}",
         "static A:i32=1;fn main()->i32{let x=2;let r:&'static i32=if true {&A}else{&x};*r}",
         "struct Pair{a:i32,b:i32} static A:Pair=Pair{a:1,b:2};fn bad()->&'static i32{let p=Pair{a:3,b:4};if true {&A.a}else{&p.a}}fn main()->i32{0}",

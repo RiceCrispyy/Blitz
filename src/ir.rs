@@ -322,7 +322,10 @@ impl Lowerer<'_> {
                 }
             },
             Expr::Borrow(n,false)=>{
-                if let Some(parent)=n.strip_prefix("$box_deref$"){
+                if let Some((parent,layout))=self.static_projection_layout(n)? {
+                    if self.static_aggregate_bindings.contains(&parent){self.check_reference_access(&parent,false)?;layout}
+                    else {let base=self.static_address(&parent);self.heap_reference_layout(layout,base,false)}
+                } else if let Some(parent)=n.strip_prefix("$box_deref$"){
                     if !self.static_aggregate_bindings.contains(parent){return Err("aggregate reborrow requires static provenance".into());}
                     self.check_reference_access(parent,false)?;
                     self.aggregate_refs.get(parent).cloned().ok_or("missing static aggregate reference")?
@@ -399,6 +402,68 @@ impl Lowerer<'_> {
     }
     // Box pointees already have a stable heap address. Their owning pointer slot is the borrow origin.
     fn static_type(&self,n:&str)->Option<Type>{if self.variables.contains_key(n)||self.aggregates.contains_key(n)||self.references.contains_key(n)||self.aggregate_refs.contains_key(n)||self.boxes.contains_key(n){return None;}self.statics.get(n).and_then(|d|Type::parse(&d.ty).ok())}
+    // Describe a constant projection without emitting IR. Static arrays are
+    // row-major; a prefix of indices selects a contiguous range of slots.
+    fn static_projection_layout(&self, target: &str) -> Result<Option<(String,Aggregate)>,String> {
+        let Some((name,indices))=target.split_once('[') else {return Ok(None)};
+        let layout=if self.static_aggregate_bindings.contains(name) {
+            self.aggregate_refs.get(name).cloned()
+        } else { self.static_aggregate_layout(name)? };
+        let Some(Aggregate::Array(values,_,shape))=layout else {return Ok(None)};
+        let indices:Vec<_>=indices.split('[').collect();
+        if indices.len()>=shape.len(){return Ok(None);}
+        let mut flat=0usize;
+        for (index,len) in indices.iter().zip(&shape){let index=index_literal(index)?;if index>=*len{return Err("static subarray projection out of bounds".into());}flat=flat*len+index;}
+        let remaining=shape[indices.len()..].to_vec();
+        let count=remaining.iter().product::<usize>();
+        let start=flat*count;
+        let slots=values.get(start..start+count).ok_or("static subarray projection out of bounds")?.to_vec();
+        Ok(Some((name.into(),Aggregate::Array(slots,false,remaining))))
+    }
+    fn inferred_static_projection_scalar(&self,target:&str)->Result<Option<Type>,String>{
+        let name=target.split(['.','[']).next().unwrap_or(target);
+        if name==target{return Ok(None);}
+        let layout=if self.static_aggregate_bindings.contains(name){self.aggregate_refs.get(name).cloned()}else{self.static_aggregate_layout(name)?};
+        Ok(match layout {
+            Some(Aggregate::Record(fields,_,record)) if !record.starts_with("$wide_") => target.split_once('.').and_then(|(_,field)|fields.get(field)).map(|v|v.1),
+            Some(Aggregate::Array(values,_,shape)) if target.split_once('[').is_some_and(|(_,i)|i.split('[').count()==shape.len()) => values.first().map(|v|v.1),
+            _=>None,
+        })
+    }
+    // Infer only reference-valued expressions with independently proven static
+    // origins. Ordinary scalar conditionals must remain on the value path.
+    fn inferred_static_inner(&self, e: &Expr) -> Result<Option<String>, String> {
+        fn scalar(t: Type) -> String { format!("{t:?}").to_ascii_lowercase() }
+        fn aggregate(a: &Aggregate) -> String {
+            match a {
+                Aggregate::Record(_,_,r) => r.clone(),
+                Aggregate::Array(v,_,shape) => shape.iter().rev().fold(scalar(v[0].1), |t,n| format!("[{t};{n}]")),
+            }
+        }
+        Ok(match e {
+            Expr::If(_,a,b) => match (self.inferred_static_inner(a)?,self.inferred_static_inner(b)?) {
+                (Some(a),Some(b)) if a==b => Some(a),
+                (Some(_),Some(_)) => return Err("conditional static reference type mismatch".into()),
+                (Some(_),None)|(None,Some(_)) => return Err("conditional reference requires proven static provenance in every branch".into()),
+                _ => None,
+            },
+            Expr::Borrow(n,false) => {
+                if let Some(parent)=n.strip_prefix("$box_deref$") {
+                    self.inferred_static_inner(&Expr::Name(parent.into()))?
+                } else if let Some(t)=self.static_type(n) { Some(scalar(t)) }
+                else if let Some(a)=self.static_aggregate_layout(n)? { Some(aggregate(&a)) }
+                else if let Some((_,a))=self.static_projection_layout(n)? { Some(aggregate(&a)) }
+                else { self.inferred_static_projection_scalar(n)?.map(scalar) }
+            },
+            Expr::Name(n) => {
+                if let Some(r)=self.references.get(n).filter(|r|!r.2&&r.3==STATIC_ORIGIN) { Some(scalar(r.1)) }
+                else if self.static_aggregate_bindings.contains(n) { self.aggregate_refs.get(n).map(aggregate) }
+                else { None }
+            },
+            Expr::Call(n,_) => self.static_returns.get(n).copied().map(scalar).or_else(||self.static_aggregate_returns.get(n).cloned()),
+            _ => None,
+        })
+    }
     // Reserved origin: immutable storage proven to outlive every function frame.
     // Ordinary unknown input origins use usize::MAX, not this value.
     // Evaluate each branch separately. A conditional reference has static
@@ -807,9 +872,13 @@ impl Lowerer<'_> {
             match stmt {
                 Stmt::Let(name,ty,expr)|Stmt::LetMut(name,ty,expr)=>{
                     if self.boxes.contains_key(name)||self.references.contains_key(name)||self.aggregate_refs.contains_key(name)||self.references.contains_key(&format!("$raw${name}")){return Err("owned or reference binding shadowing unsupported".into());}
+                    let inferred_static = if ty.is_none() && (matches!(expr,Expr::If(..)) || matches!(expr,Expr::Borrow(n,false) if self.static_projection_layout(n)?.is_some())) {
+                        self.inferred_static_inner(expr)?.map(|inner|format!("&'static {inner}"))
+                    } else { None };
+                    let static_annotation = ty.as_deref().or(inferred_static.as_deref());
                     // Static aggregate bindings carry a bundle of persistent
                     // addresses, never ordinary stack-frame addresses.
-                    if let Some(inner)=ty.as_deref().and_then(|t|t.strip_prefix("&'static ")){
+                    if let Some(inner)=static_annotation.and_then(|t|t.strip_prefix("&'static ")){
                         if aggregate_reference(&format!("&{inner}"),self.records)?.is_some(){
                             if matches!(stmt,Stmt::LetMut(..)){return Err("static aggregate reference binding must be immutable".into());}
                             if self.variables.contains_key(name)||self.aggregates.contains_key(name)||!declared.insert(name.clone()){return Err("duplicate static reference binding".into());}
@@ -819,7 +888,7 @@ impl Lowerer<'_> {
                             continue;
                         }
                     }
-                    if let Some(inner)=ty.as_deref().and_then(|t|t.strip_prefix("&'static ")){
+                    if let Some(inner)=static_annotation.and_then(|t|t.strip_prefix("&'static ")){
                         let expected=Type::parse(inner)?;
                         if expected==Type::Unit||matches!(stmt,Stmt::LetMut(..)){return Err("expected immutable non-unit scalar static reference binding".into());}
                         let pointer=self.static_scalar_return_pointer(expr,expected)?;
