@@ -1,0 +1,750 @@
+=== aggregate_backward_constraints exit=0 ===
+
+running 1 test
+test aggregate_backward_constraints ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.59s
+
+
+=== aggregate_reborrowing_and_last_use exit=0 ===
+
+running 1 test
+test aggregate_reborrowing_and_last_use ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.84s
+
+
+=== aggregate_reference_parameters exit=0 ===
+
+running 1 test
+test aggregate_reference_parameters ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.10s
+
+warning: field `b` is never read
+ --> /tmp/blitz-aggregate-param-43530/ref.rs:1:19
+  |
+1 | struct Pair{a:i32,b:i32} fn update(p:&mut Pair,v:&mut [i32;2]){p.a+=2;v[1]+=4;} fn forward(p:&mut Pair,v:&mut [i32;2]){update(p,v);} fn r...
+  |        ----       ^
+  |        |
+  |        field in this struct
+  |
+  = note: `#[warn(dead_code)]` on by default
+
+warning: 1 warning emitted
+
+
+=== aggregate_reference_returns exit=0 ===
+
+running 1 test
+test aggregate_reference_returns ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.10s
+
+warning: field `b` is never read
+ --> /tmp/blitz-aggregate-return-43545/ref.rs:1:19
+  |
+1 | struct Pair{a:i32,b:i32} fn update(p:&mut Pair)->&mut Pair{p.a+=2;p} fn array(v:&[i32;2])->&[i32;2]{return v;} fn answer()->i32{let mut p...
+  |        ----       ^
+  |        |
+  |        field in this struct
+  |
+  = note: `#[warn(dead_code)]` on by default
+
+warning: 1 warning emitted
+
+
+=== aggregate_region_unions exit=0 ===
+
+running 1 test
+test aggregate_region_unions ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.75s
+
+
+=== array_parameters_execution exit=0 ===
+
+running 1 test
+test array_parameters_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.56s
+
+
+=== array_returns_execution exit=0 ===
+
+running 1 test
+test array_returns_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.47s
+
+
+=== array_value_copies exit=0 ===
+
+running 1 test
+test array_value_copies ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.47s
+
+
+=== borrowed_array_dynamic_bounds exit=0 ===
+
+running 1 test
+test borrowed_array_dynamic_bounds ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.01s
+
+
+=== borrowed_array_dynamic_indexing exit=0 ===
+
+running 1 test
+test borrowed_array_dynamic_indexing ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.09s
+
+
+=== bounded_raw_pointer_offsets exit=0 ===
+
+running 1 test
+test bounded_raw_pointer_offsets ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.10s
+
+
+=== byte_ranged_projected_field_loans_x86 exit=0 ===
+
+running 1 test
+test byte_ranged_projected_field_loans_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.11s
+
+
+=== conditional_boxed_nested_field_borrow_x86 exit=0 ===
+
+running 1 test
+test conditional_boxed_nested_field_borrow_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.20s
+
+
+=== conditional_direct_borrow_origins_x86 exit=0 ===
+
+running 1 test
+test conditional_direct_borrow_origins_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.19s
+
+
+=== conditional_local_reference_origin_union_x86 exit=0 ===
+
+running 1 test
+test conditional_local_reference_origin_union_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.09s
+
+
+=== conditional_outer_loans_expire_after_last_branch_use_x86 exit=0 ===
+
+running 1 test
+test conditional_outer_loans_expire_after_last_branch_use_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.37s
+
+
+=== conditional_reference_return_regions_x86 exit=0 ===
+
+running 1 test
+test conditional_reference_return_regions_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.21s
+
+
+=== conditional_static_scalar_returns_cross_backend exit=0 ===
+
+running 1 test
+test conditional_static_scalar_returns_cross_backend ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.00s
+
+
+=== contextual_inference_execution exit=0 ===
+
+running 1 test
+test contextual_inference_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.49s
+
+
+=== contextual_ranges_and_conflicts exit=0 ===
+
+running 1 test
+test contextual_ranges_and_conflicts ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.00s
+
+
+=== direct_borrowed_reference_call_dereference_x86 exit=0 ===
+
+running 1 test
+test direct_borrowed_reference_call_dereference_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.29s
+
+
+=== direct_static_reference_call_dereference_x86 exit=0 ===
+
+running 1 test
+test direct_static_reference_call_dereference_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.10s
+
+
+=== explicit_and_repeated_arrays exit=0 ===
+
+running 1 test
+test explicit_and_repeated_arrays ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.45s
+
+
+=== explicit_lifetimes_and_projected_return_provenance exit=0 ===
+
+running 1 test
+test explicit_lifetimes_and_projected_return_provenance ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 1.65s
+
+
+=== float_constant_execution exit=0 ===
+
+running 1 test
+test float_constant_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.09s
+
+
+=== heap_allocation_foundations exit=0 ===
+
+running 1 test
+test heap_allocation_foundations ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.10s
+
+
+=== isize_execution exit=0 ===
+
+running 1 test
+test isize_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.09s
+
+
+=== later_scalar_constraints exit=0 ===
+
+running 1 test
+test later_scalar_constraints ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.50s
+
+
+=== lexical_scalar_reborrowing_and_disjoint_fields exit=0 ===
+
+running 1 test
+test lexical_scalar_reborrowing_and_disjoint_fields ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.08s
+
+
+=== local_raw_pointers exit=0 ===
+
+running 1 test
+test local_raw_pointers ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.09s
+
+
+=== local_scalar_references exit=0 ===
+
+running 1 test
+test local_scalar_references ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.08s
+
+
+=== mixed_region_origins exit=0 ===
+
+running 1 test
+test mixed_region_origins ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.70s
+
+
+=== module_constants_execution exit=0 ===
+
+running 1 test
+test module_constants_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.26s
+
+
+=== module_float_constants_execution exit=0 ===
+
+running 1 test
+test module_float_constants_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.09s
+
+
+=== module_static_parameter_provenance exit=0 ===
+
+running 1 test
+test module_static_parameter_provenance ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.78s
+
+
+=== module_static_storage_execution exit=0 ===
+
+running 1 test
+test module_static_storage_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.53s
+
+
+=== module_wide_constants_execution exit=0 ===
+
+running 1 test
+test module_wide_constants_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.08s
+
+
+=== multidimensional_arrays exit=0 ===
+
+running 1 test
+test multidimensional_arrays ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.43s
+
+
+=== narrow_integer_edges exit=0 ===
+
+running 1 test
+test narrow_integer_edges ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.00s
+
+
+=== narrow_integer_execution exit=0 ===
+
+running 1 test
+test narrow_integer_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.36s
+
+
+=== nested_conditional_named_projected_borrow_x86 exit=0 ===
+
+running 1 test
+test nested_conditional_named_projected_borrow_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.29s
+
+
+=== nested_local_record_assignment_x86 exit=0 ===
+
+running 1 test
+test nested_local_record_assignment_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.16s
+
+
+=== nested_local_record_literal_x86 exit=0 ===
+
+running 1 test
+test nested_local_record_literal_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.09s
+
+
+=== nested_projected_conditional_alias_expires_after_last_use_x86 exit=0 ===
+
+running 1 test
+test nested_projected_conditional_alias_expires_after_last_use_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.34s
+
+
+=== nested_static_record_projection_x86 exit=0 ===
+
+running 1 test
+test nested_static_record_projection_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.09s
+
+
+=== owned_aggregate_box_borrowing exit=0 ===
+
+running 1 test
+test owned_aggregate_box_borrowing ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.09s
+
+
+=== owned_aggregate_box_function_transfer exit=0 ===
+
+running 1 test
+test owned_aggregate_box_function_transfer ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.10s
+
+
+=== owned_box_balanced_conditional_moves exit=0 ===
+
+running 1 test
+test owned_box_balanced_conditional_moves ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.09s
+
+
+=== owned_box_function_transfer exit=0 ===
+
+running 1 test
+test owned_box_function_transfer ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.12s
+
+
+=== owned_box_lexical_scope_and_loop_cleanup exit=0 ===
+
+running 1 test
+test owned_box_lexical_scope_and_loop_cleanup ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.41s
+
+
+=== owned_box_pointee_borrowing exit=0 ===
+
+running 1 test
+test owned_box_pointee_borrowing ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.09s
+
+
+=== owned_box_reassignment_and_aggregate_storage exit=0 ===
+
+running 1 test
+test owned_box_reassignment_and_aggregate_storage ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.21s
+
+
+=== owned_box_temporary_cleanup_and_nested_borrows exit=0 ===
+
+running 1 test
+test owned_box_temporary_cleanup_and_nested_borrows ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.28s
+
+warning: unused return value of `Box::<T>::new` that must be used
+ --> /tmp/blitz-box-temp-45324/ref.rs:1:163
+  |
+1 | ...er()->i32{let a=Box::new(21);let mut n=0;while n<4200{make();Box::new(1);n+=1;}combine(&*a,read(&*a))} fn main(){std::process::exit(an...
+  |                                                                 ^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_must_use)]` on by default
+help: use `let _ = ...` to ignore the resulting value
+  |
+1 | fn make()->Box<i32>{Box::new(1)} fn read(r:&i32)->i32{*r} fn combine(r:&i32,x:i32)->i32{*r+x} fn answer()->i32{let a=Box::new(21);let mut n=0;while n<4200{make();let _ = Box::new(1);n+=1;}combine(&*a,read(&*a))} fn main(){std::process::exit(answer());}
+  |                                                                                                                                                                   +++++++
+
+warning: 1 warning emitted
+
+
+=== owned_heap_projection_safety_and_bounds exit=0 ===
+
+running 1 test
+test owned_heap_projection_safety_and_bounds ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.01s
+
+
+=== owned_scalar_boxes_move_and_drop exit=0 ===
+
+running 1 test
+test owned_scalar_boxes_move_and_drop ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.20s
+
+
+=== projected_reborrows_and_disjoint_loans exit=0 ===
+
+running 1 test
+test projected_reborrows_and_disjoint_loans ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 1.22s
+
+
+=== projected_scalar_borrows exit=0 ===
+
+running 1 test
+test projected_scalar_borrows ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.08s
+
+
+=== raw_pointer_identity_and_lexical_scopes exit=0 ===
+
+running 1 test
+test raw_pointer_identity_and_lexical_scopes ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.09s
+
+
+=== raw_pointer_parameters exit=0 ===
+
+running 1 test
+test raw_pointer_parameters ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.08s
+
+
+=== raw_pointer_returns exit=0 ===
+
+running 1 test
+test raw_pointer_returns ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.09s
+
+
+=== reconstructed_static_conditional_forwarding exit=0 ===
+
+running 1 test
+test reconstructed_static_conditional_forwarding ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 1.24s
+
+
+=== record_calls_execution exit=0 ===
+
+running 1 test
+test record_calls_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.10s
+
+
+=== record_copy_and_assignment exit=0 ===
+
+running 1 test
+test record_copy_and_assignment ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.09s
+
+
+=== reference_function_parameters exit=0 ===
+
+running 1 test
+test reference_function_parameters ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.09s
+
+
+=== reference_function_returns exit=0 ===
+
+running 1 test
+test reference_function_returns ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.09s
+
+
+=== region_union_mutable_reborrow_forwarding exit=0 ===
+
+running 1 test
+test region_union_mutable_reborrow_forwarding ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.26s
+
+
+=== repr_c_boxed_record_byte_addressed_x86 exit=0 ===
+
+running 1 test
+test repr_c_boxed_record_byte_addressed_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.09s
+
+
+=== repr_c_boxed_whole_record_reference_bundle_x86 exit=0 ===
+
+running 1 test
+test repr_c_boxed_whole_record_reference_bundle_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.09s
+
+
+=== repr_c_nested_record_x86_regression exit=0 ===
+
+running 1 test
+test repr_c_nested_record_x86_regression ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.08s
+
+
+=== repr_c_nested_returned_field_region_x86 exit=0 ===
+
+running 1 test
+test repr_c_nested_returned_field_region_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.14s
+
+
+=== repr_c_packed_scalar_mutable_call_stores_x86 exit=0 ===
+
+running 1 test
+test repr_c_packed_scalar_mutable_call_stores_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.13s
+
+
+=== runtime_float_casts exit=0 ===
+
+running 1 test
+test runtime_float_casts ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.09s
+
+
+=== runtime_float_execution exit=0 ===
+
+running 1 test
+test runtime_float_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.09s
+
+
+=== runtime_float_remainder_and_inference exit=0 ===
+
+running 1 test
+test runtime_float_remainder_and_inference ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.11s
+
+
+=== runtime_wide_execution exit=0 ===
+
+running 1 test
+test runtime_wide_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.13s
+
+
+=== scalar_last_use_loan_expiration exit=0 ===
+
+running 1 test
+test scalar_last_use_loan_expiration ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.76s
+
+
+=== shared_regions_and_outlives_constraints exit=0 ===
+
+running 1 test
+test shared_regions_and_outlives_constraints ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 1.70s
+
+
+=== sized_heap_and_packed_scalar_storage exit=0 ===
+
+running 1 test
+test sized_heap_and_packed_scalar_storage ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.11s
+
+
+=== stack_arguments_execution exit=0 ===
+
+running 1 test
+test stack_arguments_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.97s
+
+
+=== static_aggregate_parameters_execution exit=0 ===
+
+running 1 test
+test static_aggregate_parameters_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.59s
+
+
+=== static_aggregate_return_execution exit=0 ===
+
+running 1 test
+test static_aggregate_return_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.57s
+
+
+=== static_aggregate_storage_execution exit=0 ===
+
+running 1 test
+test static_aggregate_storage_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.53s
+
+
+=== static_direct_reads_use_persistent_storage exit=0 ===
+
+running 1 test
+test static_direct_reads_use_persistent_storage ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.00s
+
+
+=== static_pages_are_read_only_in_arm_guest exit=0 ===
+
+running 1 test
+test static_pages_are_read_only_in_arm_guest ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.00s
+
+
+=== static_wide_binary_storage_execution exit=0 ===
+
+running 1 test
+test static_wide_binary_storage_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.26s
+
+
+=== static_wide_typed_reference_execution exit=0 ===
+
+running 1 test
+test static_wide_typed_reference_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 1.09s
+
+
+=== tuple_execution exit=0 ===
+
+running 1 test
+test tuple_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.09s
+
+
+=== whole_local_aggregate_references_and_scoped_borrows exit=0 ===
+
+running 1 test
+test whole_local_aggregate_references_and_scoped_borrows ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.09s
+
+
+=== wide_constant_execution exit=0 ===
+
+running 1 test
+test wide_constant_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 88 filtered out; finished in 0.08s
+
+

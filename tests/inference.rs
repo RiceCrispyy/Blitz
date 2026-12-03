@@ -1732,3 +1732,43 @@ fn conditional_outer_loans_expire_after_last_branch_use_x86() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn byte_ranged_projected_field_loans_x86() {
+    // Disjoint field loans must remain usable even when their byte widths differ;
+    // a second mutable loan of either field must be rejected while live.
+    let source=r#"#[repr(C)] struct Inner { small:u16, guard:u32 }
+        #[repr(C)] struct Outer { inner:Inner }
+        fn add_small(x:&mut u16){*x+=2;}
+        fn add_guard(x:&mut u32){*x+=3;}
+        fn run()->i32 {
+            let mut a=Box::new(Outer{inner:Inner{small:19,guard:20}});
+            let small=&mut a.inner.small;
+            let guard=&mut a.inner.guard;
+            add_small(small);
+            add_guard(guard);
+            if a.inner.small==21 && a.inner.guard==23 {42}else{0}
+        }
+        fn main()->i32{run()}"#;
+    let dir=std::env::temp_dir().join(format!("blitz-byte-range-loans-{}",std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let module=ir::compile_source(source).expect("disjoint borrowed byte ranges");
+    for optimized in [false,true] {
+        let mut m=module.clone();
+        if optimized {optimizer::optimize(&mut m);}
+        let exe=dir.join(format!("blitz-{optimized}"));
+        fs::write(&exe,native::executable(&m).unwrap()).unwrap();
+        fs::set_permissions(&exe,fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
+    }
+    let rustc_src=dir.join("reference.rs");
+    fs::write(&rustc_src,source.replace("fn main()->i32{run()}","fn main(){std::process::exit(run());}")).unwrap();
+    let rustc_exe=dir.join("rustc");
+    assert!(Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&rustc_src).arg("-o").arg(&rustc_exe).status().unwrap().success());
+    assert_eq!(Command::new(&rustc_exe).status().unwrap().code(),Some(42));
+    for field in ["small","guard"] {
+        let invalid=source.replace("add_small(small);",&format!("let extra=&mut a.inner.{field};add_small(small);add_guard(extra);"));
+        assert!(ir::compile_source(&invalid).is_err(),"live overlapping {field} loan accepted");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

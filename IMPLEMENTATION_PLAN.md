@@ -133,3 +133,6 @@ Next implement and test aggregate alias region joins that preserve both branch o
 
 ## Next increment after projected alias expiration (2026-12-03)
 Improve conflict checks for overlapping projected aggregate paths and nested conditional joins without broadening unsupported reference and layout forms. Maintain Linux x86-64 and rustc behavioral testing; preserve ARM64 regression coverage as maintenance-only.
+
+## Next actionable compiler increment (after projected byte-range checks)
+Extend path-sensitive region and loan expiry to overlapping nested aggregate projections across conditional joins. Preserve actual scalar widths and parent ownership; add positive disjoint and negative overlapping x86-64 cases and compare with rustc. Retain ARM64 in maintenance mode and do not claim C ABI or Windows native parity.

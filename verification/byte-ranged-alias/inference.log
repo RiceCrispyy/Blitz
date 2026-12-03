@@ -1,0 +1,6 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+running 89 tests
+test aggregate_backward_constraints ... ok
+test aggregate_reborrowing_and_last_use ... 

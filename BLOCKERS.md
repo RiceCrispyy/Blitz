@@ -123,3 +123,6 @@ The current last-use expiration recognizes enclosing continuation references in 
 
 ## Projected conditional alias expiration (2026-12-03)
 No external blocker for Linux implementation. The deduplicated phantom origins and synchronized field-metadata expiration are tested, but borrow checking still uses a conservative statement-scoped approximation; general path-sensitive NLL, arbitrary aggregate aliases, Windows native execution and external C ABI interoperability remain unverified.
+
+## Remaining aggregate alias-analysis limitations (2026-12-03)
+Byte-range conflict checking now accounts for scalar widths for direct boxed field projections, but nested place paths, by-value aggregate aliases, dynamic indices and control-flow-sensitive exclusion remain incomplete. The existing conditional-join loan model is conservative and is not a general Rust NLL engine. No Windows runtime validation is available.

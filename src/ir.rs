@@ -385,7 +385,7 @@ impl Lowerer<'_> {
                 (Aggregate::Record(fields,_,_),Expr::Field(_,f))=>*fields.get(f).ok_or("unknown boxed field")?,
 
                 _=>return Err("invalid boxed aggregate projection".into())
-            };self.check_heap_field_access(base,offset,write)?;return Ok(Some((self.heap_offset(base,offset),ty)));
+            };self.check_heap_field_access(base,offset,ty,write)?;return Ok(Some((self.heap_offset(base,offset),ty)));
         }
         let a=if let Some(a)=self.aggregate_refs.get(name).cloned(){a}
             else if let Some(layout)=self.static_aggregate_layout(name)?{
@@ -768,8 +768,22 @@ impl Lowerer<'_> {
             if parent==name&&(write||*exclusive)&&self.references.get(child).is_none_or(|r|r.0==pointer||self.aggregate_refs.get(name).is_none_or(|a|!aggregate_slots(a).iter().any(|v|v.0==r.0))){return Err("conflicting projected reborrow".into());}
         }Ok(())
     }
-    fn check_heap_field_access(&self,base:usize,offset:usize,write:bool)->Result<(),String>{
-        if self.references.iter().any(|(key,r)|r.3==base&&(write||r.2)&&self.heap_field_loans.get(key).is_none_or(|o|*o==offset)){return Err("conflicting heap field loan".into());}Ok(())
+    fn check_heap_field_access(&self,base:usize,offset:usize,ty:Type,write:bool)->Result<(),String>{
+        let size=scalar_byte_layout(ty)?.0;
+        let end=offset.checked_add(size).ok_or("heap field offset overflow")?;
+        for (key,(_,borrowed_ty,exclusive,origin)) in &self.references {
+            if *origin!=base || !(write||*exclusive) {continue;}
+            // A whole-object loan has no field offset and overlaps every projection.
+            let Some(&borrowed_offset)=self.heap_field_loans.get(key) else {
+                return Err("conflicting heap field loan".into());
+            };
+            let borrowed_size=scalar_byte_layout(*borrowed_ty)?.0;
+            let borrowed_end=borrowed_offset.checked_add(borrowed_size).ok_or("heap field offset overflow")?;
+            if offset<borrowed_end && borrowed_offset<end {
+                return Err("conflicting heap field loan".into());
+            }
+        }
+        Ok(())
     }
     fn heap_field_borrow(&mut self,target:&str,m:bool)->Result<Option<(usize,Type,usize,usize)>,String>{
         let Some((name,field))=target.split_once('.') else{return Ok(None)};
@@ -777,7 +791,7 @@ impl Lowerer<'_> {
         let (offset,t)=*fields.get(field).ok_or("unknown boxed field")?;
         let (base,_,writable)=self.box_binding(name).ok_or("borrow of moved Box")?;
         if m&&!writable{return Err("mutable borrow of immutable Box".into());}
-        self.check_heap_field_access(base,offset,m)?;Ok(Some((self.heap_offset(base,offset),t,base,offset)))
+        self.check_heap_field_access(base,offset,t,m)?;Ok(Some((self.heap_offset(base,offset),t,base,offset)))
     }
     fn projected_reborrow(&mut self,target:&str,m:bool)->Result<Option<(String,usize,Type,usize)>,String>{
         let (name,place)=if let Some((n,f))=target.split_once('.') {(n,Expr::Field(n.into(),f.into()))}else if let Some((n,indices))=target.split_once('['){(n,Expr::Index(n.into(),indices.split('[').map(|k|Expr::Integer(k.into())).collect()))}else{return Ok(None)};
