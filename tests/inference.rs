@@ -3310,3 +3310,29 @@ fn return_signature_loan_survives_reference_transfer() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn return_signature_loan_survives_conditional_join() {
+    let _execution=EXECUTION.lock().unwrap_or_else(|e|e.into_inner());
+    let dir=isolated_dir("blitz-signature-join");
+    let prefix="struct Pair{a:i32,b:i32} fn pick(p:&mut Pair)->&mut i32{&mut p.a} fn forward(a:&mut i32)->&mut i32{a} ";
+    for transfer in ["let joined=if true { &mut *r } else { &mut *r };let s=forward(joined);", "let joined=if false { &mut *r } else { &mut *r };let s=forward(joined);"] {
+        let body=format!("let r=pick(p);{transfer}*s+=1;let a=*s;p.b+=1;a+p.b");
+        let source=format!("{prefix}fn run(p:&mut Pair)->i32{{{body}}} fn main()->i32{{let mut p=Pair{{a:20,b:20}};run(&mut p)}}");
+        let module=ir::compile_source(&source).unwrap_or_else(|e|panic!("{transfer}: {e}"));
+        for optimized in [false,true] {
+            let mut m=module.clone();if optimized{optimizer::optimize(&mut m);}
+            assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),10000),Ok(42));
+            assert_eq!(arm64::Cpu::default().run_elf(&arm_codegen::executable(&m).unwrap(),10000),Ok(42));
+            let exe=dir.join(format!("native-{optimized}"));fs::write(&exe,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&exe,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(exe).status().unwrap().code(),Some(42));
+        }
+        let invalid=source.replace("*s+=1;let a=*s;p.b+=1;","p.b+=1;*s+=1;let a=*s;");
+        assert!(ir::compile_source(&invalid).is_err(),"{transfer}");
+        let src=dir.join("reference.rs");let exe=dir.join("rustc");
+        for (program,valid) in [(&source,true),(&invalid,false)] {
+            fs::write(&src,program.replace("fn main()->i32{let mut p=Pair{a:20,b:20};run(&mut p)}","fn main(){let mut p=Pair{a:20,b:20};std::process::exit(run(&mut p));}")).unwrap();
+            let result=Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&src).arg("-o").arg(&exe).output().unwrap();assert_eq!(result.status.success(),valid);if valid{assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));}
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

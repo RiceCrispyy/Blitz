@@ -1870,34 +1870,23 @@ impl Lowerer<'_> {
                             // Collect *all* of its possible allocation origins before
                             // constructing the new binding; retaining only the tuple
                             // on the public name loses alternate heap-field loans.
+                            // Preserve the immediate parent for every alternative. The
+                            // parent itself retains its ancestor loans until the child expires.
                             let mut inherited=Vec::new();
-                            for parent in [left_parent.as_deref(),right_parent.as_deref()].into_iter().flatten() {
-                                let prefix=format!("$aggregate${parent}$");
-                                for (key,(_,ty,mutable,origin)) in &self.references {
-                                    if key.starts_with(&prefix) {
-                                        inherited.push((*ty,*mutable,*origin,self.heap_field_loans.get(key).copied()));
+                            for (parent,mutable) in [(left_parent.as_deref(),lm),(right_parent.as_deref(),rm)] {
+                                if let Some(parent)=parent {
+                                    if let Some(&(slot,element,writable,_))=self.references.get(parent) {
+                                        for (origin,_,offset) in loop_predecessor_origins(parent,slot,element,writable,&self.references,&self.reborrows,&self.heap_field_loans)?.into_iter().skip(1) {
+                                            inherited.push((origin,Some((parent.to_owned(),mutable)),offset));
+                                        }
                                     }
                                 }
                             }
-                            // Rejoining the same projected alias repeatedly must not
-                            // multiply identical logical origins. Keep distinct
-                            // offsets even when they share an owning allocation.
-                            // The two selected arms already own their primary loans.
-                            // Do not manufacture a second phantom loan for either
-                            // primary origin when a joined alias is joined again.
-                            // Duplicate loans can otherwise spuriously conflict with
-                            // an eligible final-use write, even when every candidate
-                            // points to the same field and has the same permissions.
-                            let primary_origins=[(lt,lm,lb,left_offset),(rt,rm,rb,right_offset)];
-                            let mut unique_origins=Vec::new();
-                            inherited.retain(|entry|{
-                                if primary_origins.contains(entry)||unique_origins.contains(entry){
-                                    false
-                                }else{
-                                    unique_origins.push(*entry);
-                                    true
-                                }
-                            });
+                            let left=(lb,left_parent.clone().map(|p|(p,lm)),left_offset);
+                            let right=(rb,right_parent.clone().map(|p|(p,rm)),right_offset);
+                            inherited.retain(|entry|entry!=&left&&entry!=&right);
+                            inherited.sort_unstable();
+                            inherited.dedup();
                             if lt!=rt || lm!=rm {return Err("conditional reference type or mutability mismatch".into());}
                             if let Some(annotation)=ty {if reference_type(annotation)?!=Some((lt,lm)){return Err("conditional reference annotation mismatch".into());}}
                             let (predicate,ct)=self.expression(condition)?;
@@ -1916,20 +1905,21 @@ impl Lowerer<'_> {
                             // The selected pointer may address either aggregate field.
                             // Keep a separate logical loan for the other branch: a
                             // single origin/offset would make conflict checks unsound.
-                            if lb!=rb || left_offset!=right_offset {
-                                let key=format!("$aggregate${name}${rb}");
-                                self.references.insert(key.clone(),(selected,rt,rm,rb));
-                                if let Some(offset)=right_offset {self.heap_field_loans.insert(key,offset);}
+                            if let Some(parent)=left.1.clone(){self.reborrows.insert(name.clone(),parent);}
+                            if right!=left {
+                                inherited.insert(0,right);
                             }
-                            for (i,(ty,mutable,origin,offset)) in inherited.into_iter().enumerate() {
-                                // Phantom loans track the possible origins while the
-                                // runtime pointer continues to select the active arm.
-                                let key=format!("$aggregate${name}$inherited{i}");
-                                self.references.insert(key.clone(),(selected,ty,mutable,origin));
-                                if let Some(offset)=offset {self.heap_field_loans.insert(key,offset);}
+                            for (i,(origin,parent,offset)) in inherited.into_iter().enumerate() {
+                                let suffix=format!("conditional{i}");
+                                let key=format!("$aggregate${name}${suffix}");
+                                let region=format!("$region${name}${suffix}");
+                                self.references.insert(key.clone(),(selected,lt,lm,origin));
+                                if let Some(parent)=parent {self.reborrows.insert(region.clone(),parent);}
+                                if let Some(offset)=offset {
+                                    self.heap_field_loans.insert(key,offset);
+                                    self.heap_field_loans.insert(region,offset);
+                                }
                             }
-                            if let Some(parent)=left_parent {self.reborrows.insert(format!("$region${name}$0"),(parent,lm));}
-                            if let Some(parent)=right_parent {self.reborrows.insert(format!("$region${name}$1"),(parent,rm));}
                             continue;
                         }
                     }
