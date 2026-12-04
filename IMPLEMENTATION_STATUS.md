@@ -419,3 +419,7 @@ primary target; Windows native execution remains unverified.
 ## Verified loop predecessor parent-loan mutability (2026-12-03)
 
 Starting from `15f1d56`, `src/ir.rs::loop_predecessor_origins` now rejects mutable incoming reference origins whose recorded parent reborrow is shared, including each synthetic `$aggregate$`/`$region$` projected alternative. Shared child references remain permitted with either shared or mutable parents. Unit coverage: `loop_projected_predecessors_validate_parent_mutability`. This safeguards conditional/loop/reassignment predecessor collection, but does not implement the complete projected-reference metadata fixed-point solver. Verification logs: `verification_logs/loop_parent_mutability/`; all nine suites passed (232 tests: 72 library, 2 casts, 16 CLI, 2 compound, 7 differential, 2 graph, 107 inference, 2 IR, 22 native). Offline Cargo check, optimized release build, and executable `blitz 0.4.47` passed. Linux x86-64 remains primary. Next: converge origin-specific parent/offset metadata through loop backedges, with native rustc-positive and negative conflicts.
+
+## Projected ancestor-chain borrow validation (verified, 2026-12-03)
+
+Production `src/ir.rs` now verifies transitive parent mutability for mutable predecessor references through nested synthetic region loans. Passed 233/233 regression tests and optimized release compilation; see `verification_logs/projected_ancestor_chain/`. This is a guard against unsafe provenance joins, not completion of metadata fixed-point convergence.

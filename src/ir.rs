@@ -610,6 +610,23 @@ fn synthetic_loan_owner(key:&str)->Option<&str>{
         .or_else(||key.strip_prefix("$region$"))
         .and_then(|rest|rest.rsplit_once('$').map(|(owner,_)|owner))
 }
+// A mutable projection must be backed by mutable loans along its entire
+// known reborrow ancestry. Checking only the immediate edge misses a shared
+// grandparent after a conditional or loop join. Stop at an unrecorded parent
+// (an origin outside this scope), and use a visited set for cyclic metadata.
+fn validate_mutable_parent_chain(
+    parent:Option<&(String,bool)>, parents:&HashMap<String,(String,bool)>,
+)->Result<(),String>{
+    let mut visited=HashSet::new();
+    let mut current=parent;
+    while let Some((name,mutable))=current {
+        if !mutable {return Err("mutable loop reference has shared ancestor loan".into());}
+        if !visited.insert(name.clone()) {break;}
+        current=parents.get(name);
+    }
+    Ok(())
+}
+
 // Collect possible reference origins from one loop predecessor. A synthetic
 // aggregate alternative and its matching region entry describe *the same*
 // alternative: retain the parent relation instead of dropping it at the loop
@@ -628,9 +645,7 @@ fn loop_predecessor_origins(
     if pointer!=slot {return Err("loop-carried reference storage slot mismatch".into());}
     if t!=ty||m!=writable {return Err("loop-carried reference type mismatch".into());}
     let primary_parent=parents.get(name).cloned();
-    if writable && primary_parent.as_ref().is_some_and(|(_,mutable)| !mutable) {
-        return Err("mutable loop reference has shared parent loan".into());
-    }
+    if writable {validate_mutable_parent_chain(primary_parent.as_ref(),parents)?;}
     let mut origins=vec![(o,primary_parent,offsets.get(name).copied())];
     let prefix=format!("$aggregate${name}$");
     // HashMap iteration order must not select an arbitrary projected origin
@@ -653,9 +668,7 @@ fn loop_predecessor_origins(
                 }
             }
             let parent=parents.get(&region).cloned();
-            if writable && parent.as_ref().is_some_and(|(_,mutable)| !mutable) {
-                return Err("mutable loop reference alternative has shared parent loan".into());
-            }
+            if writable {validate_mutable_parent_chain(parent.as_ref(),parents)?;}
             origins.push((o,parent,offsets.get(key).or_else(||offsets.get(&region)).copied()));
     }
     let mut seen=HashSet::new();
@@ -2806,6 +2819,40 @@ mod loop_loan_edge_tests {
         refs.get_mut("$aggregate$selected$loop9_0").unwrap().2=false;
         parents.insert("$region$selected$loop9_0".to_owned(),("inner".to_owned(),false));
         assert_eq!(loop_predecessor_origins("selected",4,Type::I32,false,&refs,&parents,&HashMap::new()).unwrap().len(),2);
+    }
+
+    #[test]
+    fn projected_mutable_origin_rejects_shared_ancestor_across_multiple_joins() {
+        use super::{loop_predecessor_origins,Type};
+        let mut refs=HashMap::from([
+            ("carried".to_owned(),(5,Type::I32,true,11)),
+            ("$aggregate$carried$loop9_0".to_owned(),(5,Type::I32,true,13)),
+        ]);
+        let mut parents=HashMap::from([
+            ("carried".to_owned(),("first".to_owned(),true)),
+            ("first".to_owned(),("root".to_owned(),true)),
+            ("$region$carried$loop9_0".to_owned(),("middle".to_owned(),true)),
+            ("middle".to_owned(),("shared".to_owned(),false)),
+        ]);
+        let error=loop_predecessor_origins("carried",5,Type::I32,true,
+            &refs,&parents,&HashMap::new()).unwrap_err();
+        assert!(error.contains("shared ancestor"),"{error}");
+        parents.insert("middle".into(),("shared".into(),true));
+        assert_eq!(loop_predecessor_origins("carried",5,Type::I32,true,
+            &refs,&parents,&HashMap::new()).unwrap().len(),2);
+        parents.insert("root".into(),("earlier_shared".into(),false));
+        assert!(loop_predecessor_origins("carried",5,Type::I32,true,
+            &refs,&parents,&HashMap::new()).is_err());
+        // A shared projected reference may legitimately descend from a
+        // mutable source or a shared source, even through several joins.
+        refs.get_mut("carried").unwrap().2=false;
+        refs.get_mut("$aggregate$carried$loop9_0").unwrap().2=false;
+        assert_eq!(loop_predecessor_origins("carried",5,Type::I32,false,
+            &refs,&parents,&HashMap::new()).unwrap().len(),2);
+        // Erroneous cyclic metadata must not hang convergence.
+        parents.insert("root".into(),("first".into(),true));
+        assert_eq!(loop_predecessor_origins("carried",5,Type::I32,false,
+            &refs,&parents,&HashMap::new()).unwrap().len(),2);
     }
 
     #[test]
