@@ -1,0 +1,16 @@
+Baseline: e4360da
+Change: reject contradictory synthetic aggregate/region projection offsets at loop joins.
+Focused test: passed.
+Offline cargo check: passed.
+Library: 64 passed.
+Casts: 2 passed.
+CLI: 16 passed.
+Compound: 2 passed.
+Differential: 7 passed.
+Graph: 2 passed.
+Inference: 106 passed (6 bounded batches).
+IR: 2 passed.
+Native: 22 passed.
+Total: 223 passed, 0 failed.
+Optimized cargo build --release --locked --offline: passed.
+Executable version: blitz 0.4.47.

@@ -601,6 +601,14 @@ fn loop_predecessor_origins(
             if pointer!=slot {return Err("loop-carried aggregate alternative storage slot mismatch".into());}
             if t!=ty||m!=writable {return Err("loop-carried aggregate alternative type mismatch".into());}
             let region=format!("$region${name}${suffix}");
+            // The aggregate and region keys name the same projected loan.
+            // An inconsistent offset cannot be resolved by preferring one
+            // map entry: doing so could understate an overlapping borrow.
+            if let (Some(aggregate_offset),Some(region_offset))=(offsets.get(key),offsets.get(&region)) {
+                if aggregate_offset!=region_offset {
+                    return Err("loop-carried projected reference offset mismatch".into());
+                }
+            }
             origins.push((o,parents.get(&region).cloned(),offsets.get(key).or_else(||offsets.get(&region)).copied()));
         }
     }
@@ -2809,6 +2817,26 @@ mod loop_loan_edge_tests {
         let nested=loop_predecessor_origins("carried",5,Type::I32,false,
             &outer_refs,&outer_parents,&outer_offsets).unwrap();
         assert!(nested.contains(&(13,Some(("parent".into(),false)),Some(8))));
+    }
+
+    #[test]
+    fn loop_join_rejects_conflicting_projected_offsets() {
+        use super::{loop_predecessor_origins,Type};
+        let mut refs=HashMap::new();
+        let parents=HashMap::new();
+        let mut offsets=HashMap::new();
+        refs.insert("carried".into(),(5,Type::I32,false,11));
+        refs.insert("$aggregate$carried$join0".into(),(5,Type::I32,false,13));
+        offsets.insert("$aggregate$carried$join0".into(),8);
+        offsets.insert("$region$carried$join0".into(),16);
+        let error=loop_predecessor_origins("carried",5,Type::I32,false,&refs,&parents,&offsets).unwrap_err();
+        assert!(error.contains("offset mismatch"),"{error}");
+        offsets.insert("$region$carried$join0".into(),8);
+        assert!(loop_predecessor_origins("carried",5,Type::I32,false,&refs,&parents,&offsets).unwrap()
+            .contains(&(13,None,Some(8))));
+        offsets.remove("$aggregate$carried$join0");
+        assert!(loop_predecessor_origins("carried",5,Type::I32,false,&refs,&parents,&offsets).unwrap()
+            .contains(&(13,None,Some(8))));
     }
 
     #[test]
