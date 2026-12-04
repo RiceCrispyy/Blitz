@@ -428,3 +428,6 @@ Production src/ir.rs reserves statically sized aggregate leaf IDs by declaration
 
 ## Reference creation lexical identity increment (2026-12-04)
 Reference creation identity limitations: only direct lexical stack reference creation is stabilized by this increment. Conditional-arm direct borrows, call-site temporaries, dynamically instantiated heap borrows and generalized parent-loan site identities remain unproven. Replay-wide fact universe not yet finite; retain 128-pass limit. Windows native and physical ARM64 unverified.
+
+## Conditional-arm reference identity increment (2026-12-04)
+Only lexical scalar conditional reference bindings and direct conditional stack-borrow arms are newly stabilized. General projected reborrow creation, conditional aggregate field projection IDs, call-site temporary loans and multiple dynamic instances still require dedicated validation. This does not prove a finite complete fact universe; 128-pass replay safeguard retained. Linux x86-64 verified; Windows not executed, ARM64/BlitzVM expansion deferred.

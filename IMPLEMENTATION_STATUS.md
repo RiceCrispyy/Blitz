@@ -542,3 +542,6 @@ Production src/ir.rs reserves statically sized aggregate leaf IDs by declaration
 
 ## Reference creation lexical identity increment (2026-12-04)
 Reference creation site production correction implemented in src/ir.rs: direct stack reference declarations reuse lexical reserved slot, independent of temporary allocation order. Two new tests passed; all 283 current tests passed across nine suites. Offline check, release build, executable version and native/rustc valid/negative smoke passed. No claim of general replay-independent identity for dynamic borrow instances.
+
+## Conditional-arm reference identity increment (2026-12-04)
+Conditional Expr::If reference bindings now reserve their selection and each direct stack borrow arm independently of unrelated temporary allocations. Three new library regressions and one native/rustc differential regression passed. Full verification: 287/287 tests (89 lib, 145 inference, 22 native, 16 CLI, 7 differential, 2 each casts/compound/graph/IR); cargo check passed; optimized release completed in 14.02s, executable v0.4.47. See verification_logs/conditional_identity/.

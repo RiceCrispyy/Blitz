@@ -1,0 +1,10 @@
+Checkpoint increment: conditional-arm lexical reference creation identities (2026-12-04)
+Base commit: 21dd770c3f0fe3b316de3309ef638b2d33bc54ac
+Regression-first baseline: conditional_arm_reference_identity_independent_of_temporary_order failed (selected pointer ids 6 vs 10); conditional_arm_borrow_pointer_identities_are_stable failed (direct arm address ids (9,10) vs (13,14)). Baseline logs preserved.
+Production correction: recursively detect Borrow initializer inside Expr::If for lexical reservations; selected pointer uses reserved declaration slot; independent arm borrow addresses use two distinct reserved lexical slots. JoinLoanIdentities and ProvenanceFacts unchanged.
+Targeted passing: conditional_arm_reference_identity_independent_of_temporary_order, conditional_arm_borrow_pointer_identities_are_stable, conditional_nested_reborrow_sites_remain_distinct, conditional_scalar_reference_identity_native_x86.
+Native targeted: optimized and unoptimized Linux x86-64 return 42; rustc returns 42; invalid conflicting mutation rejected by both.
+Final verification: cargo check --locked --offline passed; library 89/89; inference 145/145 (134 in initial timed-out run + 11 individually); native 22/22; CLI 16/16; differential 7/7; casts, compound, graph, IR 2/2 each; total 287/287.
+Release: cargo build --locked --offline --release passed (14.02s); target/release/blitz --version = blitz 0.4.47; git diff --check passed.
+Execution caveats: inference combined invocation reached tool timeout; individual outstanding tests passed. An initial individual-test invocation omitted PATH to the restored offline toolchain and failed with OS error 2 before rerun with PATH corrected; no production test failure resulted.
+Limits: conditional-arm direct stack references now have lexical identities; projected reborrows, dynamically created loans and call expression temporary identities are not all covered. Dynamic instances must remain distinct. 128-pass replay safeguard retained. No complete finite universe proof. Windows execution not verified, ARM64/BlitzVM unchanged.

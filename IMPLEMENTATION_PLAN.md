@@ -445,3 +445,6 @@ Production src/ir.rs reserves statically sized aggregate leaf IDs by declaration
 
 ## Reference creation lexical identity increment (2026-12-04)
 Completed isolated lexical reference creation identity stabilization using pre-reserved declaration slots; leave 128-pass safeguard. Next priority: conditional-expression and returned-reference creation sites, parent-loan semantic identities, origin-correlated reservation representation and finite-domain proof.
+
+## Conditional-arm reference identity increment (2026-12-04)
+Implemented lexical identity reservation for conditional reference bindings and direct borrow arms. Verified baseline identity instability before production correction. Continue with stable projected reborrow/call-site identities and independently tracked parent-loan ancestry; retain 128-pass convergence safeguard until whole-state termination is proven.

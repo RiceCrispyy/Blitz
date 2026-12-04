@@ -285,7 +285,24 @@ fn visit_local_declarations(stmts: &[Stmt], visit: &mut impl FnMut(&Stmt)) {
     }
 }
 
-fn has_borrows(stmts:&[Stmt])->bool {stmts.iter().any(|s|match s{Stmt::Let(_,_,Expr::Borrow(..))|Stmt::LetMut(_,_,Expr::Borrow(..))=>true,Stmt::If(_,a,b)=>has_borrows(a)||has_borrows(b),Stmt::While(_,b)=>has_borrows(b),_=>false})}
+fn has_borrows(stmts:&[Stmt])->bool {
+    // Conditional reference arms create loans even though the outer
+    // initializer is Expr::If rather than Expr::Borrow. Reserve the lexical
+    // binding slot before lowering either arm, independently of temporaries.
+    fn reference_initializer(expr:&Expr)->bool {
+        match expr {
+            Expr::Borrow(..)=>true,
+            Expr::If(_,yes,no)=>reference_initializer(yes)||reference_initializer(no),
+            _=>false,
+        }
+    }
+    stmts.iter().any(|s|match s {
+        Stmt::Let(_,_,expr)|Stmt::LetMut(_,_,expr)=>reference_initializer(expr),
+        Stmt::If(_,a,b)=>has_borrows(a)||has_borrows(b),
+        Stmt::While(_,b)=>has_borrows(b),
+        _=>false,
+    })
+}
 type ReferenceState = (
     HashMap<String,(usize,Type,bool,usize)>,
     HashMap<String,(String,bool)>,
@@ -345,6 +362,9 @@ struct Lowerer<'a> {
     local_slots: std::rc::Rc<HashMap<usize,usize>>,
     // Lexically reserved aggregate leaves, stable across replay and temporary expressions.
     aggregate_local_slots: std::rc::Rc<HashMap<usize,Vec<usize>>>,
+    // Independent lexical loan addresses for the two conditional arms.
+    // These are stable across replay and never depend on evaluated temporaries.
+    conditional_arm_slots: std::rc::Rc<HashMap<usize,(usize,usize)>>,
     next_id: usize,
     next_label: usize,
     loops: Vec<(usize,usize,HashSet<String>)>,
@@ -1937,7 +1957,7 @@ impl Lowerer<'_> {
                     // runtime-selected branch, so subsequent writes cannot invalidate
                     // either possible referent.
                     if let Expr::If(condition, yes, no)=expr {
-                        let reference_arm = |arm: &Expr, this: &mut Self| -> Result<Option<(usize,Type,bool,usize,Option<String>,Option<usize>)>,String> {
+                        let reference_arm = |arm: &Expr, arm_slot:Option<usize>, this: &mut Self| -> Result<Option<(usize,Type,bool,usize,Option<String>,Option<usize>)>,String> {
                             match arm {
                                 Expr::Name(binding) => {
                                     let Some(&(pointer,element,mutable,origin))=this.references.get(binding) else {return Ok(None)};
@@ -1969,7 +1989,10 @@ impl Lowerer<'_> {
                                     let (base,element,writable,heap)=this.scalar_borrow_place(target)?;
                                     if *mutable && !writable {return Err("mutable reference requires mutable local".into())}
                                     this.check_borrow_access(base,*mutable)?;
-                                    let pointer=if heap {base} else {let id=this.assign();this.operations.push(Op::Address{id,base});id};
+                                    let pointer=if heap {base} else {
+                                        let id=arm_slot.unwrap_or_else(||this.assign());
+                                        this.operations.push(Op::Address{id,base});id
+                                    };
                                     let origin=if this.static_type(target).is_some(){STATIC_ORIGIN}else{base};
                                     Ok(Some((pointer,element,*mutable,origin,None,None)))
                                 }
@@ -1982,8 +2005,9 @@ impl Lowerer<'_> {
                         let right_reference=matches!(no.as_ref(),Expr::Borrow(..)) || matches!(no.as_ref(),Expr::Name(n) if self.references.contains_key(n));
                         if left_reference && right_reference {
                             if matches!(stmt,Stmt::LetMut(..)){return Err("reference binding must be immutable".into());}
-                            let (lp,lt,lm,lb,left_parent,left_offset)=reference_arm(yes,self)?.ok_or("unsupported conditional reference origin")?;
-                            let (rp,rt,rm,rb,right_parent,right_offset)=reference_arm(no,self)?.ok_or("unsupported conditional reference origin")?;
+                            let arm_slots=self.conditional_arm_slots.get(&(stmt as *const Stmt as usize)).copied();
+                            let (lp,lt,lm,lb,left_parent,left_offset)=reference_arm(yes,arm_slots.map(|v|v.0),self)?.ok_or("unsupported conditional reference origin")?;
+                            let (rp,rt,rm,rb,right_parent,right_offset)=reference_arm(no,arm_slots.map(|v|v.1),self)?.ok_or("unsupported conditional reference origin")?;
                             // A named arm may itself be a previous conditional join.
                             // Collect *all* of its possible allocation origins before
                             // constructing the new binding; retaining only the tuple
@@ -2009,7 +2033,11 @@ impl Lowerer<'_> {
                             if let Some(annotation)=ty {if reference_type(annotation)?!=Some((lt,lm)){return Err("conditional reference annotation mismatch".into());}}
                             let (predicate,ct)=self.expression(condition)?;
                             if ct!=Type::Bool{return Err("conditional reference condition must be bool".into());}
-                            let selected=self.assign();
+                            // A conditional reference binding is a lexical loan site.
+                            // Reuse its pre-reserved slot so temporary expressions
+                            // cannot change the identity used by parent-loan transfers.
+                            let selected=self.local_slots.get(&(stmt as *const Stmt as usize))
+                                .copied().unwrap_or_else(||self.assign());
                             let otherwise=self.next_label;self.next_label+=1;
                             let done=self.next_label;self.next_label+=1;
                             self.operations.push(Op::BranchFalse{value:predicate,label:otherwise});
@@ -2888,11 +2916,17 @@ fn lower_records(functions:&[Function],records:&HashMap<String,HashMap<String,Ty
         let return_pointer=if return_shapes[&f.name].is_empty()&&!record_returns.contains_key(&f.name)&&!aggregate_returns.contains_key(&f.name){None}else{let id=physical.len();physical.push(Type::Usize);operations.push(Op::Parameter{id,index:id});Some(id)};
         let static_aggregate_bindings:HashSet<String>=f.params.iter().enumerate().filter(|(i,_)|static_params.contains(&(f.name.clone(),*i))&&aggregate_params[&f.name][*i].is_some()).map(|(_,p)|p.0.clone()).collect();
         let projection_return_origin=reference_returns.get(&f.name).map(|v|region_origins.get(&f.name).cloned().unwrap_or_else(||vec![v.2])).unwrap_or_default().into_iter().filter(|i|aggregate_params[&f.name][*i].is_some()).map(|i|f.params[i].0.clone()).collect();let scalar_return_origin=reference_returns.get(&f.name).map(|v|region_origins.get(&f.name).cloned().unwrap_or_else(||vec![v.2])).unwrap_or_default().into_iter().filter_map(|i|references.get(&if raw_returns.contains(&f.name){format!("$raw${}",f.params[i].0)}else{f.params[i].0.clone()}).map(|r|r.0)).collect();let box_slots=boxes.iter().filter_map(|(n,v)|v.map(|b|(n.clone(),b))).collect();let mut tail_loan_uses=HashSet::new();if let Some(e)=&f.tail{loan_expr(e,&mut tail_loan_uses);}let borrowing=aggregate_params.values().any(|v|v.iter().any(Option::is_some))||reference_params.values().any(|v|v.iter().any(Option::is_some))||has_borrows(&f.statements);
-        let mut local_slots=HashMap::new();let mut aggregate_local_slots=HashMap::new();let mut next_id=physical.len();
+        let mut local_slots=HashMap::new();let mut aggregate_local_slots=HashMap::new();
+        let mut conditional_arm_slots=HashMap::new();let mut next_id=physical.len();
         if borrowing {visit_local_declarations(&f.statements,&mut |stmt| {
             let key=stmt as *const Stmt as usize;
             local_slots.insert(key,next_id);next_id+=1;
             let (annotation,expr)=match stmt {Stmt::Let(_,t,e)|Stmt::LetMut(_,t,e)=>(t.as_deref(),e),_=>unreachable!()};
+            if let Expr::If(_,yes,no)=expr {
+                if matches!(yes.as_ref(),Expr::Borrow(..)) || matches!(no.as_ref(),Expr::Borrow(..)) {
+                    conditional_arm_slots.insert(key,(next_id,next_id+1));next_id+=2;
+                }
+            }
             // Preallocate known aggregate leaves without changing their physical layout.
             let count=match expr {
                 Expr::Record(name,_)=>records.get(name).map(|fields|fields.len()),
@@ -2902,7 +2936,7 @@ fn lower_records(functions:&[Function],records:&HashMap<String,HashMap<String,Ty
             };
             if let Some(count)=count.filter(|n|*n>0 && *n<=256){aggregate_local_slots.insert(key,(next_id..next_id+count).collect());next_id+=count;}
         });}
-        let mut l=Lowerer{statics,static_aggregate_bindings,static_aggregate_returns:&static_aggregate_returns,static_returns:&static_returns,static_params:&static_params,region_origins:&region_origins,scalar_return_origin,projection_return_origin,direct_return_fields:&direct_return_fields,tail_loan_uses,box_layouts,box_slots,boxes,box_param_layouts:&box_param_layouts,box_return_layouts:&box_return_layouts,box_params:&box_params,box_returns:&box_returns,protected_boxes:HashSet::new(),aggregate_returns:&aggregate_returns,aggregate_origin:aggregate_returns.get(&f.name).map(|v|region_origins.get(&f.name).cloned().unwrap_or_else(||vec![v.2])).unwrap_or_default().into_iter().map(|i|f.params[i].0.clone()).collect(),aggregate_params:&aggregate_params,raw_returns:&raw_returns,raw_params:&raw_params,reference_returns:&reference_returns,record_params:&record_params,record_returns:&record_returns,return_pointer,return_shapes:&return_shapes,inferred:infer_locals(f,&inference_signatures,records,&inference_shapes,&inference_records)?,records,record_declarations,record_bytes,aggregates,signatures:&signatures,parameter_shapes:&parameter_shapes,name:&f.name,result,variables:scope,references,mutable_reference_bindings:HashSet::new(),branch_reference_state:None,join_loan_identities:JoinLoanIdentities::default(),reborrows:HashMap::new(),heap_field_loans:HashMap::new(),aggregate_refs,reference_params:&reference_params,borrowing,local_slots:std::rc::Rc::new(local_slots),aggregate_local_slots:std::rc::Rc::new(aggregate_local_slots),next_id,next_label:0,loops:Vec::new(),loop_reference_exits:Vec::new(),operations};
+        let mut l=Lowerer{statics,static_aggregate_bindings,static_aggregate_returns:&static_aggregate_returns,static_returns:&static_returns,static_params:&static_params,region_origins:&region_origins,scalar_return_origin,projection_return_origin,direct_return_fields:&direct_return_fields,tail_loan_uses,box_layouts,box_slots,boxes,box_param_layouts:&box_param_layouts,box_return_layouts:&box_return_layouts,box_params:&box_params,box_returns:&box_returns,protected_boxes:HashSet::new(),aggregate_returns:&aggregate_returns,aggregate_origin:aggregate_returns.get(&f.name).map(|v|region_origins.get(&f.name).cloned().unwrap_or_else(||vec![v.2])).unwrap_or_default().into_iter().map(|i|f.params[i].0.clone()).collect(),aggregate_params:&aggregate_params,raw_returns:&raw_returns,raw_params:&raw_params,reference_returns:&reference_returns,record_params:&record_params,record_returns:&record_returns,return_pointer,return_shapes:&return_shapes,inferred:infer_locals(f,&inference_signatures,records,&inference_shapes,&inference_records)?,records,record_declarations,record_bytes,aggregates,signatures:&signatures,parameter_shapes:&parameter_shapes,name:&f.name,result,variables:scope,references,mutable_reference_bindings:HashSet::new(),branch_reference_state:None,join_loan_identities:JoinLoanIdentities::default(),reborrows:HashMap::new(),heap_field_loans:HashMap::new(),aggregate_refs,reference_params:&reference_params,borrowing,local_slots:std::rc::Rc::new(local_slots),aggregate_local_slots:std::rc::Rc::new(aggregate_local_slots),conditional_arm_slots:std::rc::Rc::new(conditional_arm_slots),next_id,next_label:0,loops:Vec::new(),loop_reference_exits:Vec::new(),operations};
         let initial_continuation=l.tail_loan_uses.clone();let (terminated,_)=l.statements(&f.statements,false,false,&initial_continuation)?;
         if terminated {
             if f.tail.is_some() {return Err(format!("function '{}': unreachable tail expression",f.name));}
@@ -3978,6 +4012,58 @@ mod branch_loan_effect_tests {
 
 #[cfg(test)]
 mod replay_storage_identity_regression {
+    #[test]
+    fn conditional_arm_reference_identity_independent_of_temporary_order() {
+        fn chosen_pointer(prefix:&str)->usize {
+            let source=format!("fn main()->i32{{{prefix}let x=42;let y=7;let choice=true;let selected=if choice {{&x}}else{{&y}};*selected}}");
+            let module=super::compile_source(&source).expect("conditional references must compile");
+            let operations=&module.procedures[0].operations;
+            let branches:Vec<_>=operations.iter().enumerate().filter_map(|(index,op)|
+                matches!(op,super::Op::BranchFalse{..}).then_some(index)).collect();
+            assert_eq!(branches.len(),1,"expected one conditional reference selection");
+            match operations.get(branches[0]+1) {
+                Some(super::Op::Copy{id,..})=>*id,
+                other=>panic!("expected selected reference pointer copy, got {other:?}"),
+            }
+        }
+        assert_eq!(chosen_pointer("let padding=1;"),chosen_pointer("let padding=1+2+3;"),
+            "conditional reference creation site identity changed under unrelated temporary allocations");
+    }
+    #[test]
+    fn conditional_arm_borrow_pointer_identities_are_stable() {
+        fn pointers(prefix:&str)->Vec<(usize,usize)> {
+            let source=format!("fn main()->i32{{{prefix}let x=42;let y=7;let flag=true;let chosen=if flag {{&x}} else {{&y}};*chosen}}");
+            let module=super::compile_source(&source).expect("direct conditional borrows must compile");
+            module.procedures[0].operations.iter().filter_map(|op| match op {
+                super::Op::Address{id,base}=>Some((*id,*base)),_=>None,
+            }).collect()
+        }
+        let simple=pointers("let padding=1;");
+        let complex=pointers("let padding=1+2+3;");
+        assert_eq!(simple.len(),2,"each arm must create an independent borrow");
+        assert_ne!(simple[0].0,simple[1].0,"arm borrow sites must stay distinct");
+        assert_eq!(simple,complex,"conditional arm borrow IDs changed under temporary allocation order");
+    }
+
+    #[test]
+    fn conditional_nested_reborrow_sites_remain_distinct() {
+        fn sites(prefix:&str)->Vec<usize> {
+            let source=format!("fn main()->i32{{{prefix}let x=42;let y=7;let flag=true;let first=&x;let second=&y;let p=if flag {{&*first}}else{{&*second}};let q=if flag {{&*first}}else{{&*second}};*p+*q}}");
+            let module=super::compile_source(&source).expect("nested shared reborrow sites must compile");
+            let ops=&module.procedures[0].operations;
+            ops.iter().enumerate().filter_map(|(i,op)| {
+                if matches!(op,super::Op::BranchFalse{..}) {
+                    match ops.get(i+1) { Some(super::Op::Copy{id,..})=>Some(*id),_=>None }
+                } else {None}
+            }).collect()
+        }
+        let first=sites("let padding=1;");
+        let second=sites("let padding=1+2+3;");
+        assert_eq!(first.len(),2,"expected two independent conditional reborrow sites");
+        assert_ne!(first[0],first[1],"distinct lexical loan sites must stay distinct");
+        assert_eq!(first,second,"nested reborrow loan identities changed with temporary allocation order");
+    }
+
     #[test]
     fn reference_creation_identity_independent_of_temporary_order() {
         // Compare the actual reference-producing IR identifiers.  These are
