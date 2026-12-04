@@ -476,3 +476,11 @@ From d058335, boxed direct whole-aggregate function argument leaves use pre-rese
 ## 2026-12-04 — Next provenance increments
 
 Completed stable lexical reference reassignment-site identity reservation and semantic synthetic transfer tokens. Next: establish a finite and sound dynamic heap allocation abstraction while preserving distinct simultaneously live instances; probe parent-to-synthetic-parent cycles and monitor nonzero parent relationships during multi-pass loop stress; test synthesized call temporaries involving more complex aggregate expressions. Preserve existing 128-pass replay limit until complete transfer termination is proven.
+
+
+### Verified heap allocation-site identity increment
+
+- Added `heap_allocation_slots` for direct lexical `Box::new` declarations and reused the reserved instruction ID for scalar and aggregate `Op::HeapAlloc`; preserved distinct dynamic runtime heap allocations.
+- Added executable tests for identity invariance to unrelated temporaries, independent live objects, repeated Box creation in loops, borrowed-Box destruction rejection, and 512 repeated semantic parent-fact intern transfers.
+- All 316 regressions passed (108 library, 155 inference, 22 native, 16 CLI, 7 differential and 8 smaller suites); offline check and optimized release passed. An inference command timed out after 136 passes, with the remaining 19 individually rerun successfully.
+- Audit and measurements: `verification_logs/heap_site/DOMAIN_AUDIT.md`. Existing 128-pass safeguard retained; full finite abstract heap/parent domain is NOT established. Runtime heap identity and ownership semantics unchanged. Windows not verified.

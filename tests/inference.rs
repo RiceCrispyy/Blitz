@@ -3789,3 +3789,50 @@ fn reassignment_semantic_transfer_cross_backend_x86() {
         .arg("--emit=metadata").arg("-o").arg(dir.join("invalid.rmeta")).output().unwrap().status.success());
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn stable_heap_allocation_sites_native_x86() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = isolated_dir("blitz-stable-heap-sites");
+    let source = "fn main()->i32{let first=Box::new(19i32);let second=Box::new(23i32);*first+*second}";
+    let mut module = ir::compile_source(source).expect("distinct owned allocations");
+    for optimized in [false, true] {
+        if optimized { optimizer::optimize(&mut module); }
+        let path = dir.join(if optimized { "blitz-opt" } else { "blitz-debug" });
+        fs::write(&path, native::executable(&module).expect("native heap executable")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(Command::new(&path).status().unwrap().code(), Some(42));
+    }
+    let rust_src=dir.join("reference.rs");
+    fs::write(&rust_src,"fn main(){let first=Box::new(19i32);let second=Box::new(23i32);std::process::exit(*first+*second);}").unwrap();
+    let exe=dir.join("rustc-native");
+    assert!(Command::new("rustc").args(["-Awarnings"]).arg(&rust_src).arg("-o").arg(&exe).status().unwrap().success());
+    assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
+    let negative="fn main()->i32{let first=Box::new(42i32);let r=&*first;drop(first);*r}";
+    assert!(ir::compile_source(negative).is_err(),"Box drop cannot invalidate a live reference");
+    let invalid=dir.join("invalid.rs");
+    fs::write(&invalid,"fn main(){let first=Box::new(42i32);let r=&*first;drop(first);std::process::exit(*r);}").unwrap();
+    assert!(!Command::new("rustc").arg(&invalid).arg("-o").arg(dir.join("invalid-exe")).output().unwrap().status.success());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn heap_allocation_site_repeats_distinct_dynamic_instances_x86() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e|e.into_inner());
+    let source="fn main()->i32{let mut total=0;let mut i=0;while i<2{let first=Box::new(10i32);let second=Box::new(11i32);total+=*first+*second;i+=1;}total}";
+    let dir=isolated_dir("blitz-heap-site-loop");
+    let mut module=ir::compile_source(source).expect("repeated site dynamic allocations");
+    for optimized in [false,true] {
+        if optimized{optimizer::optimize(&mut module);}
+        let path=dir.join(if optimized{"opt"}else{"debug"});
+        fs::write(&path,native::executable(&module).unwrap()).unwrap();
+        fs::set_permissions(&path,fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(Command::new(&path).status().unwrap().code(),Some(42));
+    }
+    let rust_source=dir.join("ref.rs");
+    fs::write(&rust_source,"fn main(){let mut total=0;let mut i=0;while i<2{let first=Box::new(10i32);let second=Box::new(11i32);total+=*first+*second;i+=1;}std::process::exit(total);}").unwrap();
+    let rust_exe=dir.join("rust-exe");
+    assert!(Command::new("rustc").arg(&rust_source).arg("-o").arg(&rust_exe).status().unwrap().success());
+    assert_eq!(Command::new(&rust_exe).status().unwrap().code(),Some(42));
+    fs::remove_dir_all(dir).unwrap();
+}

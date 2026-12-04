@@ -470,6 +470,9 @@ struct Lowerer<'a> {
     aggregate_refs: HashMap<String,Aggregate>,
     // Reserved lexical scalar-local slots; AST addresses are lookup keys only.
     local_slots: std::rc::Rc<HashMap<usize,usize>>,
+    // Stable lexical heap allocation instruction IDs. Runtime HeapAlloc still executes
+    // for each dynamic instance; these are not abstract object-alias claims.
+    heap_allocation_slots: std::rc::Rc<HashMap<usize,usize>>,
     // Lexically reserved aggregate leaves, stable across replay and temporary expressions.
     aggregate_local_slots: std::rc::Rc<HashMap<usize,Vec<usize>>>,
     // Independent lexical loan addresses for the two conditional arms.
@@ -1448,6 +1451,9 @@ impl Lowerer<'_> {
     fn static_address(&mut self,n:&str)->usize{let id=self.assign();self.operations.push(Op::Call{id:Some(id),name:format!("$static${n}"),args:vec![]});id}
     fn scalar_borrow_place(&mut self,target:&str)->Result<(usize,Type,bool,bool),String>{if let Some(t)=self.static_type(target){let p=self.static_address(target);return Ok((p,t,false,true));}if let Some(n)=target.strip_prefix("$box_deref$"){let (p,t,m)=self.box_binding(n).ok_or("borrow of moved or non-owned Box")?;if t==Type::Unit{return Err("whole aggregate Box borrow unsupported".into());}Ok((p,t,m,true))}else{let (base,t,m)=self.borrow_place(target)?;Ok((base,t,m,false))}}
     fn raw_value(&self,e:&Expr)->Option<(usize,Type)>{if let Expr::Name(n)=e{self.references.get(&format!("$raw${n}")).map(|r|(r.0,r.1))}else{None}}
+    fn heap_allocation_identity(&mut self,site:&Expr)->usize {
+        self.heap_allocation_slots.get(&(site as *const Expr as usize)).copied().unwrap_or_else(||self.assign())
+    }
     fn heap_offset(&mut self,base:usize,offset:usize)->usize{if offset==0{return base;}let rhs=self.usize_constant(offset);let id=self.assign();self.operations.push(Op::Binary{id,operator:'+',lhs:base,rhs});id}
     fn aggregate_box_expr(&self,e:&Expr)->bool{match e{Expr::Name(n)=>self.box_layouts.contains_key(n),Expr::Call(n,_) if self.box_return_layouts.contains_key(n)=>true,Expr::Call(n,a) if n=="$box_new"&&a.len()==1=>self.is_record(&a[0])||self.is_array(&a[0])||matches!(a[0],Expr::Array(..)|Expr::Repeat(..)),_=>false}}
     fn aggregate_box_value(&mut self,e:&Expr,annotation:Option<&str>,hint:Option<Type>)->Result<(usize,Aggregate),String>{
@@ -1460,7 +1466,7 @@ impl Lowerer<'_> {
                     let (values,shape)=if self.is_array(value){self.array_snapshot(value)?}else{let shape=array_shape(value)?;if shape.is_empty()||shape.contains(&0)||shape.iter().try_fold(1usize,|a,b|a.checked_mul(*b)).unwrap_or(usize::MAX)>256{return Err("invalid boxed array size".into());}let element=annotation.map(array_annotation).transpose()?.map(|v|v.0).or(hint);(self.array_values(value,element)?,shape)};
                     if values.is_empty()||values.len()>256||values.iter().any(|v|v.1==Type::Unit||v.1!=values[0].1){return Err("invalid boxed array elements".into());}let layout=Aggregate::Array(values.iter().enumerate().map(|(i,v)|(i*8,v.1)).collect(),false,shape);(layout,values.into_iter().enumerate().map(|(i,(v,t))|(i*8,v,t)).collect())
                 };
-                if values.is_empty()||values.len()>256{return Err("invalid boxed aggregate size".into());}let p=self.assign();self.operations.push(Op::HeapAlloc{id:p,size:None});for (offset,value,ty) in values{let pointer=self.heap_offset(p,offset);self.operations.push(Op::HeapStore{pointer,value,ty});}(p,layout)
+                if values.is_empty()||values.len()>256{return Err("invalid boxed aggregate size".into());}let p=self.heap_allocation_identity(e);self.operations.push(Op::HeapAlloc{id:p,size:None});for (offset,value,ty) in values{let pointer=self.heap_offset(p,offset);self.operations.push(Op::HeapStore{pointer,value,ty});}(p,layout)
             },_=>return Err("expected aggregate Box value".into())
         };if let Some(t)=annotation{if !aggregate_matches(&layout,t,false)?{return Err("aggregate Box type mismatch".into());}}Ok((pointer,layout))
     }
@@ -1468,7 +1474,7 @@ impl Lowerer<'_> {
     fn owned_value(&mut self,e:&Expr,expected:Option<Type>)->Result<(usize,Type),String>{
         let (p,t)=match e {
             Expr::Name(n)=>{if self.protected_boxes.contains(n){return Err("conditional move of outer Box unsupported".into());}let (p,_,_)=self.box_binding(n).ok_or("use of moved or non-owned value")?;self.check_borrow_access(p,true)?;let (p,t,_)=self.boxes.get_mut(n).and_then(Option::take).ok_or("use of moved or non-owned value")?;(p,t)},
-            Expr::Call(n,args) if n=="$box_new"=>{if args.len()!=1{return Err("Box::new expects one value".into());}let (v,t)=self.contextual(&args[0],expected)?;if t==Type::Unit{return Err("Box requires non-unit scalar".into());}let p=self.assign();self.operations.push(Op::HeapAlloc{id:p,size:None});self.operations.push(Op::HeapStore{pointer:p,value:v,ty:t});(p,t)},
+            Expr::Call(n,args) if n=="$box_new"=>{if args.len()!=1{return Err("Box::new expects one value".into());}let (v,t)=self.contextual(&args[0],expected)?;if t==Type::Unit{return Err("Box requires non-unit scalar".into());}let p=self.heap_allocation_identity(e);self.operations.push(Op::HeapAlloc{id:p,size:None});self.operations.push(Op::HeapStore{pointer:p,value:v,ty:t});(p,t)},
             Expr::Call(n,args) if self.box_returns.contains_key(n)=>{let t=self.box_returns[n];let args=self.call_inputs(n,args)?;let p=self.assign();self.operations.push(Op::Call{id:Some(p),name:n.clone(),args});(p,t)},
             _=>return Err("expected owned Box value".into()),
         };if expected.is_some_and(|v|v!=t){return Err("Box type mismatch".into());}Ok((p,t))
@@ -3180,8 +3186,18 @@ fn lower_records(functions:&[Function],records:&HashMap<String,HashMap<String,Ty
         let projection_return_origin=reference_returns.get(&f.name).map(|v|region_origins.get(&f.name).cloned().unwrap_or_else(||vec![v.2])).unwrap_or_default().into_iter().filter(|i|aggregate_params[&f.name][*i].is_some()).map(|i|f.params[i].0.clone()).collect();let scalar_return_origin=reference_returns.get(&f.name).map(|v|region_origins.get(&f.name).cloned().unwrap_or_else(||vec![v.2])).unwrap_or_default().into_iter().filter_map(|i|references.get(&if raw_returns.contains(&f.name){format!("$raw${}",f.params[i].0)}else{f.params[i].0.clone()}).map(|r|r.0)).collect();let box_slots=boxes.iter().filter_map(|(n,v)|v.map(|b|(n.clone(),b))).collect();let mut tail_loan_uses=HashSet::new();if let Some(e)=&f.tail{loan_expr(e,&mut tail_loan_uses);}let borrowing=aggregate_params.values().any(|v|v.iter().any(Option::is_some))||reference_params.values().any(|v|v.iter().any(Option::is_some))||has_borrows(&f.statements);
         let mut inferred_borrow_widths=HashMap::new();
         inferred_aggregate_borrow_widths(&f.statements,records,&mut inferred_borrow_widths,&mut HashMap::new());
+        let mut next_id=physical.len();
         let mut local_slots=HashMap::new();let mut aggregate_local_slots=HashMap::new();
-        let mut conditional_arm_slots=HashMap::new();let mut aggregate_borrow_slots=HashMap::new();let mut dynamic_projection_slots=HashMap::new();let mut next_id=physical.len();
+        let mut heap_allocation_slots=HashMap::new();
+        // These are instruction/site IDs, not concrete allocation identities.
+        // One instruction may execute repeatedly and allocate distinct objects.
+        visit_local_declarations(&f.statements,&mut |stmt| {
+            let expr=match stmt {Stmt::Let(_,_,expr)|Stmt::LetMut(_,_,expr)=>expr,_=>unreachable!()};
+            if matches!(expr,Expr::Call(name,_) if name=="$box_new") {
+                heap_allocation_slots.insert(expr as *const Expr as usize,next_id);next_id+=1;
+            }
+        });
+        let mut conditional_arm_slots=HashMap::new();let mut aggregate_borrow_slots=HashMap::new();let mut dynamic_projection_slots=HashMap::new();
         let mut call_argument_slots=HashMap::new();let mut call_aggregate_leaf_slots=HashMap::new();
         let mut reference_assignment_slots=HashMap::new();
         if borrowing {visit_reference_assignment_sites(&f.statements,&mut |stmt|{
@@ -3242,7 +3258,7 @@ fn lower_records(functions:&[Function],records:&HashMap<String,HashMap<String,Ty
                 }
             }
         });
-        let mut l=Lowerer{statics,static_aggregate_bindings,static_aggregate_returns:&static_aggregate_returns,static_returns:&static_returns,static_params:&static_params,region_origins:&region_origins,scalar_return_origin,projection_return_origin,direct_return_fields:&direct_return_fields,tail_loan_uses,box_layouts,box_slots,boxes,box_param_layouts:&box_param_layouts,box_return_layouts:&box_return_layouts,box_params:&box_params,box_returns:&box_returns,protected_boxes:HashSet::new(),aggregate_returns:&aggregate_returns,aggregate_origin:aggregate_returns.get(&f.name).map(|v|region_origins.get(&f.name).cloned().unwrap_or_else(||vec![v.2])).unwrap_or_default().into_iter().map(|i|f.params[i].0.clone()).collect(),aggregate_params:&aggregate_params,raw_returns:&raw_returns,raw_params:&raw_params,reference_returns:&reference_returns,record_params:&record_params,record_returns:&record_returns,return_pointer,return_shapes:&return_shapes,inferred:infer_locals(f,&inference_signatures,records,&inference_shapes,&inference_records)?,records,record_declarations,record_bytes,aggregates,signatures:&signatures,parameter_shapes:&parameter_shapes,name:&f.name,result,variables:scope,references,mutable_reference_bindings:HashSet::new(),branch_reference_state:None,join_loan_identities:JoinLoanIdentities::default(),reborrows:HashMap::new(),heap_field_loans:HashMap::new(),aggregate_refs,reference_params:&reference_params,borrowing,local_slots:std::rc::Rc::new(local_slots),aggregate_local_slots:std::rc::Rc::new(aggregate_local_slots),conditional_arm_slots:std::rc::Rc::new(conditional_arm_slots),aggregate_borrow_slots:std::rc::Rc::new(aggregate_borrow_slots),active_aggregate_borrow:None,reference_assignment_slots:std::rc::Rc::new(reference_assignment_slots),call_argument_slots:std::rc::Rc::new(call_argument_slots),call_aggregate_leaf_slots:std::rc::Rc::new(call_aggregate_leaf_slots),dynamic_projection_slots:std::rc::Rc::new(dynamic_projection_slots),active_dynamic_projection:None,diagnostic_totals:std::rc::Rc::new(std::cell::RefCell::new(ProvenanceDiagnosticTotals::default())),diagnostics_enabled:std::env::var_os("BLITZ_PROVENANCE_DIAGNOSTICS").is_some(),next_id,next_label:0,loops:Vec::new(),loop_reference_exits:Vec::new(),operations};
+        let mut l=Lowerer{statics,static_aggregate_bindings,static_aggregate_returns:&static_aggregate_returns,static_returns:&static_returns,static_params:&static_params,region_origins:&region_origins,scalar_return_origin,projection_return_origin,direct_return_fields:&direct_return_fields,tail_loan_uses,box_layouts,box_slots,boxes,box_param_layouts:&box_param_layouts,box_return_layouts:&box_return_layouts,box_params:&box_params,box_returns:&box_returns,protected_boxes:HashSet::new(),aggregate_returns:&aggregate_returns,aggregate_origin:aggregate_returns.get(&f.name).map(|v|region_origins.get(&f.name).cloned().unwrap_or_else(||vec![v.2])).unwrap_or_default().into_iter().map(|i|f.params[i].0.clone()).collect(),aggregate_params:&aggregate_params,raw_returns:&raw_returns,raw_params:&raw_params,reference_returns:&reference_returns,record_params:&record_params,record_returns:&record_returns,return_pointer,return_shapes:&return_shapes,inferred:infer_locals(f,&inference_signatures,records,&inference_shapes,&inference_records)?,records,record_declarations,record_bytes,aggregates,signatures:&signatures,parameter_shapes:&parameter_shapes,name:&f.name,result,variables:scope,references,mutable_reference_bindings:HashSet::new(),branch_reference_state:None,join_loan_identities:JoinLoanIdentities::default(),reborrows:HashMap::new(),heap_field_loans:HashMap::new(),aggregate_refs,reference_params:&reference_params,borrowing,heap_allocation_slots:std::rc::Rc::new(heap_allocation_slots),local_slots:std::rc::Rc::new(local_slots),aggregate_local_slots:std::rc::Rc::new(aggregate_local_slots),conditional_arm_slots:std::rc::Rc::new(conditional_arm_slots),aggregate_borrow_slots:std::rc::Rc::new(aggregate_borrow_slots),active_aggregate_borrow:None,reference_assignment_slots:std::rc::Rc::new(reference_assignment_slots),call_argument_slots:std::rc::Rc::new(call_argument_slots),call_aggregate_leaf_slots:std::rc::Rc::new(call_aggregate_leaf_slots),dynamic_projection_slots:std::rc::Rc::new(dynamic_projection_slots),active_dynamic_projection:None,diagnostic_totals:std::rc::Rc::new(std::cell::RefCell::new(ProvenanceDiagnosticTotals::default())),diagnostics_enabled:std::env::var_os("BLITZ_PROVENANCE_DIAGNOSTICS").is_some(),next_id,next_label:0,loops:Vec::new(),loop_reference_exits:Vec::new(),operations};
         let initial_continuation=l.tail_loan_uses.clone();let (terminated,_)=l.statements(&f.statements,false,false,&initial_continuation)?;
         if terminated {
             if f.tail.is_some() {return Err(format!("function '{}': unreachable tail expression",f.name));}
@@ -4697,5 +4713,46 @@ mod replay_storage_identity_regression {
         assert_eq!(first.len(), 3);
         assert_eq!(first.iter().collect::<std::collections::HashSet<_>>().len(), 3);
         assert_eq!(first, second, "unrelated temporary allocation shifted local storage");
+    }
+}
+
+#[cfg(test)]
+mod heap_allocation_identity_regression {
+    use super::{compile_source,Op};
+    #[test]
+    fn boxed_allocation_sites_ignore_unrelated_temporary_order() {
+        fn allocation_ids(prefix:&str)->Vec<usize> {
+            let source=format!("fn main()->i32{{{prefix} let first=Box::new(19i32);let second=Box::new(23i32);*first+*second}}");
+            let module=compile_source(&source).expect("valid independent owned heap allocations");
+            module.procedures.iter().find(|p|p.name=="main").unwrap().operations.iter().filter_map(|op|match op{Op::HeapAlloc{id,..}=>Some(*id),_=>None}).collect()
+        }
+        let plain=allocation_ids("let padding=1;");
+        let extra=allocation_ids("let padding=1+2+3;");
+        assert_eq!(plain.len(),2);
+        assert_ne!(plain[0],plain[1],"independent allocation sites cannot share an SSA ID");
+        assert_eq!(plain,extra,"unrelated expression temporaries changed heap allocation-site identities");
+    }
+}
+
+#[cfg(test)]
+mod recursive_parent_identity_tests {
+    use super::JoinLoanIdentities;
+    #[test]
+    fn repeated_parent_fact_transfers_do_not_create_fresh_tokens() {
+        // Parent keys are opaque semantic names. Replaying the same chain
+        // must reuse its existing tokens, including a cycle in the metadata.
+        let ids=JoinLoanIdentities::default();
+        let facts=[
+            (7,Some(("root".to_string(),true)),None),
+            (7,Some(("$region$child".to_string(),false)),Some(8)),
+            (11,Some(("$region$cycle".to_string(),true)),None),
+        ];
+        let baseline:Vec<_>=facts.iter().cloned().map(|fact|ids.identity(fact)).collect();
+        for _ in 0..512 {
+            let replay:Vec<_>=facts.iter().rev().cloned().map(|fact|ids.identity(fact)).collect();
+            assert_eq!(replay,baseline.iter().rev().copied().collect::<Vec<_>>());
+            assert_eq!(ids.0.borrow().len(),facts.len());
+        }
+        assert_eq!(baseline.iter().copied().collect::<std::collections::HashSet<_>>().len(),facts.len());
     }
 }

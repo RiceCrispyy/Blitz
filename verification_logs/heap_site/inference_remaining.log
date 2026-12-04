@@ -1,0 +1,403 @@
+=== 1/19 aggregate_reference_parameters exit 0 ===
+
+running 1 test
+test aggregate_reference_parameters ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 154 filtered out; finished in 0.13s
+
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+warning: field `b` is never read
+ --> /tmp/blitz-aggregate-param-373456-0/ref.rs:1:19
+  |
+1 | struct Pair{a:i32,b:i32} fn update(p:&mut Pair,v:&mut [i32;2]){p.a+=2;v[1]+=4;} fn forward(p:&mut Pair,v:&mut [i32;2]){update(p,v);} fn r...
+  |        ----       ^
+  |        |
+  |        field in this struct
+  |
+  = note: `#[warn(dead_code)]` on by default
+
+warning: 1 warning emitted
+
+
+=== 2/19 aggregate_reference_returns exit 0 ===
+
+running 1 test
+test aggregate_reference_returns ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 154 filtered out; finished in 0.13s
+
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+warning: field `b` is never read
+ --> /tmp/blitz-aggregate-return-373473-0/ref.rs:1:19
+  |
+1 | struct Pair{a:i32,b:i32} fn update(p:&mut Pair)->&mut Pair{p.a+=2;p} fn array(v:&[i32;2])->&[i32;2]{return v;} fn answer()->i32{let mut p...
+  |        ----       ^
+  |        |
+  |        field in this struct
+  |
+  = note: `#[warn(dead_code)]` on by default
+
+warning: 1 warning emitted
+
+
+=== 3/19 break_only_projected_loan_remains_protected_x86 exit 0 ===
+
+running 1 test
+test break_only_projected_loan_remains_protected_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 154 filtered out; finished in 0.17s
+
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+error[E0506]: cannot assign to `box_value.inner.small` because it is borrowed
+  --> /tmp/blitz-break-edge-373490-0/invalid.rs:13:21
+   |
+5  |             let borrowed=&box_value.inner.small;
+   |                          ---------------------- `box_value.inner.small` is borrowed here
+...
+9  |                     let seen=*borrowed;
+   |                              --------- borrow later used here
+...
+13 |                     box_value.inner.small+=1;
+   |                     ^^^^^^^^^^^^^^^^^^^^^^^^ `box_value.inner.small` is assigned to here but it was already borrowed
+
+error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0506`.
+
+=== 4/19 loop_carried_conditional_reference_origins_x86 exit 0 ===
+
+running 1 test
+test loop_carried_conditional_reference_origins_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 154 filtered out; finished in 0.19s
+
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+error[E0506]: cannot assign to `x` because it is borrowed
+ --> /tmp/blitz-loop-origin-union-373510-0/invalid.rs:3:9
+  |
+1 | fn run()->i32 {let mut x=19;let y=23;let a=&x;let b=&y;
+  |                                            -- `x` is borrowed here
+2 |         let mut i=0;while i<2 {let selected=if i==0 {a}else{b};
+  |                                                      - borrow later used here
+3 |         x+=1;let seen=*selected;i+=1;}x}
+  |         ^^^^ `x` is assigned to here but it was already borrowed
+
+error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0506`.
+
+=== 5/19 owned_box_temporary_cleanup_and_nested_borrows exit 0 ===
+
+running 1 test
+test owned_box_temporary_cleanup_and_nested_borrows ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 154 filtered out; finished in 0.32s
+
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+warning: unused return value of `Box::<T>::new` that must be used
+ --> /tmp/blitz-box-temp-373530-0/ref.rs:1:163
+  |
+1 | ...er()->i32{let a=Box::new(21);let mut n=0;while n<4200{make();Box::new(1);n+=1;}combine(&*a,read(&*a))} fn main(){std::process::exit(an...
+  |                                                                 ^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_must_use)]` on by default
+help: use `let _ = ...` to ignore the resulting value
+  |
+1 | fn make()->Box<i32>{Box::new(1)} fn read(r:&i32)->i32{*r} fn combine(r:&i32,x:i32)->i32{*r+x} fn answer()->i32{let a=Box::new(21);let mut n=0;while n<4200{make();let _ = Box::new(1);n+=1;}combine(&*a,read(&*a))} fn main(){std::process::exit(answer());}
+  |                                                                                                                                                                   +++++++
+
+warning: 1 warning emitted
+
+
+=== 6/19 reassigned_conditional_reference_alternatives_x86 exit 0 ===
+
+running 1 test
+test reassigned_conditional_reference_alternatives_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 154 filtered out; finished in 0.11s
+
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+error[E0506]: cannot assign to `second` because it is borrowed
+ --> /tmp/blitz-forward-reference-373547-0/reference.rs:6:9
+  |
+4 |         if first==7 {selected=&second;} else {selected=&third;}
+  |                               ------- `second` is borrowed here
+5 |         let mut forwarded=&first;forwarded=selected;
+6 |         second=42;std::process::exit(*forwarded)
+  |         ^^^^^^^^^                    ---------- borrow later used here
+  |         |
+  |         `second` is assigned to here but it was already borrowed
+
+error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0506`.
+
+=== 7/19 shared_runtime_indexed_scalar_borrow_native_x86 exit 0 ===
+
+running 1 test
+test shared_runtime_indexed_scalar_borrow_native_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 154 filtered out; finished in 0.91s
+
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+error[E0506]: cannot assign to `a[_]` because it is borrowed
+ --> /tmp/blitz-shared-runtime-index-borrow-373567-0/invalid-0.rs:1:64
+  |
+1 | fn answer()->i32{let mut a=[19i32,23];let i=1usize;let x=&a[i];a[0]=5;*x+19} fn main(){std::process::exit(answer());}
+  |                                                          ----- ^^^^^^ -- borrow later used here
+  |                                                          |     |
+  |                                                          |     `a[_]` is assigned to here but it was already borrowed
+  |                                                          `a[_]` is borrowed here
+
+error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0506`.
+error[E0499]: cannot borrow `a[_]` as mutable more than once at a time
+ --> /tmp/blitz-shared-runtime-index-borrow-373567-0/invalid-1.rs:1:74
+  |
+1 | fn answer()->i32{let mut a=[19i32,23];let i=1usize;let x=&mut a[i];let y=&mut a[0];*x+*y} fn main(){std::process::exit(answer());}
+  |                                                          ---------       ^^^^^^^^^ -- first borrow later used here
+  |                                                          |               |
+  |                                                          |               second mutable borrow occurs here
+  |                                                          first mutable borrow occurs here
+  |
+  = help: use `.split_at_mut(position)` to obtain two mutable non-overlapping sub-slices
+
+error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0499`.
+error[E0502]: cannot borrow `a[_]` as immutable because it is also borrowed as mutable
+ --> /tmp/blitz-shared-runtime-index-borrow-373567-0/invalid-2.rs:1:74
+  |
+1 | fn answer()->i32{let mut a=[19i32,23];let i=1usize;let x=&mut a[i];let y=&a[0];*x+*y} fn main(){std::process::exit(answer());}
+  |                                                          ---------       ^^^^^ -- mutable borrow later used here
+  |                                                          |               |
+  |                                                          |               immutable borrow occurs here
+  |                                                          mutable borrow occurs here
+  |
+  = help: use `.split_at_mut(position)` to obtain two mutable non-overlapping sub-slices
+
+error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0502`.
+
+thread 'main' panicked at /tmp/blitz-shared-runtime-index-borrow-373567-0/oob.rs:1:76:
+index out of bounds: the len is 2 but the index is 3
+stack backtrace:
+   0:     0x55dc7638c77a - std::backtrace_rs::backtrace::libunwind::trace::h2740d05102fd9881
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/../../backtrace/src/backtrace/libunwind.rs:116:5
+   1:     0x55dc7638c77a - std::backtrace_rs::backtrace::trace_unsynchronized::h93ae2edf130065c8
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/../../backtrace/src/backtrace/mod.rs:66:5
+   2:     0x55dc7638c77a - std::sys::backtrace::_print_fmt::h7660a544e6110dd9
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/sys/backtrace.rs:66:9
+   3:     0x55dc7638c77a - <std::sys::backtrace::BacktraceLock::print::DisplayBacktrace as core::fmt::Display>::fmt::hfc616348d9ad0abc
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/sys/backtrace.rs:39:26
+   4:     0x55dc763a7e63 - core::fmt::rt::Argument::fmt::h3a92517f8117fcd5
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/core/src/fmt/rt.rs:177:76
+   5:     0x55dc763a7e63 - core::fmt::write::h7ca648217bc79799
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/core/src/fmt/mod.rs:1440:21
+   6:     0x55dc7638a103 - std::io::Write::write_fmt::h7960c58bfa5ccbcb
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/io/mod.rs:1887:15
+   7:     0x55dc7638c5c2 - std::sys::backtrace::BacktraceLock::print::h3fb349e80cbe0423
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/sys/backtrace.rs:42:9
+   8:     0x55dc7638d620 - std::panicking::default_hook::{{closure}}::h3366e5842cba645d
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:295:22
+   9:     0x55dc7638d400 - std::panicking::default_hook::hd7573a5d4879884b
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:322:9
+  10:     0x55dc7638dc92 - std::panicking::rust_panic_with_hook::h66e909d048c263a9
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:828:13
+  11:     0x55dc7638db2a - std::panicking::begin_panic_handler::{{closure}}::h8d9aa8be7e8634cf
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:701:13
+  12:     0x55dc7638cc79 - std::sys::backtrace::__rust_end_short_backtrace::h7d7e47ef99abf6aa
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/sys/backtrace.rs:168:18
+  13:     0x55dc7638d7bd - rust_begin_unwind
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:692:5
+  14:     0x55dc7636d180 - core::panicking::panic_fmt::hf8ffc7c15bfb58a0
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/core/src/panicking.rs:75:14
+  15:     0x55dc7636d301 - core::panicking::panic_bounds_check::ha76acd1fe0c5813b
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/core/src/panicking.rs:273:5
+  16:     0x55dc7636d96d - oob::answer::h76f1dace2eff2ea5
+  17:     0x55dc7636d996 - oob::main::hca9dc35f476a5edd
+  18:     0x55dc7636d883 - core::ops::function::FnOnce::call_once::h0fefeef9ecc577c9
+  19:     0x55dc7636d866 - std::sys::backtrace::__rust_begin_short_backtrace::h93a0980a7273a89c
+  20:     0x55dc7636d849 - std::rt::lang_start::{{closure}}::h8726f03eea0f5758
+  21:     0x55dc763887f7 - core::ops::function::impls::<impl core::ops::function::FnOnce<A> for &F>::call_once::h6889704b556d4c77
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/core/src/ops/function.rs:284:13
+  22:     0x55dc763887f7 - std::panicking::try::do_call::hb54df035e1ac8c92
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:584:40
+  23:     0x55dc763887f7 - std::panicking::try::h58823af4bcc61a96
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:547:19
+  24:     0x55dc763887f7 - std::panic::catch_unwind::hc30ff8fe04ef2371
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panic.rs:358:14
+  25:     0x55dc763887f7 - std::rt::lang_start_internal::{{closure}}::h527f54f1892dcb9b
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/rt.rs:174:48
+  26:     0x55dc763887f7 - std::panicking::try::do_call::h41aaba5fff752501
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:584:40
+  27:     0x55dc763887f7 - std::panicking::try::hf0596d206f5fce25
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:547:19
+  28:     0x55dc763887f7 - std::panic::catch_unwind::h5a2061dbbb8ffdf4
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panic.rs:358:14
+  29:     0x55dc763887f7 - std::rt::lang_start_internal::heee0af441e41a6d2
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/rt.rs:174:20
+  30:     0x55dc7636d827 - std::rt::lang_start::h30a4ba8c19d84715
+  31:     0x55dc7636d9c5 - main
+  32:     0x7f5e6e2b9ca8 - <unknown>
+  33:     0x7f5e6e2b9d65 - __libc_start_main
+  34:     0x55dc7636d731 - _start
+  35:                0x0 - <unknown>
+error[E0515]: cannot return value referencing local data `a[_]`
+ --> /tmp/blitz-shared-runtime-index-borrow-373567-0/escape.rs:1:76
+  |
+1 | fn escape()->&'static i32{let a=[19i32,23];let i=1usize;let selected=&a[i];selected}  fn main(){let _=escape();}
+  |                                                                      ----- ^^^^^^^^ returns a value referencing data owned by the current function
+  |                                                                      |
+  |                                                                      `a[_]` is borrowed here
+
+error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0515`.
+error[E0515]: cannot return value referencing local data `a[_]`
+ --> /tmp/blitz-shared-runtime-index-borrow-373567-0/loop_escape.rs:1:102
+  |
+1 | ...=[19i32,23];let selected=&a[i];return selected;}i+=1usize;let a=[1i32,2];&a[0]} fn main(){let _=escape();}
+  |                             -----        ^^^^^^^^ returns a value referencing data owned by the current function
+  |                             |
+  |                             `a[_]` is borrowed here
+
+error[E0515]: cannot return reference to local data `a[_]`
+ --> /tmp/blitz-shared-runtime-index-borrow-373567-0/loop_escape.rs:1:137
+  |
+1 | ...selected;}i+=1usize;let a=[1i32,2];&a[0]} fn main(){let _=escape();}
+  |                                       ^^^^^ returns a reference to data owned by the current function
+
+error: aborting due to 2 previous errors
+
+For more information about this error, try `rustc --explain E0515`.
+
+=== 8/19 stack_arguments_execution exit 0 ===
+
+running 1 test
+test stack_arguments_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 154 filtered out; finished in 1.00s
+
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+=== 9/19 static_aggregate_parameters_execution exit 0 ===
+
+running 1 test
+test static_aggregate_parameters_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 154 filtered out; finished in 0.55s
+
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+=== 10/19 static_aggregate_return_execution exit 0 ===
+
+running 1 test
+test static_aggregate_return_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 154 filtered out; finished in 0.53s
+
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+=== 11/19 static_aggregate_storage_execution exit 0 ===
+
+running 1 test
+test static_aggregate_storage_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 154 filtered out; finished in 0.55s
+
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+=== 12/19 static_direct_reads_use_persistent_storage exit 0 ===
+
+running 1 test
+test static_direct_reads_use_persistent_storage ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 154 filtered out; finished in 0.00s
+
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+=== 13/19 static_pages_are_read_only_in_arm_guest exit 0 ===
+
+running 1 test
+test static_pages_are_read_only_in_arm_guest ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 154 filtered out; finished in 0.00s
+
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+=== 14/19 static_wide_binary_storage_execution exit 0 ===
+
+running 1 test
+test static_wide_binary_storage_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 154 filtered out; finished in 0.26s
+
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+=== 15/19 static_wide_typed_reference_execution exit 0 ===
+
+running 1 test
+test static_wide_typed_reference_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 154 filtered out; finished in 1.03s
+
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+=== 16/19 terminated_conditional_branch_does_not_inherit_continuation_loans_x86 exit 0 ===
+
+running 1 test
+test terminated_conditional_branch_does_not_inherit_continuation_loans_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 154 filtered out; finished in 0.19s
+
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+=== 17/19 tuple_execution exit 0 ===
+
+running 1 test
+test tuple_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 154 filtered out; finished in 0.12s
+
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+=== 18/19 whole_local_aggregate_references_and_scoped_borrows exit 0 ===
+
+running 1 test
+test whole_local_aggregate_references_and_scoped_borrows ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 154 filtered out; finished in 0.10s
+
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+=== 19/19 wide_constant_execution exit 0 ===
+
+running 1 test
+test wide_constant_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 154 filtered out; finished in 0.09s
+
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.01s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+

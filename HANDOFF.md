@@ -561,3 +561,11 @@ From d058335, boxed direct whole-aggregate function argument leaves use pre-rese
 ## 2026-12-04 — Stable reference reassignment provenance checkpoint
 
 From `bbd0d34`, the compiler now reserves `(pointer-address, transfer-site)` identities for lexical reference assignment statements. Direct scalar reborrow pointer creation reuses the reserved address; synthetic `previous` and `source` loans incorporate the stable transfer-site token and `JoinLoanIdentities`' complete `(origin,parent,offset)` semantic token rather than `self.assign()` and alternative enumeration. The baseline `reassignment_temporary_identity_ignores_unrelated_allocations` failed with address IDs `[3,7]` vs `[3,11]`, and passed following correction. New `reassignment_semantic_transfer_cross_backend_x86` checks loop backedges and rustc positive/negative behavior. All 312 tests passed; release compiled and reports `blitz 0.4.47`. See `verification_logs/reassignment_stable/` for evidence. `AGENTS.md` unchanged. Continue finite-universe and parent-ancestry investigations; do not remove the 128-pass safeguard.
+
+
+### Verified heap allocation-site identity increment
+
+- Added `heap_allocation_slots` for direct lexical `Box::new` declarations and reused the reserved instruction ID for scalar and aggregate `Op::HeapAlloc`; preserved distinct dynamic runtime heap allocations.
+- Added executable tests for identity invariance to unrelated temporaries, independent live objects, repeated Box creation in loops, borrowed-Box destruction rejection, and 512 repeated semantic parent-fact intern transfers.
+- All 316 regressions passed (108 library, 155 inference, 22 native, 16 CLI, 7 differential and 8 smaller suites); offline check and optimized release passed. An inference command timed out after 136 passes, with the remaining 19 individually rerun successfully.
+- Audit and measurements: `verification_logs/heap_site/DOMAIN_AUDIT.md`. Existing 128-pass safeguard retained; full finite abstract heap/parent domain is NOT established. Runtime heap identity and ownership semantics unchanged. Windows not verified.

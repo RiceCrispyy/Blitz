@@ -576,3 +576,11 @@ Production `src/ir.rs`: lexically reserve `(address, transfer-site)` IDs for `St
 ### Parent-heavy replay diagnostic (same production commit)
 
 `BLITZ_PROVENANCE_DIAGNOSTICS=1 cargo test --locked --offline --test inference loop_distinct_signature_parents_x86 -- --nocapture` passed. Three equivalent compilations showed two passes apiece, current storage=5, current references=3, parent relationships=14, join identities=5, complete facts=7; new facts 4 then 0. Cumulative unique SSA identities remained 12 while SSA allocation events rose from 12 to 20. This is evidence for that regression only and does not prove a global finite universe.
+
+
+### Verified heap allocation-site identity increment
+
+- Added `heap_allocation_slots` for direct lexical `Box::new` declarations and reused the reserved instruction ID for scalar and aggregate `Op::HeapAlloc`; preserved distinct dynamic runtime heap allocations.
+- Added executable tests for identity invariance to unrelated temporaries, independent live objects, repeated Box creation in loops, borrowed-Box destruction rejection, and 512 repeated semantic parent-fact intern transfers.
+- All 316 regressions passed (108 library, 155 inference, 22 native, 16 CLI, 7 differential and 8 smaller suites); offline check and optimized release passed. An inference command timed out after 136 passes, with the remaining 19 individually rerun successfully.
+- Audit and measurements: `verification_logs/heap_site/DOMAIN_AUDIT.md`. Existing 128-pass safeguard retained; full finite abstract heap/parent domain is NOT established. Runtime heap identity and ownership semantics unchanged. Windows not verified.
