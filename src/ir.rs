@@ -844,7 +844,7 @@ impl Lowerer<'_> {
                 let base=self.static_address(name);self.heap_reference_layout(layout,base,false)
             }else{return Ok(None)};
         match (a,e){
-            (Aggregate::Record(fields,m,_),Expr::Field(_,f))=>{if write&&!m{return Err("cannot write through shared aggregate reference".into());}let pair=*fields.get(f).ok_or("unknown borrowed field")?;self.check_projected_reference_access(name,pair.0,write)?;Ok(Some(pair))},
+            (Aggregate::Record(fields,m,_),Expr::Field(_,f))=>{if write&&!m{return Err("cannot write through shared aggregate reference".into());}let pair=*fields.get(f).ok_or("unknown borrowed field")?;self.check_projected_reference_access(name,pair.0,pair.1,write)?;Ok(Some(pair))},
             (Aggregate::Array(values,m,shape),Expr::Index(_,indices))=>{
                 if write&&!m{return Err("cannot write through shared aggregate reference".into());}
                 if indices.len()!=shape.len(){return Err("aggregate reference requires scalar projection".into());}
@@ -1215,10 +1215,23 @@ impl Lowerer<'_> {
     }
     // A scalar child of an aggregate reserves only its selected address slot.
     // Whole children and dynamic projections conservatively reserve the entire parent.
-    fn check_projected_reference_access(&self,name:&str,pointer:usize,write:bool)->Result<(),String>{
+    fn check_projected_reference_access(&self,name:&str,pointer:usize,ty:Type,write:bool)->Result<(),String>{
         for (child,(parent,exclusive)) in &self.reborrows {
-            if parent==name&&(write||*exclusive)&&self.references.get(child).or_else(||child.strip_prefix("$region$").and_then(|suffix|self.references.get(&format!("$aggregate${suffix}")))).is_none_or(|r|r.0==pointer||self.aggregate_refs.get(name).is_none_or(|a|!aggregate_slots(a).iter().any(|v|v.0==r.0))){return Err("conflicting projected reborrow".into());}
-        }Ok(())
+            if parent!=name || !(write||*exclusive){continue;}
+            let key=child.strip_prefix("$region$").map(|suffix|format!("$aggregate${suffix}"));
+            let entry=self.references.get(child).or_else(||key.as_ref().and_then(|k|self.references.get(k)));
+            let Some(&(slot,t,_,origin))=entry else{return Err("conflicting projected reborrow".into());};
+            if slot==pointer{return Err("conflicting projected reborrow".into());}
+            if self.aggregate_refs.get(name).is_some_and(|a|aggregate_slots(a).iter().any(|v|v.0==slot)){continue;}
+            let span=self.heap_field_loans.get(child).or_else(||key.as_ref().and_then(|k|self.heap_field_loans.get(k))).map(|o|scalar_byte_layout(t).map(|(size,_)|(*o,size))).transpose()?;
+            // A reassigned scalar has its own pointer slot; compare its backing
+            // loan instead of assuming that every non-leaf slot aliases all fields.
+            if origin==usize::MAX{return Err("conflicting projected reborrow".into());}
+            let requested=self.projected_call_loans(name,pointer,ty,write)?;
+            let mut prior=vec![(origin,span,*exclusive)];
+            Self::reserve_call_loans(&mut prior,&requested).map_err(|_|"conflicting projected reborrow".to_string())?;
+        }
+        Ok(())
     }
     // Compare half-open byte spans, not just the starting field offsets.
     // A checked end is required: wrapping an end address would otherwise make
@@ -2250,7 +2263,11 @@ impl Lowerer<'_> {
                                         .into_iter().skip(1).map(|(o,_,off)|(o,Some((source.to_string(),*m)),off)).collect();
                                     (p,t,*m,o,Some((source.to_string(),*m)),self.heap_field_loans.get(source).copied())
                                 }else if let Some((parent,p,t,o))=self.projected_reborrow(target,*m)?{
-                                    (p,t,*m,o,Some((parent,*m)),None)
+                                    let loans=self.projected_call_loans(&parent,p,t,*m)?;
+                                    let offset=loans.first().and_then(|(_,span,_)|span.map(|(off,_)|off));
+                                    deref_alternatives=loans.into_iter().skip(1)
+                                        .map(|(origin,span,_)|(origin,Some((parent.clone(),*m)),span.map(|(off,_)|off))).collect();
+                                    (p,t,*m,o,Some((parent,*m)),offset)
                                 }else if let Some((p,t,o,off))=self.heap_field_borrow(target,*m)?{
                                     (p,t,*m,o,None,Some(off))
                                 }else{

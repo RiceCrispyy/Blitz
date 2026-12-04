@@ -1,0 +1,518 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.01s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+running 131 tests
+test aggregate_backward_constraints ... ok
+warning: field `b` is never read
+ --> /tmp/blitz-aggregate-param-316679-1/ref.rs:1:19
+  |
+1 | struct Pair{a:i32,b:i32} fn update(p:&mut Pair,v:&mut [i32;2]){p.a+=2;v[1]+=4;} fn forward(p:&mut Pair,v:&mut [i32;2]){update(p,v);} fn r...
+  |        ----       ^
+  |        |
+  |        field in this struct
+  |
+  = note: `#[warn(dead_code)]` on by default
+
+warning: 1 warning emitted
+
+test aggregate_reference_parameters ... ok
+test aggregate_reborrowing_and_last_use ... ok
+warning: field `b` is never read
+ --> /tmp/blitz-aggregate-return-316679-3/ref.rs:1:19
+  |
+1 | struct Pair{a:i32,b:i32} fn update(p:&mut Pair)->&mut Pair{p.a+=2;p} fn array(v:&[i32;2])->&[i32;2]{return v;} fn answer()->i32{let mut p...
+  |        ----       ^
+  |        |
+  |        field in this struct
+  |
+  = note: `#[warn(dead_code)]` on by default
+
+warning: 1 warning emitted
+
+test aggregate_reference_returns ... ok
+test aggregate_region_return_reborrow_x86 ... ok
+test aggregate_region_unions ... ok
+test array_parameters_execution ... ok
+test array_returns_execution ... ok
+test array_value_copies ... ok
+test borrowed_array_dynamic_bounds ... ok
+test borrowed_array_dynamic_indexing ... ok
+test bounded_raw_pointer_offsets ... ok
+test branch_effects_nested_aggregate_continuation_x86 ... ok
+error[E0506]: cannot assign to `box_value.inner.small` because it is borrowed
+  --> /tmp/blitz-break-edge-316679-27/invalid.rs:13:21
+   |
+5  |             let borrowed=&box_value.inner.small;
+   |                          ---------------------- `box_value.inner.small` is borrowed here
+...
+9  |                     let seen=*borrowed;
+   |                              --------- borrow later used here
+...
+13 |                     box_value.inner.small+=1;
+   |                     ^^^^^^^^^^^^^^^^^^^^^^^^ `box_value.inner.small` is assigned to here but it was already borrowed
+
+error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0506`.
+test break_only_projected_loan_remains_protected_x86 ... ok
+test byte_ranged_projected_field_loans_x86 ... ok
+test call_disjoint_aggregate_projections_x86 ... ok
+test call_disjoint_mutable_deref_spans_x86 ... ok
+test call_whole_aggregate_reborrow_x86 ... ok
+test conditional_aggregate_all_origins_cross_backend ... ok
+test conditional_aggregate_reborrow_x86 ... ok
+test conditional_boxed_aggregate_x86 ... ok
+test conditional_boxed_nested_field_borrow_x86 ... ok
+test conditional_direct_aggregate_x86 ... ok
+test conditional_direct_borrow_origins_x86 ... ok
+test conditional_local_reference_origin_union_x86 ... ok
+test conditional_mutable_reference_binding_joins_x86 ... ok
+test conditional_nested_aggregate_lazy_condition_x86 ... ok
+test conditional_nested_aggregate_x86 ... ok
+test conditional_outer_loans_expire_after_last_branch_use_x86 ... ok
+test conditional_projected_byte_ranges_remain_disjoint_x86 ... ok
+test conditional_projected_external_origins_x86 ... ok
+test conditional_projected_reassignment_cross_backend ... ok
+test conditional_projected_region_keys_expire_at_last_use_x86 ... ok
+test conditional_reborrow_of_named_scalar_references_x86 ... ok
+test conditional_reference_return_regions_x86 ... ok
+test conditional_same_storage_aggregate_x86 ... ok
+test conditional_static_scalar_returns_cross_backend ... ok
+test contextual_inference_execution ... ok
+test contextual_ranges_and_conflicts ... ok
+test direct_borrowed_reference_call_dereference_x86 ... ok
+test direct_static_reference_call_dereference_x86 ... ok
+test explicit_and_repeated_arrays ... ok
+test explicit_lifetimes_and_projected_return_provenance ... ok
+test float_constant_execution ... ok
+test heap_allocation_foundations ... ok
+test isize_execution ... ok
+test later_scalar_constraints ... ok
+test lexical_scalar_reborrowing_and_disjoint_fields ... ok
+test local_raw_pointers ... ok
+test local_scalar_references ... ok
+error[E0506]: cannot assign to `x` because it is borrowed
+ --> /tmp/blitz-loop-origin-union-316679-62/invalid.rs:3:9
+  |
+1 | fn run()->i32 {let mut x=19;let y=23;let a=&x;let b=&y;
+  |                                            -- `x` is borrowed here
+2 |         let mut i=0;while i<2 {let selected=if i==0 {a}else{b};
+  |                                                      - borrow later used here
+3 |         x+=1;let seen=*selected;i+=1;}x}
+  |         ^^^^ `x` is assigned to here but it was already borrowed
+
+error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0506`.
+test loop_carried_conditional_reference_origins_x86 ... ok
+test loop_carried_reference_reassignment_frontend_boundary_x86 ... ok
+test loop_iteration_local_reference_escape_x86 ... ok
+test loop_join_deref_reborrow_assignment_x86 ... ok
+test loop_join_deref_reborrow_x86 ... ok
+test loop_join_direct_deref_return_x86 ... ok
+test loop_join_multi_direct_deref_return_x86 ... ok
+test loop_join_multi_returned_reference_x86 ... ok
+test loop_join_returned_reference_x86 ... ok
+test loop_local_projected_borrow_expires_before_next_iteration_x86 ... ok
+test loop_mutable_reference_rebinding_x86 ... ok
+test loop_path_reference_origin_x86 ... ok
+test loop_reassignment_preserves_conditional_source_origins_x86 ... ok
+test loop_terminal_reference_rebinding_edges_x86 ... ok
+test mixed_region_origins ... ok
+test module_constants_execution ... ok
+test module_float_constants_execution ... ok
+test module_static_parameter_provenance ... ok
+test module_static_storage_execution ... ok
+test module_wide_constants_execution ... ok
+test multidimensional_arrays ... ok
+test mutable_shared_reference_binding_reassignment_x86 ... ok
+test narrow_integer_edges ... ok
+test narrow_integer_execution ... ok
+test nested_loop_projected_forwarding_x86 ... ok
+test nested_local_record_assignment_x86 ... ok
+test nested_local_record_literal_x86 ... ok
+test nested_conditional_named_projected_borrow_x86 ... ok
+test nested_projected_conditional_alias_expires_after_last_use_x86 ... ok
+test nested_static_record_projection_x86 ... FAILED
+test nested_terminating_aggregate_borrow_paths_x86 ... ok
+test owned_aggregate_box_borrowing ... ok
+test owned_aggregate_box_function_transfer ... ok
+test owned_box_balanced_conditional_moves ... ok
+test owned_box_function_transfer ... ok
+test owned_box_lexical_scope_and_loop_cleanup ... ok
+test owned_box_pointee_borrowing ... ok
+test owned_box_reassignment_and_aggregate_storage ... ok
+warning: unused return value of `Box::<T>::new` that must be used
+ --> /tmp/blitz-box-temp-316679-100/ref.rs:1:163
+  |
+1 | ...er()->i32{let a=Box::new(21);let mut n=0;while n<4200{make();Box::new(1);n+=1;}combine(&*a,read(&*a))} fn main(){std::process::exit(an...
+  |                                                                 ^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_must_use)]` on by default
+help: use `let _ = ...` to ignore the resulting value
+  |
+1 | fn make()->Box<i32>{Box::new(1)} fn read(r:&i32)->i32{*r} fn combine(r:&i32,x:i32)->i32{*r+x} fn answer()->i32{let a=Box::new(21);let mut n=0;while n<4200{make();let _ = Box::new(1);n+=1;}combine(&*a,read(&*a))} fn main(){std::process::exit(answer());}
+  |                                                                                                                                                                   +++++++
+
+warning: 1 warning emitted
+
+test owned_box_temporary_cleanup_and_nested_borrows ... ok
+test owned_heap_projection_safety_and_bounds ... ok
+test owned_scalar_boxes_move_and_drop ... ok
+test projected_reborrows_and_disjoint_loans ... FAILED
+test projected_scalar_borrows ... ok
+test raw_pointer_identity_and_lexical_scopes ... ok
+test raw_pointer_parameters ... ok
+test raw_pointer_returns ... ok
+error[E0506]: cannot assign to `second` because it is borrowed
+ --> /tmp/blitz-forward-reference-316679-108/reference.rs:6:9
+  |
+4 |         if first==7 {selected=&second;} else {selected=&third;}
+  |                               ------- `second` is borrowed here
+5 |         let mut forwarded=&first;forwarded=selected;
+6 |         second=42;std::process::exit(*forwarded)
+  |         ^^^^^^^^^                    ---------- borrow later used here
+  |         |
+  |         `second` is assigned to here but it was already borrowed
+
+error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0506`.
+test reassigned_conditional_reference_alternatives_x86 ... ok
+test reconstructed_static_conditional_forwarding ... ok
+test record_calls_execution ... ok
+test record_copy_and_assignment ... ok
+test reference_function_parameters ... ok
+test reference_function_returns ... ok
+test region_union_mutable_reborrow_forwarding ... ok
+test repeated_loop_reference_forwarding_x86 ... ok
+test repeatedly_joined_projected_aliases_keep_unique_origins_x86 ... ok
+test repr_c_boxed_record_byte_addressed_x86 ... ok
+test repr_c_boxed_whole_record_reference_bundle_x86 ... ok
+test repr_c_nested_record_x86_regression ... ok
+test repr_c_nested_returned_field_region_x86 ... ok
+test repr_c_packed_scalar_mutable_call_stores_x86 ... ok
+test runtime_float_casts ... ok
+test runtime_float_execution ... ok
+test runtime_float_remainder_and_inference ... ok
+test runtime_wide_execution ... ok
+test scalar_last_use_loan_expiration ... ok
+test shared_regions_and_outlives_constraints ... ok
+test single_aggregate_return_reborrow_x86 ... ok
+test single_projected_argument_return_x86 ... ok
+test sized_heap_and_packed_scalar_storage ... ok
+test stack_arguments_execution ... ok
+test static_aggregate_parameters_execution ... ok
+test static_aggregate_return_execution ... ok
+test static_aggregate_storage_execution ... FAILED
+test static_direct_reads_use_persistent_storage ... ok
+test static_pages_are_read_only_in_arm_guest ... ok
+test static_wide_binary_storage_execution ... ok
+test static_wide_typed_reference_execution ... ok
+test terminated_conditional_branch_does_not_inherit_continuation_loans_x86 ... ok
+test tuple_execution ... ok
+test whole_local_aggregate_references_and_scoped_borrows ... ok
+test wide_constant_execution ... ok
+
+failures:
+
+---- nested_static_record_projection_x86 stdout ----
+
+thread 'nested_static_record_projection_x86' panicked at tests/inference.rs:1253:47:
+nested static record should compile: "missing aggregate return provenance"
+stack backtrace:
+   0:     0x564e58001a0a - std::backtrace_rs::backtrace::libunwind::trace::h2740d05102fd9881
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/../../backtrace/src/backtrace/libunwind.rs:116:5
+   1:     0x564e58001a0a - std::backtrace_rs::backtrace::trace_unsynchronized::h93ae2edf130065c8
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/../../backtrace/src/backtrace/mod.rs:66:5
+   2:     0x564e58001a0a - std::sys::backtrace::_print_fmt::h7660a544e6110dd9
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/sys/backtrace.rs:66:9
+   3:     0x564e58001a0a - <std::sys::backtrace::BacktraceLock::print::DisplayBacktrace as core::fmt::Display>::fmt::hfc616348d9ad0abc
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/sys/backtrace.rs:39:26
+   4:     0x564e5802a133 - core::fmt::rt::Argument::fmt::h3a92517f8117fcd5
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/core/src/fmt/rt.rs:177:76
+   5:     0x564e5802a133 - core::fmt::write::h7ca648217bc79799
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/core/src/fmt/mod.rs:1440:21
+   6:     0x564e57ffe743 - std::io::Write::write_fmt::h7a0db39607c8d7f1
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/io/mod.rs:1887:15
+   7:     0x564e58001852 - std::sys::backtrace::BacktraceLock::print::h3fb349e80cbe0423
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/sys/backtrace.rs:42:9
+   8:     0x564e58002f40 - std::panicking::default_hook::{{closure}}::h3366e5842cba645d
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:295:22
+   9:     0x564e58002cdd - std::panicking::default_hook::hd7573a5d4879884b
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:319:9
+  10:     0x564e57d8dab3 - <alloc::boxed::Box<F,A> as core::ops::function::Fn<Args>>::call::h02d77aa4f52cd20c
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/alloc/src/boxed.rs:2007:9
+  11:     0x564e57d8dab3 - test::test_main::{{closure}}::h3329b5257cebe6bf
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/test/src/lib.rs:134:21
+  12:     0x564e58003773 - <alloc::boxed::Box<F,A> as core::ops::function::Fn<Args>>::call::h45505a20cf18da73
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/alloc/src/boxed.rs:2007:9
+  13:     0x564e58003773 - std::panicking::rust_panic_with_hook::h66e909d048c263a9
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:836:13
+  14:     0x564e5800344a - std::panicking::begin_panic_handler::{{closure}}::h8d9aa8be7e8634cf
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:701:13
+  15:     0x564e58001f19 - std::sys::backtrace::__rust_end_short_backtrace::h7d7e47ef99abf6aa
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/sys/backtrace.rs:168:18
+  16:     0x564e580030dd - rust_begin_unwind
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:692:5
+  17:     0x564e57c6add0 - core::panicking::panic_fmt::hf8ffc7c15bfb58a0
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/core/src/panicking.rs:75:14
+  18:     0x564e57c6b246 - core::result::unwrap_failed::ha0269c4bdff93d7d
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/core/src/result.rs:1704:5
+  19:     0x564e57c7c856 - core::result::Result<T,E>::expect::h2d4b676008cde0e9
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/core/src/result.rs:1061:23
+  20:     0x564e57cf8d6a - inference::nested_static_record_projection_x86::h9eb9bfa481edaaea
+                               at /mnt/data/recovery/repo/tests/inference.rs:1253:20
+  21:     0x564e57c70fd7 - inference::nested_static_record_projection_x86::{{closure}}::he8e52a7115f1f154
+                               at /mnt/data/recovery/repo/tests/inference.rs:1248:41
+  22:     0x564e57c6ca06 - core::ops::function::FnOnce::call_once::h894696ec10f798eb
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/core/src/ops/function.rs:250:5
+  23:     0x564e57d9327b - core::ops::function::FnOnce::call_once::he1ae9338166eb2a5
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/core/src/ops/function.rs:250:5
+  24:     0x564e57d9327b - test::__rust_begin_short_backtrace::h6b9d05c790574b6e
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/test/src/lib.rs:632:18
+  25:     0x564e57d92193 - test::run_test_in_process::{{closure}}::ha861f13dc759cdf1
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/test/src/lib.rs:655:60
+  26:     0x564e57d92193 - <core::panic::unwind_safe::AssertUnwindSafe<F> as core::ops::function::FnOnce<()>>::call_once::h731642319852604d
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/core/src/panic/unwind_safe.rs:272:9
+  27:     0x564e57d92193 - std::panicking::try::do_call::h0addb3ea375e3289
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:584:40
+  28:     0x564e57d92193 - std::panicking::try::hdf74352802aec702
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:547:19
+  29:     0x564e57d92193 - std::panic::catch_unwind::h15a83385fd44db4e
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panic.rs:358:14
+  30:     0x564e57d92193 - test::run_test_in_process::h04c90725f42eff0e
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/test/src/lib.rs:655:27
+  31:     0x564e57d92193 - test::run_test::{{closure}}::h4736f66e3e18a838
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/test/src/lib.rs:576:43
+  32:     0x564e57d55e95 - test::run_test::{{closure}}::hde5a40de695efca0
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/test/src/lib.rs:606:41
+  33:     0x564e57d55e95 - std::sys::backtrace::__rust_begin_short_backtrace::h160130b314e78d76
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/sys/backtrace.rs:152:18
+  34:     0x564e57d59856 - std::thread::Builder::spawn_unchecked_::{{closure}}::{{closure}}::h015ee52be309757b
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/thread/mod.rs:564:17
+  35:     0x564e57d59856 - <core::panic::unwind_safe::AssertUnwindSafe<F> as core::ops::function::FnOnce<()>>::call_once::h679a063b8efbcec1
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/core/src/panic/unwind_safe.rs:272:9
+  36:     0x564e57d59856 - std::panicking::try::do_call::h7a09fe48d63686b4
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:584:40
+  37:     0x564e57d59856 - std::panicking::try::hb6264256da9aa6fa
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:547:19
+  38:     0x564e57d59856 - std::panic::catch_unwind::h9e7d6377787df0b2
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panic.rs:358:14
+  39:     0x564e57d59856 - std::thread::Builder::spawn_unchecked_::{{closure}}::hb5cd35d3a55a588f
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/thread/mod.rs:562:30
+  40:     0x564e57d59856 - core::ops::function::FnOnce::call_once{{vtable.shim}}::h04f1b04bd62e4fae
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/core/src/ops/function.rs:250:5
+  41:     0x564e5800833b - <alloc::boxed::Box<F,A> as core::ops::function::FnOnce<Args>>::call_once::h56a8539f31f3aa84
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/alloc/src/boxed.rs:1993:9
+  42:     0x564e5800833b - <alloc::boxed::Box<F,A> as core::ops::function::FnOnce<Args>>::call_once::h8f385295f3a550fd
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/alloc/src/boxed.rs:1993:9
+  43:     0x564e5800833b - std::sys::pal::unix::thread::Thread::new::thread_start::hc1bbaaa2227026bb
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/sys/pal/unix/thread.rs:106:17
+  44:     0x7fcbf9631b7b - <unknown>
+  45:     0x7fcbf96af7f8 - <unknown>
+  46:                0x0 - <unknown>
+
+---- projected_reborrows_and_disjoint_loans stdout ----
+
+thread 'projected_reborrows_and_disjoint_loans' panicked at tests/inference.rs:638:148:
+case 1: conflicting projected reborrow
+stack backtrace:
+   0:     0x564e58001a0a - std::backtrace_rs::backtrace::libunwind::trace::h2740d05102fd9881
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/../../backtrace/src/backtrace/libunwind.rs:116:5
+   1:     0x564e58001a0a - std::backtrace_rs::backtrace::trace_unsynchronized::h93ae2edf130065c8
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/../../backtrace/src/backtrace/mod.rs:66:5
+   2:     0x564e58001a0a - std::sys::backtrace::_print_fmt::h7660a544e6110dd9
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/sys/backtrace.rs:66:9
+   3:     0x564e58001a0a - <std::sys::backtrace::BacktraceLock::print::DisplayBacktrace as core::fmt::Display>::fmt::hfc616348d9ad0abc
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/sys/backtrace.rs:39:26
+   4:     0x564e5802a133 - core::fmt::rt::Argument::fmt::h3a92517f8117fcd5
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/core/src/fmt/rt.rs:177:76
+   5:     0x564e5802a133 - core::fmt::write::h7ca648217bc79799
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/core/src/fmt/mod.rs:1440:21
+   6:     0x564e57ffe743 - std::io::Write::write_fmt::h7a0db39607c8d7f1
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/io/mod.rs:1887:15
+   7:     0x564e58001852 - std::sys::backtrace::BacktraceLock::print::h3fb349e80cbe0423
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/sys/backtrace.rs:42:9
+   8:     0x564e58002f40 - std::panicking::default_hook::{{closure}}::h3366e5842cba645d
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:295:22
+   9:     0x564e58002cdd - std::panicking::default_hook::hd7573a5d4879884b
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:319:9
+  10:     0x564e57d8dab3 - <alloc::boxed::Box<F,A> as core::ops::function::Fn<Args>>::call::h02d77aa4f52cd20c
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/alloc/src/boxed.rs:2007:9
+  11:     0x564e57d8dab3 - test::test_main::{{closure}}::h3329b5257cebe6bf
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/test/src/lib.rs:134:21
+  12:     0x564e58003773 - <alloc::boxed::Box<F,A> as core::ops::function::Fn<Args>>::call::h45505a20cf18da73
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/alloc/src/boxed.rs:2007:9
+  13:     0x564e58003773 - std::panicking::rust_panic_with_hook::h66e909d048c263a9
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:836:13
+  14:     0x564e5800344a - std::panicking::begin_panic_handler::{{closure}}::h8d9aa8be7e8634cf
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:701:13
+  15:     0x564e58001f19 - std::sys::backtrace::__rust_end_short_backtrace::h7d7e47ef99abf6aa
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/sys/backtrace.rs:168:18
+  16:     0x564e580030dd - rust_begin_unwind
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:692:5
+  17:     0x564e57c6add0 - core::panicking::panic_fmt::hf8ffc7c15bfb58a0
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/core/src/panicking.rs:75:14
+  18:     0x564e57c6fe03 - inference::projected_reborrows_and_disjoint_loans::{{closure}}::h9954ae943aa1e99b
+                               at /mnt/data/recovery/repo/tests/inference.rs:638:148
+  19:     0x564e57c79a66 - core::result::Result<T,E>::unwrap_or_else::h655d396c15b8dd3c
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/core/src/result.rs:1463:23
+  20:     0x564e57cd0c87 - inference::projected_reborrows_and_disjoint_loans::h9edfcc99837052bf
+                               at /mnt/data/recovery/repo/tests/inference.rs:638:107
+  21:     0x564e57c6fd17 - inference::projected_reborrows_and_disjoint_loans::{{closure}}::h0471c865e5397612
+                               at /mnt/data/recovery/repo/tests/inference.rs:619:44
+  22:     0x564e57c6d586 - core::ops::function::FnOnce::call_once::he03751750cde24a8
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/core/src/ops/function.rs:250:5
+  23:     0x564e57d9327b - core::ops::function::FnOnce::call_once::he1ae9338166eb2a5
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/core/src/ops/function.rs:250:5
+  24:     0x564e57d9327b - test::__rust_begin_short_backtrace::h6b9d05c790574b6e
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/test/src/lib.rs:632:18
+  25:     0x564e57d92193 - test::run_test_in_process::{{closure}}::ha861f13dc759cdf1
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/test/src/lib.rs:655:60
+  26:     0x564e57d92193 - <core::panic::unwind_safe::AssertUnwindSafe<F> as core::ops::function::FnOnce<()>>::call_once::h731642319852604d
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/core/src/panic/unwind_safe.rs:272:9
+  27:     0x564e57d92193 - std::panicking::try::do_call::h0addb3ea375e3289
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:584:40
+  28:     0x564e57d92193 - std::panicking::try::hdf74352802aec702
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:547:19
+  29:     0x564e57d92193 - std::panic::catch_unwind::h15a83385fd44db4e
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panic.rs:358:14
+  30:     0x564e57d92193 - test::run_test_in_process::h04c90725f42eff0e
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/test/src/lib.rs:655:27
+  31:     0x564e57d92193 - test::run_test::{{closure}}::h4736f66e3e18a838
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/test/src/lib.rs:576:43
+  32:     0x564e57d55e95 - test::run_test::{{closure}}::hde5a40de695efca0
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/test/src/lib.rs:606:41
+  33:     0x564e57d55e95 - std::sys::backtrace::__rust_begin_short_backtrace::h160130b314e78d76
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/sys/backtrace.rs:152:18
+  34:     0x564e57d59856 - std::thread::Builder::spawn_unchecked_::{{closure}}::{{closure}}::h015ee52be309757b
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/thread/mod.rs:564:17
+  35:     0x564e57d59856 - <core::panic::unwind_safe::AssertUnwindSafe<F> as core::ops::function::FnOnce<()>>::call_once::h679a063b8efbcec1
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/core/src/panic/unwind_safe.rs:272:9
+  36:     0x564e57d59856 - std::panicking::try::do_call::h7a09fe48d63686b4
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:584:40
+  37:     0x564e57d59856 - std::panicking::try::hb6264256da9aa6fa
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:547:19
+  38:     0x564e57d59856 - std::panic::catch_unwind::h9e7d6377787df0b2
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panic.rs:358:14
+  39:     0x564e57d59856 - std::thread::Builder::spawn_unchecked_::{{closure}}::hb5cd35d3a55a588f
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/thread/mod.rs:562:30
+  40:     0x564e57d59856 - core::ops::function::FnOnce::call_once{{vtable.shim}}::h04f1b04bd62e4fae
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/core/src/ops/function.rs:250:5
+  41:     0x564e5800833b - <alloc::boxed::Box<F,A> as core::ops::function::FnOnce<Args>>::call_once::h56a8539f31f3aa84
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/alloc/src/boxed.rs:1993:9
+  42:     0x564e5800833b - <alloc::boxed::Box<F,A> as core::ops::function::FnOnce<Args>>::call_once::h8f385295f3a550fd
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/alloc/src/boxed.rs:1993:9
+  43:     0x564e5800833b - std::sys::pal::unix::thread::Thread::new::thread_start::hc1bbaaa2227026bb
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/sys/pal/unix/thread.rs:106:17
+  44:     0x7fcbf9631b7b - <unknown>
+  45:     0x7fcbf96af7f8 - <unknown>
+  46:                0x0 - <unknown>
+
+---- static_aggregate_storage_execution stdout ----
+
+thread 'static_aggregate_storage_execution' panicked at tests/inference.rs:968:65:
+static aggregate 2: missing aggregate return provenance
+stack backtrace:
+   0:     0x564e58001a0a - std::backtrace_rs::backtrace::libunwind::trace::h2740d05102fd9881
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/../../backtrace/src/backtrace/libunwind.rs:116:5
+   1:     0x564e58001a0a - std::backtrace_rs::backtrace::trace_unsynchronized::h93ae2edf130065c8
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/../../backtrace/src/backtrace/mod.rs:66:5
+   2:     0x564e58001a0a - std::sys::backtrace::_print_fmt::h7660a544e6110dd9
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/sys/backtrace.rs:66:9
+   3:     0x564e58001a0a - <std::sys::backtrace::BacktraceLock::print::DisplayBacktrace as core::fmt::Display>::fmt::hfc616348d9ad0abc
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/sys/backtrace.rs:39:26
+   4:     0x564e5802a133 - core::fmt::rt::Argument::fmt::h3a92517f8117fcd5
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/core/src/fmt/rt.rs:177:76
+   5:     0x564e5802a133 - core::fmt::write::h7ca648217bc79799
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/core/src/fmt/mod.rs:1440:21
+   6:     0x564e57ffe743 - std::io::Write::write_fmt::h7a0db39607c8d7f1
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/io/mod.rs:1887:15
+   7:     0x564e58001852 - std::sys::backtrace::BacktraceLock::print::h3fb349e80cbe0423
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/sys/backtrace.rs:42:9
+   8:     0x564e58002f40 - std::panicking::default_hook::{{closure}}::h3366e5842cba645d
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:295:22
+   9:     0x564e58002cdd - std::panicking::default_hook::hd7573a5d4879884b
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:319:9
+  10:     0x564e57d8dab3 - <alloc::boxed::Box<F,A> as core::ops::function::Fn<Args>>::call::h02d77aa4f52cd20c
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/alloc/src/boxed.rs:2007:9
+  11:     0x564e57d8dab3 - test::test_main::{{closure}}::h3329b5257cebe6bf
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/test/src/lib.rs:134:21
+  12:     0x564e58003773 - <alloc::boxed::Box<F,A> as core::ops::function::Fn<Args>>::call::h45505a20cf18da73
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/alloc/src/boxed.rs:2007:9
+  13:     0x564e58003773 - std::panicking::rust_panic_with_hook::h66e909d048c263a9
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:836:13
+  14:     0x564e5800344a - std::panicking::begin_panic_handler::{{closure}}::h8d9aa8be7e8634cf
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:701:13
+  15:     0x564e58001f19 - std::sys::backtrace::__rust_end_short_backtrace::h7d7e47ef99abf6aa
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/sys/backtrace.rs:168:18
+  16:     0x564e580030dd - rust_begin_unwind
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:692:5
+  17:     0x564e57c6add0 - core::panicking::panic_fmt::hf8ffc7c15bfb58a0
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/core/src/panicking.rs:75:14
+  18:     0x564e57c70883 - inference::static_aggregate_storage_execution::{{closure}}::h38d6089ed98aff3b
+                               at /mnt/data/recovery/repo/tests/inference.rs:968:65
+  19:     0x564e57c7ba66 - core::result::Result<T,E>::unwrap_or_else::hd0cbfd63f7e7b645
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/core/src/result.rs:1463:23
+  20:     0x564e57ce79c7 - inference::static_aggregate_storage_execution::h690319d9a4a280e7
+                               at /mnt/data/recovery/repo/tests/inference.rs:968:19
+  21:     0x564e57c70797 - inference::static_aggregate_storage_execution::{{closure}}::ha23bca0bef13e910
+                               at /mnt/data/recovery/repo/tests/inference.rs:954:40
+  22:     0x564e57c6c346 - core::ops::function::FnOnce::call_once::h46eba4a56365449d
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/core/src/ops/function.rs:250:5
+  23:     0x564e57d9327b - core::ops::function::FnOnce::call_once::he1ae9338166eb2a5
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/core/src/ops/function.rs:250:5
+  24:     0x564e57d9327b - test::__rust_begin_short_backtrace::h6b9d05c790574b6e
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/test/src/lib.rs:632:18
+  25:     0x564e57d92193 - test::run_test_in_process::{{closure}}::ha861f13dc759cdf1
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/test/src/lib.rs:655:60
+  26:     0x564e57d92193 - <core::panic::unwind_safe::AssertUnwindSafe<F> as core::ops::function::FnOnce<()>>::call_once::h731642319852604d
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/core/src/panic/unwind_safe.rs:272:9
+  27:     0x564e57d92193 - std::panicking::try::do_call::h0addb3ea375e3289
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:584:40
+  28:     0x564e57d92193 - std::panicking::try::hdf74352802aec702
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:547:19
+  29:     0x564e57d92193 - std::panic::catch_unwind::h15a83385fd44db4e
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panic.rs:358:14
+  30:     0x564e57d92193 - test::run_test_in_process::h04c90725f42eff0e
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/test/src/lib.rs:655:27
+  31:     0x564e57d92193 - test::run_test::{{closure}}::h4736f66e3e18a838
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/test/src/lib.rs:576:43
+  32:     0x564e57d55e95 - test::run_test::{{closure}}::hde5a40de695efca0
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/test/src/lib.rs:606:41
+  33:     0x564e57d55e95 - std::sys::backtrace::__rust_begin_short_backtrace::h160130b314e78d76
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/sys/backtrace.rs:152:18
+  34:     0x564e57d59856 - std::thread::Builder::spawn_unchecked_::{{closure}}::{{closure}}::h015ee52be309757b
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/thread/mod.rs:564:17
+  35:     0x564e57d59856 - <core::panic::unwind_safe::AssertUnwindSafe<F> as core::ops::function::FnOnce<()>>::call_once::h679a063b8efbcec1
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/core/src/panic/unwind_safe.rs:272:9
+  36:     0x564e57d59856 - std::panicking::try::do_call::h7a09fe48d63686b4
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:584:40
+  37:     0x564e57d59856 - std::panicking::try::hb6264256da9aa6fa
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:547:19
+  38:     0x564e57d59856 - std::panic::catch_unwind::h9e7d6377787df0b2
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panic.rs:358:14
+  39:     0x564e57d59856 - std::thread::Builder::spawn_unchecked_::{{closure}}::hb5cd35d3a55a588f
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/thread/mod.rs:562:30
+  40:     0x564e57d59856 - core::ops::function::FnOnce::call_once{{vtable.shim}}::h04f1b04bd62e4fae
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/core/src/ops/function.rs:250:5
+  41:     0x564e5800833b - <alloc::boxed::Box<F,A> as core::ops::function::FnOnce<Args>>::call_once::h56a8539f31f3aa84
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/alloc/src/boxed.rs:1993:9
+  42:     0x564e5800833b - <alloc::boxed::Box<F,A> as core::ops::function::FnOnce<Args>>::call_once::h8f385295f3a550fd
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/alloc/src/boxed.rs:1993:9
+  43:     0x564e5800833b - std::sys::pal::unix::thread::Thread::new::thread_start::hc1bbaaa2227026bb
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/sys/pal/unix/thread.rs:106:17
+  44:     0x7fcbf9631b7b - <unknown>
+  45:     0x7fcbf96af7f8 - <unknown>
+  46:                0x0 - <unknown>
+
+
+failures:
+    nested_static_record_projection_x86
+    projected_reborrows_and_disjoint_loans
+    static_aggregate_storage_execution
+
+test result: FAILED. 128 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 30.78s
+
+error: test failed, to rerun pass `--test inference`
