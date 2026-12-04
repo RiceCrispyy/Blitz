@@ -1251,6 +1251,24 @@ impl Lowerer<'_> {
         if m&&!writable{return Err("mutable borrow of immutable Box".into());}
         self.check_heap_field_access(base,offset,t,m)?;Ok(Some((self.heap_offset(base,offset),t,base,offset)))
     }
+    // A scalar returned from an aggregate may select any leaf. Resolve the
+    // aggregate's backing loans through its reborrow ancestry, not the newly
+    // allocated result pointer. Unknown field selection reserves whole origins.
+    fn aggregate_return_origins(&self, name:&str)->Result<Vec<usize>,String>{
+        let mut current=name;
+        let mut seen=HashSet::new();
+        loop {
+            if !seen.insert(current){return Err("cyclic aggregate return ancestry".into());}
+            let prefix=format!("$aggregate${current}$");
+            let mut origins:Vec<_>=self.references.iter().filter_map(|(key,r)|key.starts_with(&prefix).then_some(r.3)).collect();
+            if !origins.is_empty(){origins.sort_unstable();origins.dedup();return Ok(origins);}
+            if self.static_aggregate_bindings.contains(current){return Ok(vec![STATIC_ORIGIN]);}
+            if let Some((parent,_))=self.reborrows.get(current){current=parent;continue;}
+            // Aggregate parameters have no local backing loan entries.
+            if self.aggregate_refs.contains_key(current){return Ok(vec![usize::MAX]);}
+            return Err("missing aggregate return provenance".into());
+        }
+    }
     fn projected_reborrow(&mut self,target:&str,m:bool)->Result<Option<(String,usize,Type,usize)>,String>{
         let (name,place)=if let Some((n,f))=target.split_once('.') {(n,Expr::Field(n.into(),f.into()))}else if let Some((n,indices))=target.split_once('['){(n,Expr::Index(n.into(),indices.split('[').map(|k|Expr::Integer(k.into())).collect()))}else{return Ok(None)};
         if !self.aggregate_refs.contains_key(name){return Ok(None);}
@@ -1827,18 +1845,18 @@ impl Lowerer<'_> {
                             if self.static_returns.contains_key(callee){let inputs=self.call_inputs(callee,args)?;let pointer=self.assign();self.operations.push(Op::Call{id:Some(pointer),name:callee.clone(),args:inputs});self.references.insert(name.clone(),(pointer,t,false,STATIC_ORIGIN));continue;}
                             if let Some(origins)=self.region_origins.get(callee).cloned(){
                                 // Keep every possible origin borrowed for the lifetime of the result.
-                                let mut bases=Vec::new();let mut parents=Vec::new();let mut alternatives=Vec::new();
+                                let mut bases=Vec::new();let mut alternatives=Vec::new();
                                 for i in origins {
                                     if self.aggregate_params[callee][i].is_some(){
                                         match args.get(i).ok_or("missing aggregate region argument")? {
                                             Expr::Borrow(target,writable)=>{
                                                 if *writable!=m{return Err("aggregate region mutability mismatch".into());}
                                                 if let Some(n)=target.strip_prefix("$box_deref$"){
-                                                    if self.aggregate_refs.contains_key(n){parents.push(n.to_string());}
+                                                    if self.aggregate_refs.contains_key(n){for base in self.aggregate_return_origins(n)?{alternatives.push((base,Some((n.to_string(),m)),None));}}
                                                     else{let (base,_,_)=self.box_binding(n).ok_or("borrow of moved Box")?;bases.push(base);}
                                                 }else{bases.extend(aggregate_slots(self.aggregates.get(target).ok_or("expected aggregate storage")?).into_iter().map(|v|v.0));}
                                             },
-                                            Expr::Name(n)=>{if !self.aggregate_refs.contains_key(n){return Err("expected aggregate reference".into());}parents.push(n.clone());},
+                                            Expr::Name(n)=>{if !self.aggregate_refs.contains_key(n){return Err("expected aggregate reference".into());}for base in self.aggregate_return_origins(n)?{alternatives.push((base,Some((n.clone(),m)),None));}},
                                             _=>return Err("unsupported aggregate region argument".into()),
                                         }
                                         continue;
@@ -1848,7 +1866,7 @@ impl Lowerer<'_> {
                                             if *writable!=m{return Err("region union argument mismatch".into());}
                                             let mut offset=None;
                                             let (base,actual)=if let Some((_,actual,base,field_offset))=self.heap_field_borrow(target,*writable)?{offset=Some(field_offset);(base,actual)}
-                                            else if let Some((parent,_,actual,base))=self.projected_reborrow(target,*writable)?{parents.push(parent.clone());(base,actual)}
+                                            else if let Some((parent,_,actual,_))=self.projected_reborrow(target,*writable)?{if actual!=t{return Err("region union argument mismatch".into());}for base in self.aggregate_return_origins(&parent)?{alternatives.push((base,Some((parent.clone(),m)),None));}continue;}
                                             else{let (base,actual,_,_)=self.scalar_borrow_place(target)?;(base,actual)};
                                             if actual!=t{return Err("region union argument mismatch".into());}alternatives.push((base,None,offset));
                                         },
@@ -1873,7 +1891,7 @@ impl Lowerer<'_> {
                                     if let Some(parent)=parent{self.reborrows.insert(region.clone(),parent);}
                                     if let Some(offset)=offset{self.heap_field_loans.insert(key,offset);self.heap_field_loans.insert(region,offset);}
                                 }
-                                for (i,parent) in parents.into_iter().enumerate(){self.reborrows.insert(format!("$region${name}${i}"),(parent,m));}continue;
+                                continue;
                             }
                             let source=args.get(index).ok_or("missing reference argument")?;
                             if self.aggregate_params[callee][index].is_some(){

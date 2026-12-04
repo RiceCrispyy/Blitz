@@ -1,0 +1,53 @@
+   Compiling blitz v0.4.47 (/mnt/data/recovery/repo)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.60s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+running 18 tests
+test conditional_boxed_nested_field_borrow_x86 ... ok
+test conditional_direct_borrow_origins_x86 ... ok
+test conditional_local_reference_origin_union_x86 ... ok
+test conditional_mutable_reference_binding_joins_x86 ... ok
+test conditional_outer_loans_expire_after_last_branch_use_x86 ... ok
+test conditional_projected_byte_ranges_remain_disjoint_x86 ... ok
+test conditional_projected_region_keys_expire_at_last_use_x86 ... ok
+test conditional_reborrow_of_named_scalar_references_x86 ... ok
+test conditional_reference_return_regions_x86 ... ok
+test conditional_static_scalar_returns_cross_backend ... ok
+test loop_carried_conditional_reference_origins_x86 ... error[E0506]: cannot assign to `x` because it is borrowed
+ --> /tmp/blitz-loop-origin-union-127102-9/invalid.rs:3:9
+  |
+1 | fn run()->i32 {let mut x=19;let y=23;let a=&x;let b=&y;
+  |                                            -- `x` is borrowed here
+2 |         let mut i=0;while i<2 {let selected=if i==0 {a}else{b};
+  |                                                      - borrow later used here
+3 |         x+=1;let seen=*selected;i+=1;}x}
+  |         ^^^^ `x` is assigned to here but it was already borrowed
+
+error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0506`.
+ok
+test loop_reassignment_preserves_conditional_source_origins_x86 ... ok
+test nested_conditional_named_projected_borrow_x86 ... ok
+test nested_projected_conditional_alias_expires_after_last_use_x86 ... ok
+test owned_box_balanced_conditional_moves ... ok
+test reassigned_conditional_reference_alternatives_x86 ... error[E0506]: cannot assign to `second` because it is borrowed
+ --> /tmp/blitz-forward-reference-127102-14/reference.rs:6:9
+  |
+4 |         if first==7 {selected=&second;} else {selected=&third;}
+  |                               ------- `second` is borrowed here
+5 |         let mut forwarded=&first;forwarded=selected;
+6 |         second=42;std::process::exit(*forwarded)
+  |         ^^^^^^^^^                    ---------- borrow later used here
+  |         |
+  |         `second` is assigned to here but it was already borrowed
+
+error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0506`.
+ok
+test reconstructed_static_conditional_forwarding ... ok
+test terminated_conditional_branch_does_not_inherit_continuation_loans_x86 ... ok
+
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 96 filtered out; finished in 4.19s
+

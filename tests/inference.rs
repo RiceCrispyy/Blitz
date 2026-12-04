@@ -2908,3 +2908,20 @@ fn loop_join_multi_returned_reference_x86() {
     assert!(!Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&reference).arg("-o").arg(&binary).output().unwrap().status.success());
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn aggregate_region_return_reborrow_x86() {
+    let _execution=EXECUTION.lock().unwrap_or_else(|e|e.into_inner());
+    let source=r#"#[repr(C)] struct Pair { left:i32,right:i32 }
+        fn pick<'a>(a:&'a Pair,b:&'a Pair,c:bool)->&'a i32 {if c {&a.right} else {&b.left}}
+        fn run()->i32 {let mut a=Box::new(Pair{left:7,right:42});let b=Box::new(Pair{left:9,right:10});
+            let x=&*a;let y=&*b;let z=pick(x,y,true);*z}"#;
+    let dir=isolated_dir("aggregate-region-return");
+    let module=ir::compile_source(&format!("{source} fn main()->i32{{run()}}")).unwrap();
+    for optimized in [false,true]{let mut m=module.clone();if optimized{optimizer::optimize(&mut m);}let exe=dir.join(format!("native-{optimized}"));fs::write(&exe,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&exe,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(exe).status().unwrap().code(),Some(42));}
+    let file=dir.join("reference.rs");let exe=dir.join("reference");
+    fs::write(&file,format!("{source} fn main(){{std::process::exit(run());}}")).unwrap();
+    assert!(Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&file).arg("-o").arg(&exe).status().unwrap().success());assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
+    let bad=source.replace(";*z",";a.right=12;*z");assert!(ir::compile_source(&format!("{bad} fn main()->i32{{run()}}")).is_err());
+    fs::write(&file,format!("{bad} fn main(){{std::process::exit(run());}}")).unwrap();assert!(!Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&file).arg("-o").arg(&exe).output().unwrap().status.success());fs::remove_dir_all(dir).unwrap();
+}
