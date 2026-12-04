@@ -2288,9 +2288,16 @@ impl Lowerer<'_> {
                             Expr::Borrow(target,m)=>{
                                 if let Some(source)=target.strip_prefix("$box_deref$").filter(|n|self.references.contains_key(*n)){
                                     let (p,t,w,o)=self.references[source];
-                                    self.check_reference_access(source,*m)?;
-                                    if *m&&!w{return Err("mutable reborrow of shared reference".into());}
                                     if source==name{return Err("self reborrow assignment unsupported".into());}
+                                    // The destination's previous loan ends when a direct
+                                    // reborrow overwrites it. Ignore only that binding's
+                                    // own loans, not those of any other live child.
+                                    if self.reborrows.iter().any(|(child,(parent,exclusive))|
+                                        parent==source && (*m||*exclusive) && child!=name
+                                        && synthetic_loan_owner(child)!=Some(name.as_str())) {
+                                        return Err("conflicting access through reborrowed reference".into());
+                                    }
+                                    if *m&&!w{return Err("mutable reborrow of shared reference".into());}
                                     deref_alternatives=loop_predecessor_origins(source,p,t,w,&self.references,&self.reborrows,&self.heap_field_loans)?
                                         .into_iter().skip(1).map(|(o,_,off)|(o,Some((source.to_string(),*m)),off)).collect();
                                     (p,t,*m,o,Some((source.to_string(),*m)),self.heap_field_loans.get(source).copied())
