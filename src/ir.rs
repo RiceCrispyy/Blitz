@@ -1678,15 +1678,24 @@ impl Lowerer<'_> {
         let (test,t)=self.conditional_value(condition,None)?;if t!=Type::Bool{return Err("conditional aggregate condition must be bool".into());}
         let otherwise=self.next_label;let end=otherwise+1;self.next_label+=2;
         self.operations.push(Op::BranchFalse{value:test,label:otherwise});
+        let entry_loans=(self.references.clone(),self.reborrows.clone(),self.heap_field_loans.clone());
         let (a,m)=self.conditional_aggregate_arm(yes,&format!("$conditional${name}${otherwise}_0"))?;
         let left=self.aggregate_refs[&a].clone();
         let l=aggregate_slots(&left);let mut slots=Vec::new();let mut loans=Vec::new();
         for (pointer,t) in l {let id=self.assign();slots.push((id,t));self.operations.push(Op::Copy{id,value:pointer});for (origin,span,_) in self.projected_call_loans(&a,pointer,t,m)?{loans.push((id,t,origin,span));}}
         self.operations.push(Op::Jump{label:end});self.operations.push(Op::Label{label:otherwise});
+        // Sibling arms are mutually exclusive: validate each against the entry
+        // loans, then retain the union for accesses after the join.
+        let left_refs=std::mem::replace(&mut self.references,entry_loans.0);
+        let left_parents=std::mem::replace(&mut self.reborrows,entry_loans.1);
+        let left_offsets=std::mem::replace(&mut self.heap_field_loans,entry_loans.2);
         let (b,bm)=self.conditional_aggregate_arm(no,&format!("$conditional${name}${otherwise}_1"))?;
         let right=self.aggregate_refs[&b].clone();
         if m!=bm||!Self::same_box_layout(&left,&right){return Err("conditional aggregate reference mismatch".into());}
         for ((id,t),(pointer,_)) in slots.iter().zip(aggregate_slots(&right)){self.operations.push(Op::Copy{id:*id,value:pointer});for (origin,span,_) in self.projected_call_loans(&b,pointer,*t,m)?{loans.push((*id,*t,origin,span));}}
+        self.references.extend(left_refs);
+        self.reborrows.extend(left_parents);
+        self.heap_field_loans.extend(left_offsets);
         self.operations.push(Op::Label{label:end});
         for (i,(id,t,origin,span)) in loans.into_iter().enumerate(){let key=format!("$aggregate${name}${i}");self.references.insert(key.clone(),(id,t,m,origin));if let Some((offset,_))=span{self.heap_field_loans.insert(key,offset);}}
         for (i,parent) in [a,b].into_iter().enumerate(){self.reborrows.insert(format!("$region${name}${i}"),(parent,m));}
