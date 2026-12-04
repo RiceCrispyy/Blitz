@@ -3,7 +3,7 @@ fn array_annotation(t:&str)->Result<(Type,Vec<usize>),String>{let (element,len)=
 fn array_shape(e:&Expr)->Result<Vec<usize>,String>{match e{Expr::Array(v)=>{let first=v.first().ok_or("empty arrays unsupported")?;let inner=array_shape(first)?;for item in v{if array_shape(item)?!=inner{return Err("ragged array".into());}}let mut shape=vec![v.len()];shape.extend(inner);Ok(shape)},Expr::Repeat(v,n)=>{let mut shape=vec![*n];shape.extend(array_shape(v)?);Ok(shape)},_=>Ok(vec![])}}
 // Prototype for the frontend's restricted i32/unit subset.
 use crate::frontend::{self, Expr, Function, Stmt};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 // Parse Rust integer spellings without truncating or accepting unsupported suffixes.
 fn integer_magnitude(text: &str) -> Result<u64, String> {
@@ -701,6 +701,40 @@ fn reference_assignment_source_alternatives(
         .into_iter().skip(1).collect())
 }
 
+// Semantic loan facts exclude synthetic key names and runtime pointer slots.
+// The representative remains separate: it is used by existing lowering paths.
+// For a fixed universe of origins, parents and offsets, subset inclusion is
+// the order and union is the join. Each strict growth adds at least one fact.
+// The replay-wide universe is not yet proven bounded independently of lowering,
+// so the outer replay safeguard remains in place.
+type LoanFact = (usize, Option<(String,bool)>, Option<usize>);
+#[derive(Clone, Default, Debug, PartialEq, Eq)]
+struct ProvenanceFacts(BTreeSet<LoanFact>);
+#[cfg(test)]
+thread_local! {
+    static LOOP_REPLAY_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+impl ProvenanceFacts {
+    fn extend(&mut self, facts:impl IntoIterator<Item=LoanFact>) {
+        self.0.extend(facts);
+    }
+    fn grows_from(&self, previous:&Self)->Result<bool,String> {
+        if !previous.0.is_subset(&self.0) {
+            return Err("loop provenance transfer lost an incoming loan fact".into());
+        }
+        Ok(self!=previous)
+    }
+    fn with_primary(mut self, primary:Option<LoanFact>)->Vec<LoanFact> {
+        let mut result=Vec::new();
+        if let Some(primary)=primary {
+            self.0.remove(&primary);
+            result.push(primary);
+        }
+        result.extend(self.0);
+        result
+    }
+}
+
 // Merge the provenance of branches that actually reach a conditional join.
 // Reuse the predecessor validator so a nested projected alternative retains
 // its own parent reborrow and byte offset rather than being flattened.
@@ -708,15 +742,16 @@ fn conditional_reference_join_origins(
     name:&str, slot:usize, ty:Type, writable:bool,
     arms:&[(bool,Option<ReferenceState>)],
 )->Result<Vec<(usize,Option<(String,bool)>,Option<usize>)>,String>{
-    let mut joined=Vec::new();
+    let mut joined=ProvenanceFacts::default();
+    let mut primary=None;
     for (terminated,state) in arms {
         if *terminated {continue;}
         let Some((refs,parents,offsets))=state else {continue};
-        for origin in loop_predecessor_origins(name,slot,ty,writable,refs,parents,offsets)? {
-            if !joined.contains(&origin) {joined.push(origin);}
-        }
+        let origins=loop_predecessor_origins(name,slot,ty,writable,refs,parents,offsets)?;
+        if primary.is_none(){primary=origins.first().cloned();}
+        joined.extend(origins);
     }
-    Ok(joined)
+    Ok(joined.with_primary(primary))
 }
 
 // Distinguish the fixed-point loop-header inputs from values reaching the
@@ -734,30 +769,22 @@ fn loop_reference_origin_edges(
     incoming:&ReferenceState, fallthrough:Option<&ReferenceState>,
     edges:&[(bool,ReferenceState)],
 )->Result<LoopReferenceOrigins,String>{
-    fn add(
-        result:&mut Vec<(usize,Option<(String,bool)>,Option<usize>)>,
-        name:&str,slot:usize,ty:Type,writable:bool,state:&ReferenceState,
-    )->Result<(),String>{
-        for origin in loop_predecessor_origins(name,slot,ty,writable,&state.0,&state.1,&state.2)? {
-            if !result.contains(&origin){result.push(origin);}
-        }
-        Ok(())
-    }
-    let mut result=LoopReferenceOrigins::default();
-    add(&mut result.header,name,slot,ty,writable,incoming)?;
-    if let Some(state)=fallthrough{add(&mut result.header,name,slot,ty,writable,state)?;}
+    let incoming_facts=loop_predecessor_origins(name,slot,ty,writable,&incoming.0,&incoming.1,&incoming.2)?;
+    let primary=incoming_facts.first().cloned();
+    let mut header=ProvenanceFacts::default();
+    header.extend(incoming_facts);
+    let collect=|state:&ReferenceState|loop_predecessor_origins(name,slot,ty,writable,&state.0,&state.1,&state.2);
+    if let Some(state)=fallthrough{header.extend(collect(state)?);}
     for (is_break,state) in edges {
-        if !is_break{add(&mut result.header,name,slot,ty,writable,state)?;}
+        if !is_break{header.extend(collect(state)?);}
     }
-    // A false condition can exit after zero or more backedges. The header
-    // already contains the conservative fixed-point union of those origins.
-    result.exit=result.header.clone();
+    let header=header.with_primary(primary.clone());
+    let mut exit=ProvenanceFacts::default();
+    exit.extend(header.iter().cloned());
     for (is_break,state) in edges {
-        if *is_break{add(&mut result.exit,name,slot,ty,writable,state)?;}
+        if *is_break{exit.extend(collect(state)?);}
     }
-    result.header[1..].sort_unstable();
-    result.exit[1..].sort_unstable();
-    Ok(result)
+    Ok(LoopReferenceOrigins{header,exit:exit.with_primary(primary)})
 }
 
 
@@ -2479,6 +2506,8 @@ impl Lowerer<'_> {
                     // Replay lowering from the same allocation state. Only the
                     // final stable pass contributes runtime instructions.
                     for _ in 0..128 {
+                    #[cfg(test)]
+                    LOOP_REPLAY_PASSES.with(|passes|passes.set(passes.get()+1));
                     *self=baseline.clone();
                     (self.references,self.reborrows,self.heap_field_loans)=header.clone();
                     let mut changed=false;
@@ -2532,7 +2561,9 @@ impl Lowerer<'_> {
                                 return Err("loop-carried reference escapes iteration-local storage".into());
                             }
                             let previous=loop_predecessor_origins(&name,slot,ty,writable,&header.0,&header.1,&header.2)?;
-                            if joined.header.iter().any(|origin| !previous.contains(origin)) {
+                            let mut before=ProvenanceFacts::default();before.extend(previous);
+                            let mut after=ProvenanceFacts::default();after.extend(joined.header.iter().cloned());
+                            if after.grows_from(&before)? {
                                 changed=true;
                                 retain_loop_join_alternatives(&name,start,slot,ty,writable,joined.header,
                                     &mut next_header.0,&mut next_header.1,&mut next_header.2);
@@ -3496,6 +3527,64 @@ mod loop_loan_edge_tests {
         assert!(reference_assignment_source_alternatives(
             "source",99,Type::I32,false,&refs,&parents,&offsets)
             .unwrap_err().contains("storage slot mismatch"));
+    }
+
+    #[test]
+    fn provenance_fact_growth_is_strict_and_order_independent() {
+        use super::ProvenanceFacts;
+        let mut state=ProvenanceFacts::default();
+        // A fixed universe with 256 distinct correlated facts has height 257.
+        for i in 0..256 {
+            let old=state.clone();
+            state.extend([(i,Some((format!("parent{}",i%3),true)),Some(i*4))]);
+            assert!(state.grows_from(&old).unwrap());
+            assert!(old.grows_from(&state).is_err());
+        }
+        let old=state.clone();
+        state.extend(old.0.iter().rev().cloned());
+        assert!(!state.grows_from(&old).unwrap());
+        let mut reverse=ProvenanceFacts::default();
+        reverse.extend(old.0.iter().rev().cloned());
+        assert_eq!(state,reverse);
+        // A range-free reservation and a field-specific fact are distinct.
+        state.extend([(0,Some(("parent0".into(),true)),None)]);
+        assert!(state.grows_from(&old).unwrap());
+    }
+
+    #[test]
+    fn nested_loop_provenance_replay_measurement() {
+        use super::{compile_source,LOOP_REPLAY_PASSES};
+        let source=r#"fn run()->i32 {
+            let a=7i32;let b=19i32;let c=42i32;
+            let mut first=&a;let mut second=&b;let mut i=0i32;
+            while i<2 {let mut j=0i32;while j<1 {first=second;second=&c;j+=1;}i+=1;}
+            *first
+        } fn main()->i32 {run()}"#;
+        let mut counts=Vec::new();
+        for _ in 0..3 {
+            LOOP_REPLAY_PASSES.with(|p|p.set(0));
+            let start=std::time::Instant::now();
+            compile_source(source).unwrap();
+            let count=LOOP_REPLAY_PASSES.with(|p|p.get());
+            eprintln!("nested loop lowering: {count} replay passes (including nested passes), {:?}",start.elapsed());
+            counts.push(count);
+        }
+        assert!(counts[0]>2);
+        assert!(counts.iter().all(|count|*count==counts[0]));
+    }
+
+    #[test]
+    fn conditional_join_canonicalizes_equivalent_predecessor_orders() {
+        use super::{conditional_reference_join_origins,ReferenceState,Type};
+        fn state(origin:usize,parent:&str,offset:usize)->ReferenceState {
+            (HashMap::from([("carried".into(),(5,Type::I32,false,origin))]),
+             HashMap::from([("carried".into(),(parent.into(),false))]),
+             HashMap::from([("carried".into(),offset)]))
+        }
+        let a=state(11,"a",0);let b=state(19,"b",8);let c=state(13,"c",16);
+        let join=|states:Vec<ReferenceState>|conditional_reference_join_origins(
+            "carried",5,Type::I32,false,&states.into_iter().map(|s|(false,Some(s))).collect::<Vec<_>>()).unwrap();
+        assert_eq!(join(vec![a.clone(),b.clone(),c.clone()]),join(vec![a,c,b.clone(),b]));
     }
 
     #[test]

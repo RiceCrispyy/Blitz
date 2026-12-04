@@ -3447,3 +3447,32 @@ fn ordinary_return_all_loop_origins_x86() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn canonical_nested_projected_loop_edges_x86() {
+    let _execution=EXECUTION.lock().unwrap_or_else(|e|e.into_inner());
+    let dir=isolated_dir("blitz-canonical-loop-edges");
+    let reference=dir.join("reference.rs");let rust_exe=dir.join("rustc-reference");
+    for edge in ["j+=1;", "j+=1;continue;", "break;"] {
+        let source=format!("#[repr(C)] struct Inner {{ left:i32,right:i32 }} #[repr(C)] struct Outer {{ head:u8,inner:Inner }} fn run()->i32 {{let p=Box::new(Outer{{head:1,inner:Inner{{left:7,right:19}}}});let mut q=Box::new(Outer{{head:2,inner:Inner{{left:19,right:42}}}});let mut first=&p.inner.left;let mut second=&q.inner.left;let mut i=0i32;while i<2 {{let mut j=0i32;while j<1 {{first=second;second=&q.inner.right;{edge}}}i+=1;}} *first }}");
+        for (program,valid) in [(source.clone(),true),(source.replace("*first }","q.inner.right=12;*first }"),false)] {
+            fs::write(&reference,format!("{program} fn main(){{std::process::exit(run());}} ")).unwrap();
+            let rust=Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&reference).arg("-o").arg(&rust_exe).output().unwrap();
+            assert_eq!(rust.status.success(),valid,"{edge}: {}",String::from_utf8_lossy(&rust.stderr));
+            let started=std::time::Instant::now();
+            let compiled=ir::compile_source(&format!("{program} fn main()->i32{{run()}}"));
+            eprintln!("nested projected loop {edge:?}, valid={valid}: {:?}",started.elapsed());
+            if valid {
+                assert_eq!(Command::new(&rust_exe).status().unwrap().code(),Some(42));
+                let module=compiled.unwrap_or_else(|e|panic!("{edge}: {e}"));
+                for optimized in [false,true] {
+                    let mut m=module.clone();if optimized{optimizer::optimize(&mut m);}
+                    let binary=dir.join(format!("native-{optimized}"));
+                    fs::write(&binary,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&binary,fs::Permissions::from_mode(0o700)).unwrap();
+                    assert_eq!(Command::new(binary).status().unwrap().code(),Some(42));
+                }
+            } else {assert!(compiled.is_err(),"{edge}: conflicting projection mutation accepted");}
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

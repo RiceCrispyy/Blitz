@@ -1,0 +1,114 @@
+   Compiling blitz v0.4.47 (/mnt/data/recovery/repo)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.62s
+     Running tests/casts.rs (target/debug/deps/casts-a5b1e6629daa5cd1)
+
+running 2 tests
+test cast_folding_and_precedence ... ok
+test all_integer_casts_against_rustc ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.28s
+
+     Running tests/cli.rs (target/debug/deps/cli-aac613c98b86f0fc)
+
+running 16 tests
+test backend_selection_and_probe ... ok
+test automatic_backend_and_host_dispatch ... ok
+test compiles_native_program ... ok
+usage: blitz doctor
+test doctor_reports_healthy_and_missing_tools ... ok
+test automatic_dependencies_and_path_changes ... ok
+test automatic_run_cache ... ok
+test explicit_cache_reuses_and_invalidates ... ok
+test friendly_file_build_modes ... ok
+test friendly_run_and_release ... ok
+test package_custom_names ... ok
+blitz: unknown command; see --help
+test rejects_unknown_command ... ok
+test included_source_and_bytes ... ok
+test version ... ok
+test package_resources ... ok
+test package_strip ... ok
+test release_packaging ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.67s
+
+     Running tests/compound.rs (target/debug/deps/compound-5bfdd49ea53531f1)
+
+running 2 tests
+test compound_rejections_and_single_index ... ok
+test compound_differential ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 19.02s
+
+     Running tests/differential.rs (target/debug/deps/differential-af92f2af9e6f8406)
+
+running 7 tests
+test bitwise_matches_rustc ... ok
+test full_width_rust_semantics ... ok
+test dynamic_usize_arrays_match_rustc ... ok
+test shared_rust_semantics ... ok
+test shifts_match_rustc_and_trap_invalid_counts ... ok
+warning: unused variable: `b`
+ --> /tmp/blitz-i64-81963/case.rs:1:17
+  |
+1 | fn helper(a:i64,b:i32,c:i64,d:i32,e:i64,f:i64)->i64{a+c+e+f} fn answer(x:i64)->i64{let mut y=x*4294967296i64; if x<0i64 {y=y/3i64;} else ...
+  |                 ^ help: if this is intentional, prefix it with an underscore: `_b`
+  |
+  = note: `#[warn(unused_variables)]` on by default
+
+warning: unused variable: `d`
+ --> /tmp/blitz-i64-81963/case.rs:1:29
+  |
+1 | fn helper(a:i64,b:i32,c:i64,d:i32,e:i64,f:i64)->i64{a+c+e+f} fn answer(x:i64)->i64{let mut y=x*4294967296i64; if x<0i64 {y=y/3i64;} else ...
+  |                             ^ help: if this is intentional, prefix it with an underscore: `_d`
+
+warning: 2 warnings emitted
+
+test signed_wide_x86_matches_rustc ... ok
+test unsigned_x86_matches_rustc ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.90s
+
+     Running tests/graph.rs (target/debug/deps/graph-1a5d7e41911d5599)
+
+running 2 tests
+test parallel_and_serial_share_cache ... ok
+test selective_rebuild ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.80s
+
+     Running tests/ir.rs (target/debug/deps/ir-bbb8f86187ac7fb5)
+
+running 2 tests
+test cli_reports_semantic_error ... ok
+test cli_lowers_forward_calls ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/native.rs (target/debug/deps/native-2014db09fb787394)
+
+running 22 tests
+test ascending_array_layout ... ok
+test compact_stack_slots_and_indexed_access ... ok
+test conditional_execution_and_boolean_calls ... ok
+test aggregate_errors ... ok
+test conditional_type_errors ... ok
+test conditional_static_reference_provenance ... ok
+test conditional_statement_blocks ... ok
+test independent_machine_code_execution ... ok
+test indexed_bounds_and_field_errors ... ok
+test invalid_source_is_rejected ... ok
+test indexed_write_errors ... ok
+test loop_transfers ... ok
+test memory_backed_arrays_and_mutable_fields ... ok
+test mutable_array_writes ... ok
+test native_real_elf_and_relocation ... ok
+test no_main_rejected_for_executable ... ok
+test mutable_loop_errors ... ok
+test scalarized_aggregates ... ok
+test static_executable_without_external_tools ... ok
+test register_allocation_pressure_and_abi ... ok
+test mutable_loops_and_scope ... ok
+test short_circuit_logic ... ok
+
+test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s

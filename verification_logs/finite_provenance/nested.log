@@ -1,0 +1,14 @@
+   Compiling blitz v0.4.47 (/mnt/data/recovery/repo)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.48s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+running 1 test
+nested projected loop "j+=1;", valid=true: 3.039187ms
+nested projected loop "j+=1;", valid=false: 2.818012ms
+nested projected loop "j+=1;continue;", valid=true: 4.554489ms
+nested projected loop "j+=1;continue;", valid=false: 2.86901ms
+nested projected loop "break;", valid=true: 3.046838ms
+nested projected loop "break;", valid=false: 2.124122ms
+test canonical_nested_projected_loop_edges_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 141 filtered out; finished in 0.43s

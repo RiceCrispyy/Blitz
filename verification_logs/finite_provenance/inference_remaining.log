@@ -1,0 +1,35 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+running 29 tests
+test repr_c_boxed_whole_record_reference_bundle_x86 ... ok
+test canonical_nested_projected_loop_edges_x86 ... ok
+test repr_c_nested_returned_field_region_x86 ... ok
+test repr_c_nested_record_x86_regression ... ok
+test repr_c_packed_scalar_mutable_call_stores_x86 ... ok
+test return_signature_loan_survives_conditional_join ... ok
+test return_signature_loan_survives_loop_edges_x86 ... ok
+test return_signature_loan_survives_reference_transfer ... ok
+test runtime_float_casts ... ok
+test runtime_float_execution ... ok
+test runtime_float_remainder_and_inference ... ok
+test runtime_wide_execution ... ok
+test scalar_last_use_loan_expiration ... ok
+test shared_regions_and_outlives_constraints ... ok
+test single_aggregate_return_reborrow_x86 ... ok
+test single_projected_argument_return_x86 ... ok
+test sized_heap_and_packed_scalar_storage ... ok
+test stack_arguments_execution ... ok
+test static_aggregate_parameters_execution ... ok
+test static_aggregate_return_execution ... ok
+test static_aggregate_storage_execution ... ok
+test static_direct_reads_use_persistent_storage ... ok
+test static_pages_are_read_only_in_arm_guest ... ok
+test static_wide_binary_storage_execution ... ok
+test static_wide_typed_reference_execution ... ok
+test terminated_conditional_branch_does_not_inherit_continuation_loans_x86 ... ok
+test tuple_execution ... ok
+test whole_local_aggregate_references_and_scoped_borrows ... ok
+test wide_constant_execution ... ok
+
+test result: ok. 29 passed; 0 failed; 0 ignored; 0 measured; 113 filtered out; finished in 9.51s
