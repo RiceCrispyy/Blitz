@@ -1,0 +1,2 @@
+blitz provenance loop=2 pass=1 storage=1 reference=1 parent=1 join=0 facts=2 new_facts=0 cumulative_storage=1 cumulative_reference=1 cumulative_parent=1 cumulative_join=0 cumulative_facts=2 cumulative_ssa=17 allocation_events=17
+blitz provenance loop=0 pass=1 storage=1 reference=1 parent=0 join=0 facts=1 new_facts=0 cumulative_storage=1 cumulative_reference=1 cumulative_parent=1 cumulative_join=0 cumulative_facts=2 cumulative_ssa=19 allocation_events=19

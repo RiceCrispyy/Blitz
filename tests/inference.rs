@@ -3641,3 +3641,27 @@ fn shared_runtime_indexed_scalar_borrow_native_x86() {
     assert!(!Command::new("rustc").arg(&reference).arg("-Awarnings").arg("--emit=metadata").arg("-o").arg(dir.join("loop_escape.rmeta")).status().unwrap().success());
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn call_site_temporary_loans_x86_rustc() {
+    let _execution=EXECUTION.lock().unwrap_or_else(|e|e.into_inner());
+    let dir=isolated_dir("blitz-call-loan-sites");
+    let source="fn both(a:&i32,b:&i32)->i32{*a+*b} fn identity<'a>(x:&'a i32)->&'a i32{x} fn answer()->i32{let x=19;let y=23;let z=both(&x,&y);let w=*identity(&x);z+w-19}";
+    let module=ir::compile_source(&format!("{source} fn main()->i32{{answer()}}")).unwrap();
+    for optimized in [false,true] {
+        let mut m=module.clone();if optimized{optimizer::optimize(&mut m);}
+        let exe=dir.join(format!("native-{optimized}"));
+        fs::write(&exe,native::executable(&m).unwrap()).unwrap();
+        fs::set_permissions(&exe,fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
+    }
+    let src=dir.join("comparison.rs");let exe=dir.join("rustc");
+    fs::write(&src,format!("{source} fn main(){{std::process::exit(answer());}}")).unwrap();
+    assert!(Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&src).arg("-o").arg(&exe).status().unwrap().success());
+    assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
+    let invalid="fn both(a:&mut i32,b:&mut i32){*a+=1;*b+=1;} fn answer()->i32{let mut x=42;both(&mut x,&mut x);x}";
+    assert!(ir::compile_source(&format!("{invalid} fn main()->i32{{answer()}}")).is_err());
+    fs::write(&src,format!("{invalid} fn main(){{std::process::exit(answer());}}")).unwrap();
+    assert!(!Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&src).arg("-o").arg(&exe).output().unwrap().status.success());
+    fs::remove_dir_all(dir).unwrap();
+}

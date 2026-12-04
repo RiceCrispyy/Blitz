@@ -461,3 +461,7 @@ Implemented stable lexical selected-pointer IDs for existing runtime `r[i]` aggr
 
 ### Runtime-indexed scalar borrow increment (2026-12-04)
 Completed narrow local-array borrow lowering for `&a[i]` and `&mut a[i]` where `i` is a local scalar index and `a` is a supported one-dimensional scalar array. Follow-up: projected borrows through aggregate reference parents, nested runtime index expressions, call-site temporary loan identities, and a separate bounded dynamic alias domain. Preserve the 128-pass fail-closed replay safeguard until end-to-end convergence is proven.
+
+### Verified scalar call-site temporary loan increment (2026-12-04)
+- Completed lexical reference-pointer/temporary-loan reservation for source-level scalar call arguments and tail calls, plus replay-independent identity regressions and native/rustc behavioral checks.
+- Next: consolidate remaining call-argument provenance identities, particularly multi-leaf aggregate and synthesized call-site temporaries; audit returned-reference loan lifetimes and full bounded fact universe before replacing the 128-pass safeguard.

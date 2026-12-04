@@ -1,0 +1,265 @@
+Module {
+    procedures: [
+        Procedure {
+            name: "take",
+            params: [
+                Usize,
+            ],
+            result: I32,
+            operations: [
+                Parameter {
+                    id: 0,
+                    index: 0,
+                },
+                IndirectLoad {
+                    id: 1,
+                    pointer: 0,
+                    ty: I32,
+                },
+                Return {
+                    value: Some(
+                        1,
+                    ),
+                },
+            ],
+        },
+        Procedure {
+            name: "run",
+            params: [],
+            result: I32,
+            operations: [
+                Constant {
+                    id: 11,
+                    value: 21,
+                },
+                Copy {
+                    id: 0,
+                    value: 11,
+                },
+                Constant {
+                    id: 12,
+                    value: 21,
+                },
+                Copy {
+                    id: 1,
+                    value: 12,
+                },
+                Address {
+                    id: 2,
+                    base: 0,
+                },
+                Constant {
+                    id: 13,
+                    value: 0,
+                },
+                Copy {
+                    id: 3,
+                    value: 13,
+                },
+                Constant {
+                    id: 14,
+                    value: 0,
+                },
+                Copy {
+                    id: 4,
+                    value: 14,
+                },
+                Label {
+                    label: 0,
+                },
+                Copy {
+                    id: 15,
+                    value: 3,
+                },
+                Constant {
+                    id: 16,
+                    value: 2,
+                },
+                Compare {
+                    id: 17,
+                    operator: "<",
+                    lhs: 15,
+                    rhs: 16,
+                },
+                BranchFalse {
+                    value: 17,
+                    label: 1,
+                },
+                Constant {
+                    id: 18,
+                    value: 0,
+                },
+                Copy {
+                    id: 6,
+                    value: 18,
+                },
+                Label {
+                    label: 2,
+                },
+                Copy {
+                    id: 19,
+                    value: 6,
+                },
+                Constant {
+                    id: 20,
+                    value: 2,
+                },
+                Compare {
+                    id: 21,
+                    operator: "<",
+                    lhs: 19,
+                    rhs: 20,
+                },
+                BranchFalse {
+                    value: 21,
+                    label: 3,
+                },
+                Call {
+                    id: Some(
+                        22,
+                    ),
+                    name: "take",
+                    args: [
+                        2,
+                    ],
+                },
+                Address {
+                    id: 9,
+                    base: 1,
+                },
+                Call {
+                    id: Some(
+                        23,
+                    ),
+                    name: "take",
+                    args: [
+                        9,
+                    ],
+                },
+                Binary {
+                    id: 24,
+                    operator: '+',
+                    lhs: 22,
+                    rhs: 23,
+                },
+                Binary {
+                    id: 25,
+                    operator: '+',
+                    lhs: 4,
+                    rhs: 24,
+                },
+                Copy {
+                    id: 4,
+                    value: 25,
+                },
+                Constant {
+                    id: 26,
+                    value: 1,
+                },
+                Binary {
+                    id: 27,
+                    operator: '+',
+                    lhs: 6,
+                    rhs: 26,
+                },
+                Copy {
+                    id: 6,
+                    value: 27,
+                },
+                Jump {
+                    label: 2,
+                },
+                Label {
+                    label: 3,
+                },
+                Constant {
+                    id: 28,
+                    value: 1,
+                },
+                Binary {
+                    id: 29,
+                    operator: '+',
+                    lhs: 3,
+                    rhs: 28,
+                },
+                Copy {
+                    id: 3,
+                    value: 29,
+                },
+                Jump {
+                    label: 0,
+                },
+                Label {
+                    label: 1,
+                },
+                Copy {
+                    id: 30,
+                    value: 4,
+                },
+                Constant {
+                    id: 31,
+                    value: 168,
+                },
+                Compare {
+                    id: 32,
+                    operator: "==",
+                    lhs: 30,
+                    rhs: 31,
+                },
+                BranchFalse {
+                    value: 32,
+                    label: 4,
+                },
+                Constant {
+                    id: 33,
+                    value: 42,
+                },
+                Copy {
+                    id: 34,
+                    value: 33,
+                },
+                Jump {
+                    label: 5,
+                },
+                Label {
+                    label: 4,
+                },
+                Constant {
+                    id: 35,
+                    value: 1,
+                },
+                Copy {
+                    id: 34,
+                    value: 35,
+                },
+                Label {
+                    label: 5,
+                },
+                Return {
+                    value: Some(
+                        34,
+                    ),
+                },
+            ],
+        },
+        Procedure {
+            name: "main",
+            params: [],
+            result: I32,
+            operations: [
+                Call {
+                    id: Some(
+                        0,
+                    ),
+                    name: "run",
+                    args: [],
+                },
+                Return {
+                    value: Some(
+                        0,
+                    ),
+                },
+            ],
+        },
+    ],
+}
