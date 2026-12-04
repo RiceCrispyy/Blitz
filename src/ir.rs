@@ -2015,11 +2015,11 @@ impl Lowerer<'_> {
                             Expr::Name(source)=>{
                                 let (p,t,m,o)=self.references.get(source).copied().ok_or("reference assignment requires a reference source")?;
                                 self.check_reference_access(source,m)?;
-                                (p,t,m,o,if m {Some(source.clone())} else {self.reborrows.get(source).map(|v|v.0.clone())},self.heap_field_loans.get(source).copied())
+                                (p,t,m,o,if m {Some((source.clone(),true))} else {self.reborrows.get(source).cloned()},self.heap_field_loans.get(source).copied())
                             },
                             Expr::Borrow(target,m)=>{
                                 if let Some((parent,p,t,o))=self.projected_reborrow(target,*m)?{
-                                    (p,t,*m,o,Some(parent),None)
+                                    (p,t,*m,o,Some((parent,*m)),None)
                                 }else if let Some((p,t,o,off))=self.heap_field_borrow(target,*m)?{
                                     (p,t,*m,o,None,Some(off))
                                 }else{
@@ -2038,10 +2038,13 @@ impl Lowerer<'_> {
                         // named source. Otherwise an alternative origin can survive
                         // the loop join without its reborrow relationship.
                         let old_parent=self.reborrows.get(name).cloned();
+                        // Reserve one stable identity regardless of the number of
+                        // provenance alternatives discovered during loop replay.
+                        let transfer_id=self.assign();
                         let old_offset=self.heap_field_loans.get(name).copied();
                         if origin!=old_origin || old_offset!=offset
-                            || old_parent.as_ref().map(|v|&v.0)!=parent.as_ref() {
-                            let suffix=format!("previous{}",self.assign());
+                            || old_parent!=parent {
+                            let suffix=format!("previous{transfer_id}");
                             let alternative=format!("$aggregate${name}${suffix}");
                             let region=format!("$region${name}${suffix}");
                             self.references.insert(alternative.clone(),(slot,element,writable,old_origin));
@@ -2059,8 +2062,8 @@ impl Lowerer<'_> {
                             let extras=reference_assignment_source_alternatives(
                                 source,source_slot,element,writable,
                                 &self.references,&self.reborrows,&self.heap_field_loans)?;
-                            for (o,inherited,projected_offset) in extras {
-                                let new_suffix=format!("source{}",self.assign());
+                            for (index,(o,inherited,projected_offset)) in extras.into_iter().enumerate() {
+                                let new_suffix=format!("source{transfer_id}_{index}");
                                 let alternative=format!("$aggregate${name}${new_suffix}");
                                 let region=format!("$region${name}${new_suffix}");
                                 self.references.insert(alternative.clone(),(slot,element,writable,o));
@@ -2075,7 +2078,7 @@ impl Lowerer<'_> {
                         }
                         self.operations.push(Op::Copy{id:slot,value:pointer});
                         self.references.insert(name.clone(),(slot,element,writable,origin));
-                        if let Some(parent)=parent{self.reborrows.insert(name.clone(),(parent,writable));}else{self.reborrows.remove(name);}
+                        if let Some(parent)=parent{self.reborrows.insert(name.clone(),parent);}else{self.reborrows.remove(name);}
                         if let Some(offset)=offset{self.heap_field_loans.insert(name.clone(),offset);}else{self.heap_field_loans.remove(name);}
                         continue;
                     }
