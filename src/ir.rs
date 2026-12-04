@@ -581,6 +581,12 @@ fn loop_carried_origin_closure(
             if live.contains(child)
                 || synthetic_loan_owner(child).is_some_and(|owner|live.contains(owner)) {
                 live.insert(parent.clone());
+                // A synthetic parent is owned by a source binding. Retain
+                // that binding and all its possible sibling loans; otherwise
+                // statement expiry can erase the parent on a later transfer.
+                if let Some(owner)=synthetic_loan_owner(parent) {
+                    live.insert(owner.to_owned());
+                }
             }
         }
         if live.len()==before {break;}
@@ -804,8 +810,8 @@ fn retain_loop_join_alternatives(
 impl Lowerer<'_> {
     // Expire ordinary reference loans at statement boundaries. Outer loans remain
     // live inside nested control flow; raw aliases stay lexical. Aggregate loans follow their owning binding.
-    fn expire_reference_loans(&mut self,mut live:HashSet<String>){
-        loop {let before=live.len();for (child,(parent,_)) in &self.reborrows{if live.contains(child)||synthetic_loan_owner(child).is_some_and(|owner|live.contains(owner)){live.insert(parent.clone());}}if live.len()==before{break;}}
+    fn expire_reference_loans(&mut self,live:HashSet<String>){
+        let live=loop_carried_origin_closure(live,&self.reborrows);
         self.reborrows.retain(|child,_|if let Some(owner)=synthetic_loan_owner(child){live.contains(owner)}else{child.starts_with('$')||live.contains(child)});
         self.aggregate_refs.retain(|name,_|live.contains(name));
         self.static_aggregate_bindings.retain(|name|self.aggregate_refs.contains_key(name));
@@ -3509,6 +3515,19 @@ mod loop_loan_edge_tests {
         offsets.remove("$aggregate$carried$join0");
         assert!(loop_predecessor_origins("carried",5,Type::I32,false,&refs,&parents,&offsets).unwrap()
             .contains(&(13,None,Some(8))));
+    }
+
+    #[test]
+    fn backedge_synthetic_parent_keeps_owner_and_sibling_loans_live() {
+        let parents=HashMap::from([
+            ("carried".into(),("$region$selected$0".into(),true)),
+            ("$region$selected$0".into(),("first".into(),true)),
+            ("$region$selected$1".into(),("second".into(),true)),
+        ]);
+        let live=loop_carried_origin_closure(HashSet::from(["carried".into()]),&parents);
+        for name in ["selected","first","second"] {
+            assert!(live.contains(name),"lost synthetic parent owner or alternative: {name}");
+        }
     }
 
     #[test]

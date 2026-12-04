@@ -3359,3 +3359,20 @@ fn return_signature_loan_survives_loop_edges_x86() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn loop_distinct_signature_parents_x86() {
+    let _execution=EXECUTION.lock().unwrap_or_else(|e|e.into_inner());
+    let dir=isolated_dir("blitz-loop-distinct-parents");
+    let prefix="struct Pair{a:i32,b:i32} fn pick(p:&mut Pair)->&mut i32{&mut p.a} ";
+    let body="let r=pick(p);let t=pick(q);let mut other=0;let mut s=&mut other;let mut i=0;while i<2 {if i==0 {s=&mut *r;} else {s=&mut *t;} i+=1;} *s+=1;let a=*s;p.b+=1;q.b+=1;a+p.b+q.b";
+    let source=format!("{prefix}fn run(p:&mut Pair,q:&mut Pair)->i32{{{body}}} fn main()->i32{{let mut p=Pair{{a:10,b:10}};let mut q=Pair{{a:19,b:10}};run(&mut p,&mut q)}}");
+    let main="fn main()->i32{let mut p=Pair{a:10,b:10};let mut q=Pair{a:19,b:10};run(&mut p,&mut q)}";
+    let src=dir.join("reference.rs");let exe=dir.join("rustc");
+    for (program,valid) in [(source.clone(),true),(source.replace("*s+=1;let a=*s;p.b+=1;","p.b+=1;*s+=1;let a=*s;"),false),(source.replace("*s+=1;let a=*s;p.b+=1;q.b+=1;","q.b+=1;*s+=1;let a=*s;p.b+=1;"),false)] {
+        fs::write(&src,program.replace(main,"fn main(){let mut p=Pair{a:10,b:10};let mut q=Pair{a:19,b:10};std::process::exit(run(&mut p,&mut q));}")).unwrap();
+        let result=Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&src).arg("-o").arg(&exe).output().unwrap();assert_eq!(result.status.success(),valid,"{}",String::from_utf8_lossy(&result.stderr));
+        if valid {assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));let module=ir::compile_source(&program).unwrap();for optimized in [false,true]{let mut m=module.clone();if optimized{optimizer::optimize(&mut m);}let native_exe=dir.join(format!("native-{optimized}"));fs::write(&native_exe,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&native_exe,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(native_exe).status().unwrap().code(),Some(42));}}else{assert!(ir::compile_source(&program).is_err());}
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
