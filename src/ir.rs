@@ -621,7 +621,7 @@ fn validate_mutable_parent_chain(
     let mut current=parent;
     while let Some((name,mutable))=current {
         if !mutable {return Err("mutable loop reference has shared ancestor loan".into());}
-        if !visited.insert(name.clone()) {break;}
+        if !visited.insert(name.clone()) {return Err("cyclic mutable loop reference ancestry".into());}
         current=parents.get(name);
     }
     Ok(())
@@ -2843,6 +2843,13 @@ mod loop_loan_edge_tests {
         parents.insert("root".into(),("earlier_shared".into(),false));
         assert!(loop_predecessor_origins("carried",5,Type::I32,true,
             &refs,&parents,&HashMap::new()).is_err());
+        // A cycle cannot establish valid mutable ancestry, even when all
+        // recorded edges are mutable. Reject it rather than accepting a
+        // partially validated chain at a fixed-point join.
+        parents.insert("root".into(),("first".into(),true));
+        let error=loop_predecessor_origins("carried",5,Type::I32,true,
+            &refs,&parents,&HashMap::new()).unwrap_err();
+        assert!(error.contains("cyclic"),"{error}");
         // A shared projected reference may legitimately descend from a
         // mutable source or a shared source, even through several joins.
         refs.get_mut("carried").unwrap().2=false;

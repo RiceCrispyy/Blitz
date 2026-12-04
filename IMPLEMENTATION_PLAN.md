@@ -326,3 +326,6 @@ Starting from `15f1d56`, `src/ir.rs::loop_predecessor_origins` now rejects mutab
 ## Next after projected ancestor validation
 
 The predecessor collector now checks full recorded parent-loan mutability for mutable projected references. Implement origin-specific metadata state transitions (parent, byte offset, and replacement) across loop backedges, with convergence checks and positive/negative Linux x86-64 rustc differential tests. Do not promote the package version until broader milestone gates pass.
+
+## Cyclic ancestry verification
+Mutable cyclic ancestry now rejects; acyclic and shared-child cases remain covered. All nine suites passed (233/233), offline check and release build passed with Rust 1.85.1. Initial combined test command timed out; inference rerun with eight threads passed. Logs: verification_logs/cyclic_ancestry/. Next: projected metadata fixed-point transfer across loop backedges; not yet implemented. Offline toolchain installed under /mnt/data/toolchain.

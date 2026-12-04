@@ -309,3 +309,6 @@ Starting from `15f1d56`, `src/ir.rs::loop_predecessor_origins` now rejects mutab
 ## Remaining projected-reference convergence scope (2026-12-03)
 
 Transitive parent-loan validation is now implemented and verified, but origin-specific projected-field offset and parent metadata are not yet fully propagated by a general loop-backedge fixed-point solver. Rust NLL completeness and Windows native execution remain unverified. The new validator conservatively stops when ancestor metadata is not present in the current reference state.
+
+## Cyclic ancestry verification
+Mutable cyclic ancestry now rejects; acyclic and shared-child cases remain covered. All nine suites passed (233/233), offline check and release build passed with Rust 1.85.1. Initial combined test command timed out; inference rerun with eight threads passed. Logs: verification_logs/cyclic_ancestry/. Next: projected metadata fixed-point transfer across loop backedges; not yet implemented. Offline toolchain installed under /mnt/data/toolchain.

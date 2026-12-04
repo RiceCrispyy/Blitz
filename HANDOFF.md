@@ -412,3 +412,6 @@ Starting from `15f1d56`, `src/ir.rs::loop_predecessor_origins` now rejects mutab
 ## Verified projected ancestor-chain safety increment (2026-12-03)
 
 Continue from baseline `e928105`. In `src/ir.rs`, mutable reference predecessor origins now validate every recorded parent-loan edge, not only the immediate edge, including projected synthetic alternatives. The ancestry walker terminates on cycles. A new unit test checks rejection of a shared grandparent, acceptance of mutable chains, shared child references, and cyclic metadata. All nine suites passed 233/233; offline Cargo check, optimized release, and executable version `blitz 0.4.47` passed. Evidence: `verification_logs/projected_ancestor_chain/`. Next: implement true origin-specific projected-reference metadata transfer and convergence across loop iterations, with end-to-end rustc safety comparisons.
+
+## Cyclic ancestry verification
+Mutable cyclic ancestry now rejects; acyclic and shared-child cases remain covered. All nine suites passed (233/233), offline check and release build passed with Rust 1.85.1. Initial combined test command timed out; inference rerun with eight threads passed. Logs: verification_logs/cyclic_ancestry/. Next: projected metadata fixed-point transfer across loop backedges; not yet implemented. Offline toolchain installed under /mnt/data/toolchain.
