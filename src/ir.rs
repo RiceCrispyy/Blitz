@@ -1087,6 +1087,13 @@ impl Lowerer<'_> {
     }
     // Infer only reference-valued expressions with independently proven static
     // origins. Ordinary scalar conditionals must remain on the value path.
+    // The primary pointer is only a representative of a control-flow join.
+    // A static lifetime requires every possible backing origin to be static.
+    fn proven_static_scalar(&self,name:&str)->bool {
+        let Some(&(slot,ty,false,STATIC_ORIGIN))=self.references.get(name) else{return false};
+        loop_predecessor_origins(name,slot,ty,false,&self.references,&self.reborrows,&self.heap_field_loans)
+            .is_ok_and(|origins|origins.iter().all(|(origin,_,_)|*origin==STATIC_ORIGIN))
+    }
     fn inferred_static_inner(&self, e: &Expr) -> Result<Option<String>, String> {
         fn scalar(t: Type) -> String { format!("{t:?}").to_ascii_lowercase() }
         fn aggregate(a: &Aggregate) -> String {
@@ -1111,7 +1118,7 @@ impl Lowerer<'_> {
                 else { self.inferred_static_projection_scalar(n)?.map(scalar) }
             },
             Expr::Name(n) => {
-                if let Some(r)=self.references.get(n).filter(|r|!r.2&&r.3==STATIC_ORIGIN) { Some(scalar(r.1)) }
+                if let Some(r)=self.references.get(n).filter(|_|self.proven_static_scalar(n)) { Some(scalar(r.1)) }
                 else if self.static_aggregate_bindings.contains(n) { self.aggregate_refs.get(n).map(aggregate) }
                 else { None }
             },
@@ -1144,11 +1151,11 @@ impl Lowerer<'_> {
                 Ok(result)
             }
             Expr::Borrow(n,false) if self.static_type(n)==Some(expected)=>Ok(self.static_address(n)),
-            Expr::Name(n) if self.references.get(n).is_some_and(|r|r.1==expected&&!r.2&&r.3==STATIC_ORIGIN)=>{
+            Expr::Name(n) if self.proven_static_scalar(n)&&self.references[n].1==expected=>{
                 self.check_reference_access(n,false)?;
                 Ok(self.references[n].0)
             }
-            Expr::Borrow(n,false) if n.strip_prefix("$box_deref$").is_some_and(|p|self.references.get(p).is_some_and(|r|r.1==expected&&!r.2&&r.3==STATIC_ORIGIN))=>{
+            Expr::Borrow(n,false) if n.strip_prefix("$box_deref$").is_some_and(|p|self.proven_static_scalar(p)&&self.references[p].1==expected)=>{
                 let parent=n.strip_prefix("$box_deref$").unwrap();
                 self.check_reference_access(parent,false)?;
                 Ok(self.references[parent].0)

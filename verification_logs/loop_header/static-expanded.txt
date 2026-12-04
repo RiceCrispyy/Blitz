@@ -1,0 +1,10 @@
+   Compiling blitz v0.4.47 (/mnt/data/recovery/repo)
+error: invalid format string: unmatched `}` found
+    --> tests/inference.rs:3405:287
+     |
+3405 | ...flag{{r=&{target};{edge}}}else{{i+=1;}}}}{returned}} fn main()->i32{{*escape(true)}}");
+     |                                                       ^ unmatched `}` in format string
+     |
+     = note: if you intended to print `}`, you can escape it using `}}`
+
+error: could not compile `blitz` (test "inference") due to 1 previous error
