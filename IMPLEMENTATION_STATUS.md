@@ -426,3 +426,6 @@ Production `src/ir.rs` now verifies transitive parent mutability for mutable pre
 
 ## Cyclic ancestry verification
 Mutable cyclic ancestry now rejects; acyclic and shared-child cases remain covered. All nine suites passed (233/233), offline check and release build passed with Rust 1.85.1. Initial combined test command timed out; inference rerun with eight threads passed. Logs: verification_logs/cyclic_ancestry/. Next: projected metadata fixed-point transfer across loop backedges; not yet implemented. Offline toolchain installed under /mnt/data/toolchain.
+
+## Executable isolation and representative provenance (2026-12-04)
+Inference tests use atomically allocated temporary directories and a test-wide execution mutex. Prior ETXTBSY failures were at child launch; concurrent fork inheritance of writable descriptors is a plausible but unproven cause. The representative conditional/loop origin now retains its own parent and offset. All nine suites passed 233/233; offline check and optimized release passed. Logs: verification_logs/artifact_isolation/. Full repeated projected metadata transfer remains outstanding; next implement header-state transfer without conflating origins or emitting duplicate runtime operations. Version remains 0.4.47.

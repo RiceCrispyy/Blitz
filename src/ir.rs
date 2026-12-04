@@ -2132,14 +2132,14 @@ impl Lowerer<'_> {
                                 // every reachable origin otherwise.
                                 if variants.is_empty(){variants.push((origin,None,None));}
                             }
-                            if let Some((origin,_,_))=variants.first(){self.references.insert(name.clone(),(slot,element,writable,*origin));}
+                            // The representative is itself a real alternative,
+                            // not an origin paired with metadata from other paths.
                             self.reborrows.remove(&name);
                             self.heap_field_loans.remove(&name);
-                            // A projection offset is safe to keep only if
-                            // every incoming path refers to the same range.
-                            let common_offset=variants.first().and_then(|v|v.2);
-                            if common_offset.is_some() && variants.iter().all(|v|v.2==common_offset){
-                                self.heap_field_loans.insert(name.clone(),common_offset.unwrap());
+                            if let Some((origin,parent,offset))=variants.first(){
+                                self.references.insert(name.clone(),(slot,element,writable,*origin));
+                                if let Some(parent)=parent {self.reborrows.insert(name.clone(),parent.clone());}
+                                if let Some(offset)=offset {self.heap_field_loans.insert(name.clone(),*offset);}
                             }
                             for (index,(origin,parent,offset)) in variants.into_iter().enumerate(){
                                 let alternative=format!("$aggregate${name}$join{otherwise}_{index}");
@@ -2200,12 +2200,12 @@ impl Lowerer<'_> {
                                 &edge_states,
                             )?;
                             let origins=joined.exit;
-                            if let Some((first,_,_))=origins.first(){self.references.insert(name.clone(),(slot,ty,writable,*first));}
                             self.reborrows.remove(&name);
                             self.heap_field_loans.remove(&name);
-                            let shared_offset=origins.first().and_then(|o|o.2);
-                            if shared_offset.is_some()&&origins.iter().all(|o|o.2==shared_offset){
-                                self.heap_field_loans.insert(name.clone(),shared_offset.unwrap());
+                            if let Some((origin,parent,offset))=origins.first(){
+                                self.references.insert(name.clone(),(slot,ty,writable,*origin));
+                                if let Some(parent)=parent {self.reborrows.insert(name.clone(),parent.clone());}
+                                if let Some(offset)=offset {self.heap_field_loans.insert(name.clone(),*offset);}
                             }
                             retain_loop_join_alternatives(
                                 &name,start,slot,ty,writable,origins,

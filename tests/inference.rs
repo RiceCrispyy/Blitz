@@ -1,9 +1,27 @@
 #![cfg(all(target_os="linux",target_arch="x86_64"))]
 use blitz::{ir,native,arm_codegen,arm64,optimizer};
 use std::{fs,process::Command,os::unix::fs::PermissionsExt};
+use std::sync::{Mutex, atomic::{AtomicUsize, Ordering}};
+// Linux fork can inherit a concurrent writer until exec closes CLOEXEC fds.
+// Serialize executable publication and child launches across this test binary.
+static EXECUTION: Mutex<()> = Mutex::new(());
+static NEXT_ARTIFACT: AtomicUsize = AtomicUsize::new(0);
+fn isolated_dir(label: &str) -> std::path::PathBuf {
+    loop {
+        let id = NEXT_ARTIFACT.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("{label}-{}-{id}", std::process::id()));
+        match fs::create_dir(&path) {
+            Ok(()) => return path,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => panic!("create test directory: {e}"),
+        }
+    }
+}
+
 #[test]
 fn contextual_inference_execution(){
- let dir=std::env::temp_dir().join(format!("blitz-inference-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
+ let dir=isolated_dir("blitz-inference");fs::create_dir_all(&dir).unwrap();
  for ty in ["i32","u32","i64","u64","usize"] {
   let prefix=format!("struct R{{v:{ty}}} fn f(x:{ty})->{ty}{{if x>0 {{2+x}}else{{0}}}}");
   let body=format!("let mut x:{ty}=3; x+=5; x=2*x; let mut r=R{{v:4}};r.v+=2;r.v=7;let mut a=[1,2{ty}];let i:usize=1;a[i]+=3;a[0]=4; if f(2)+x+r.v+a[i]+a[0]==36 {{42}}else{{1}}");
@@ -15,12 +33,14 @@ fn contextual_inference_execution(){
 }
 #[test]
 fn contextual_ranges_and_conflicts(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
  for s in ["fn f()->i64{-9223372036854775808}","fn f()->u64{18446744073709551615}","fn f()->u32{4294967295}"]{assert!(ir::compile_source(s).is_ok(),"{s}");}
  for s in ["fn f()->u32{4294967296}","fn f()->u64{-1}","fn f()->u64{1i32}","fn f()->i64{1u64+2}","fn f()->i64{9223372036854775808}"]{assert!(ir::compile_source(s).is_err(),"{s}");}
 }
 #[test]
 fn later_scalar_constraints(){
- let dir=std::env::temp_dir().join(format!("blitz-later-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
+ let dir=isolated_dir("blitz-later");fs::create_dir_all(&dir).unwrap();
  for ty in ["i32","u32","i64","u64","usize"] {
  let prefix=format!("fn f()->{ty}{{let mut x=10;let y=x+2;while x<20{{x+=2;}}if x==20{{let x=1i32;let z=x+1;}} x+y}} fn g(x:{ty})->{ty}{{x}} ");
  let body="let a=32;let b=g(a);if f()==b {42}else{1}";
@@ -34,7 +54,8 @@ fn later_scalar_constraints(){
 }
 #[test]
 fn aggregate_backward_constraints(){
- let dir=std::env::temp_dir().join(format!("blitz-aggregate-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
+ let dir=isolated_dir("blitz-aggregate");fs::create_dir_all(&dir).unwrap();
  for ty in ["i32","u32","i64","u64","usize"] {
  let prefix=format!("struct R{{v:{ty}}} fn f()->{ty}{{let mut a=[1,2];let mut r=R{{v:3}};let x=4;r.v=x;let y=5;a[0]=y;let i=1usize;a[i]+=r.v;let z=a[i];z+a[0]}} ");
  let body="if f()==11 {42}else{1}";
@@ -48,7 +69,8 @@ fn aggregate_backward_constraints(){
 }
 #[test]
 fn explicit_and_repeated_arrays(){
- let dir=std::env::temp_dir().join(format!("blitz-repeat-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
+ let dir=isolated_dir("blitz-repeat");fs::create_dir_all(&dir).unwrap();
  for ty in ["i32","u32","i64","u64","usize"] {
  let prefix=format!("fn seed()->{ty}{{7}} fn f()->{ty}{{let mut a:[{ty};3]=[seed();3];let b:[{ty};2]=[2,3];let i=1;a[i]+=b[0];a[0]+a[i]+a[2]+b[1]}}");
  let body="if f()==26 {42}else{1}";
@@ -62,7 +84,8 @@ fn explicit_and_repeated_arrays(){
 }
 #[test]
 fn multidimensional_arrays(){
- let dir=std::env::temp_dir().join(format!("blitz-matrix-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
+ let dir=isolated_dir("blitz-matrix");fs::create_dir_all(&dir).unwrap();
  for ty in ["i32","u32","i64","u64","usize"] {
  let prefix=format!("fn f()->{ty}{{let mut a:[[{ty};3];2]=[[1;3];2];let i=1;let j=2;a[i][j]=40;a[i][j]+=1;a[0][2]+a[i][j]}}");
  let body="if f()==42 {42}else{1}";
@@ -76,7 +99,8 @@ fn multidimensional_arrays(){
 }
 #[test]
 fn array_value_copies(){
- let dir=std::env::temp_dir().join(format!("blitz-copy-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
+ let dir=isolated_dir("blitz-copy");fs::create_dir_all(&dir).unwrap();
  for ty in ["i32","u32","i64","u64","usize"] {
  let prefix=format!("fn f()->{ty}{{let mut a=[[1,2],[3,4]];let i=1;let mut b=a[i];a[i]=a[0];b[0]=40;let mut c=a;c[0]=b;a=c;a[0][0]+a[1][1]}}");
  let body="if f()==42 {42}else{1}";
@@ -89,17 +113,19 @@ fn array_value_copies(){
 }
 #[test]
 fn array_parameters_execution(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
  for ty in ["i32","u32","i64","u64","usize"] {
  let s=format!("fn sum(a:[{ty};2],i:usize)->{ty}{{a[i]+a[0]}} fn main()->i32{{let a=[20,22];if sum(a,1)==42 {{42}}else{{1}}}}");
- let dir=std::env::temp_dir().join(format!("blitz-array-reference-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();let p=dir.join("ref.rs");let exe=dir.join("ref");fs::write(&p,s.replace("fn main()->i32", "fn answer()->i32")+" fn main(){std::process::exit(answer());}").unwrap();assert!(Command::new("rustc").arg(&p).arg("-o").arg(&exe).status().unwrap().success());assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));fs::remove_dir_all(dir).unwrap();
+ let dir=isolated_dir("blitz-array-reference");fs::create_dir_all(&dir).unwrap();let p=dir.join("ref.rs");let exe=dir.join("ref");fs::write(&p,s.replace("fn main()->i32", "fn answer()->i32")+" fn main(){std::process::exit(answer());}").unwrap();assert!(Command::new("rustc").arg(&p).arg("-o").arg(&exe).status().unwrap().success());assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));fs::remove_dir_all(dir).unwrap();
  let mut m=ir::compile_source(&s).unwrap();
- for opt in [false,true]{if opt{optimizer::optimize(&mut m);}assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),10000),Ok(42));let p=std::env::temp_dir().join(format!("blitz-array-param-{}",std::process::id()));fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&p).status().unwrap().code(),Some(42));fs::remove_file(p).unwrap();}
+ for opt in [false,true]{if opt{optimizer::optimize(&mut m);}assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),10000),Ok(42));let dir=isolated_dir("blitz-array-param");let p=dir.join("native");fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&p).status().unwrap().code(),Some(42));fs::remove_file(p).unwrap();fs::remove_dir_all(dir).unwrap();}
  }
  assert!(ir::compile_source("fn f(a:[i32;2])->i32{a[0]} fn main()->i32{f([1;3])}").is_err());
 }
 #[test]
 fn array_returns_execution(){
- let dir=std::env::temp_dir().join(format!("blitz-return-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
+ let dir=isolated_dir("blitz-return");fs::create_dir_all(&dir).unwrap();
  for ty in ["i32","u32","i64","u64","usize"] {
  let s=format!("fn make(x:{ty})->[[{ty};2];2]{{[[x,2],[3,22]]}} fn relay(x:{ty})->[[{ty};2];2]{{return make(x);}} fn sum(a:[{ty};2])-> {ty}{{a[0]+a[1]}} fn main()->i32{{let mut a=relay(20);a=relay(19);let i=1;if sum(a[0])+a[i][1]==43 {{42}}else{{1}}}}");
  let mut m=ir::compile_source(&s).unwrap();
@@ -111,7 +137,8 @@ fn array_returns_execution(){
 }
 #[test]
 fn stack_arguments_execution(){
- let dir=std::env::temp_dir().join(format!("blitz-stack-args-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
+ let dir=isolated_dir("blitz-stack-args");fs::create_dir_all(&dir).unwrap();
  let mut sources=vec!["fn f(a:i32,b:i32,c:i32,d:i32,e:i32,f:i32,g:i32,h:i32,i:i32)->i32{a+b+c+d+e+f+g+h+i} fn main()->i32{f(1,2,3,4,5,6,7,8,6)}".to_string()];
  for ty in ["i32","u32","i64","u64","usize"] {
  sources.push(format!("fn f(a:[{ty};10],b:{ty})->{ty}{{a[0]+a[6]+a[8]+a[9]+b}} fn main()->i32{{if f([1,2,3,4,5,6,7,8,9,10],15)==42 {{42}}else{{1}}}}"));
@@ -122,41 +149,46 @@ fn stack_arguments_execution(){
 }
 #[test]
 fn record_copy_and_assignment(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
  let prefix="struct R{a:u64,b:i32} ";
  let body="let mut x=R{a:10,b:2};let y:R=x; x.a=20;let mut z=y;z=R{a:z.a+1,b:z.b+1};x=z;z.b=9; if x.a==11 && x.b==3 && y.a==10 && y.b==2 && z.b==9 {42}else{1}";
  let mut m=ir::compile_source(&format!("{prefix} fn main()->i32{{{body}}}")).unwrap();
- let dir=std::env::temp_dir().join(format!("blitz-record-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+ let dir=isolated_dir("blitz-record");fs::create_dir_all(&dir).unwrap();
  for opt in [false,true]{if opt{optimizer::optimize(&mut m);}assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),10000),Ok(42));let p=dir.join("native");fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&p).status().unwrap().code(),Some(42));}
  let p=dir.join("ref.rs");fs::write(&p,format!("#[derive(Clone,Copy)] {prefix} fn main(){{std::process::exit({{{body}}});}}")).unwrap();let exe=dir.join("reference");assert!(Command::new("rustc").args(["-Awarnings"]).arg(&p).arg("-o").arg(&exe).status().unwrap().success());assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));fs::remove_dir_all(dir).unwrap();
  for s in ["struct R{a:i32} struct S{a:i32} fn main()->i32{let mut x=R{a:1};x=S{a:2};x.a}","struct R{a:i32} fn main()->i32{let x=R{a:1};x=R{a:2};x.a}","struct R{a:i32} struct S{a:i32} fn main()->i32{let x=R{a:1};let y:S=x;y.a}"]{assert!(ir::compile_source(s).is_err(),"{s}");}
 }
 #[test]
 fn record_calls_execution(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
  let s="struct R{z:i32,a:u64,b:bool} fn make(x:u64)->R{R{z:22,a:x,b:true}} fn relay(r:R)->R{return r;} fn sum(r:R)->i32{if r.b && r.a==20 {r.z+20}else{1}} fn main()->i32{let mut r=make(19);r=relay(make(20));sum(r)}";
- let mut m=ir::compile_source(s).unwrap();let dir=std::env::temp_dir().join(format!("blitz-record-call-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+ let mut m=ir::compile_source(s).unwrap();let dir=isolated_dir("blitz-record-call");fs::create_dir_all(&dir).unwrap();
  for opt in [false,true]{if opt{optimizer::optimize(&mut m);}assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),10000),Ok(42));let p=dir.join("native");fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&p).status().unwrap().code(),Some(42));}
  let p=dir.join("ref.rs");let exe=dir.join("ref");fs::write(&p,s.replace("fn main()->i32","fn answer()->i32")+" fn main(){std::process::exit(answer());}").unwrap();assert!(Command::new("rustc").args(["-Awarnings"]).arg(&p).arg("-o").arg(&exe).status().unwrap().success());assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));fs::remove_dir_all(dir).unwrap();
  for s in ["struct R{a:i32} struct S{a:i32} fn f(r:R)->i32{r.a} fn main()->i32{f(S{a:1})}","struct R{a:i32} struct S{a:i32} fn f()->R{S{a:1}}","struct R{a:i32} fn f()->R{R{a:1}} fn main()->i32{f()}"]{assert!(ir::compile_source(s).is_err(),"{s}");}
 }
 #[test]
 fn tuple_execution(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
  let s="fn make(x:i32)->(i32,bool){(x,true)} fn sum(t:(i32,bool))->i32{let (mut x,b)=t;x+=2;if b{x}else{1}} fn main()->i32{let mut t=make(39);t.0=40;let (x,_)=t;sum((x,true))}";
- let mut m=ir::compile_source(s).unwrap();let dir=std::env::temp_dir().join(format!("blitz-tuple-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+ let mut m=ir::compile_source(s).unwrap();let dir=isolated_dir("blitz-tuple");fs::create_dir_all(&dir).unwrap();
  for opt in [false,true]{if opt{optimizer::optimize(&mut m);}assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),10000),Ok(42));let p=dir.join("native");fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&p).status().unwrap().code(),Some(42));}
  let p=dir.join("ref.rs");let exe=dir.join("ref");fs::write(&p,s.replace("fn main()->i32","fn answer()->i32")+" fn main(){std::process::exit(answer());}").unwrap();assert!(Command::new("rustc").args(["-Awarnings"]).arg(&p).arg("-o").arg(&exe).status().unwrap().success());assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));fs::remove_dir_all(dir).unwrap();
  for s in ["fn main()->i32{let (x,_)=(1,2,3);x}","fn main()->i32{let t=(1,true);t.0=2;t.0}","fn main()->i32{let t=(1,true);t.2}"]{assert!(ir::compile_source(s).is_err(),"{s}");}
 }
 #[test]
 fn isize_execution(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
  let s="fn f(x:isize)->isize{x / 3isize + (x >> 2isize)} fn main()->i32{let x:isize=-120;let a=[x,42isize];if f(a[0]) == -70isize && (!0isize)==-1isize && (-9223372036854775808isize)<0isize && (a[1] as i32)==42 {42}else{1}}";
- let mut m=ir::compile_source(s).unwrap();let dir=std::env::temp_dir().join(format!("blitz-isize-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+ let mut m=ir::compile_source(s).unwrap();let dir=isolated_dir("blitz-isize");fs::create_dir_all(&dir).unwrap();
  for opt in [false,true]{if opt{optimizer::optimize(&mut m);}assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),10000),Ok(42));let p=dir.join("native");fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&p).status().unwrap().code(),Some(42));}
  let p=dir.join("ref.rs");let exe=dir.join("ref");fs::write(&p,s.replace("fn main()->i32","fn answer()->i32")+" fn main(){std::process::exit(answer());}").unwrap();assert!(Command::new("rustc").arg(&p).arg("-o").arg(&exe).status().unwrap().success());assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));fs::remove_dir_all(dir).unwrap();
  assert!(ir::compile_source("fn f()->isize{9223372036854775808isize}").is_err());
 }
 #[test]
 fn narrow_integer_execution(){
- let dir=std::env::temp_dir().join(format!("blitz-narrow-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
+ let dir=isolated_dir("blitz-narrow");fs::create_dir_all(&dir).unwrap();
  for (ty,number,expected) in [("i8","-120","-40"),("i16","-30000","-10000"),("u8","240","80"),("u16","60000","20000")] {
  let s=format!("fn f(x:{ty})->{ty}{{x / 3}} fn relay(a:[{ty};2])->[{ty};2]{{a}} fn main()->i32{{let x:{ty}={number};let a=relay([x,42]);let mut y=f(a[0]);y+=1;if y==({expected}{ty}+1) && (a[1] as i64)==42 && ((x as i64) == {number}i64) && ((!0{ty}) as u16)==((!0{ty}) as u16) {{42}}else{{1}}}}");
  let mut m=ir::compile_source(&s).unwrap();for opt in [false,true]{if opt{optimizer::optimize(&mut m);}assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),10000),Ok(42),"{s}");let p=dir.join("native");fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&p).status().unwrap().code(),Some(42),"{s}");}
@@ -167,7 +199,8 @@ fn narrow_integer_execution(){
 }
 #[test]
 fn narrow_integer_edges(){
- let dir=std::env::temp_dir().join(format!("blitz-narrow-edges-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
+ let dir=isolated_dir("blitz-narrow-edges");fs::create_dir_all(&dir).unwrap();
  let s="fn main()->i32{let a:i8=-128;let b:i16=-32768;let c=65535u16;let d=255u8;let e=258i32 as u8;let f=255u64 as i8;if (a as i64)==-128i64 && (b as i32)==-32768 && (c>>8u16)==255u16 && (d>>7u8)==1u8 && (a>>7i8)==-1i8 && e==2u8 && f==-1i8 && !0u8==255u8 && !0i16==-1i16 {42}else{1}}";
  let mut m=ir::compile_source(s).unwrap();for opt in [false,true]{if opt{optimizer::optimize(&mut m);}assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),10000),Ok(42));let p=dir.join("native");fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&p).status().unwrap().code(),Some(42));}
  for s in ["fn div(x:i8,y:i8)->i8{x/y} fn main()->i32{div(-128,-1) as i32}","fn div(x:i16,y:i16)->i16{x%y} fn main()->i32{div(-32768,-1) as i32}","fn sh(x:u8,y:u8)->u8{x<<y} fn main()->i32{sh(1,8) as i32}"] {let m=ir::compile_source(s).unwrap();assert!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),10000).is_err(),"{s}");let p=dir.join("native");fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&p).status().unwrap().code(),None,"{s}");}
@@ -175,140 +208,158 @@ fn narrow_integer_edges(){
 }
 #[test]
 fn wide_constant_execution(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
  let s="fn main()->i32{if 340282366920938463463374607431768211455u128 > 18446744073709551616u128 && -170141183460469231731687303715884105728i128 < 0i128 && ((18446744073709551616u128 + 42u128) as i32)==42 && ((-84i128 / 2i128) as i32)==-42 {42}else{1}}";
- let mut m=ir::compile_source(s).unwrap();let dir=std::env::temp_dir().join(format!("blitz-wide-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+ let mut m=ir::compile_source(s).unwrap();let dir=isolated_dir("blitz-wide");fs::create_dir_all(&dir).unwrap();
  for opt in [false,true]{if opt{optimizer::optimize(&mut m);}assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),10000),Ok(42));let p=dir.join("native");fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&p).status().unwrap().code(),Some(42));}
  let p=dir.join("ref.rs");let exe=dir.join("ref");fs::write(&p,s.replace("fn main()->i32","fn answer()->i32")+" fn main(){std::process::exit(answer());}").unwrap();assert!(Command::new("rustc").arg(&p).arg("-o").arg(&exe).status().unwrap().success());assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));fs::remove_dir_all(dir).unwrap();
  for s in ["fn main()->i32{340282366920938463463374607431768211456u128 as i32}","fn main()->i32{(1u128 / 0u128) as i32}","fn main()->i32{(1u128 << 128u128) as i32}","fn main()->i32{170141183460469231731687303715884105728i128 as i32}"]{assert!(ir::compile_source(s).is_err(),"{s}");}
 }
 #[test]
 fn runtime_wide_execution(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
  let s="fn add(a:u128,b:u128)->u128{a+b} fn mul(a:u128,b:u128)->u128{a*b} fn main()->i32{let mut x=add(18446744073709551615u128,1); x+=42; let y=mul(x,3); let z=(-42i64) as i128; let q=y/3u128; let r=y%5u128; let sh=x<<2u32; let sr=sh>>2u32; let signed=z/5i128; let rem=z%5i128; let neg=z>>2u32; if y==55340232221128654974u128 && z<0i128 && (x as u64)==42u64 && (z as i32)==-42 && q==x && r==4u128 && sr==x && signed==-8i128 && rem==-2i128 && neg==-11i128 {42}else{1}}";
- let mut m=ir::compile_source(s).unwrap();let dir=std::env::temp_dir().join(format!("blitz-runtime-wide-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+ let mut m=ir::compile_source(s).unwrap();let dir=isolated_dir("blitz-runtime-wide");fs::create_dir_all(&dir).unwrap();
  for opt in [false,true]{if opt{optimizer::optimize(&mut m);}assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),1000000),Ok(42));let p=dir.join("native");fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&p).status().unwrap().code(),Some(42));}
  let p=dir.join("ref.rs");let exe=dir.join("ref");fs::write(&p,s.replace("fn main()->i32","fn answer()->i32")+" fn main(){std::process::exit(answer());}").unwrap();assert!(Command::new("rustc").arg(&p).arg("-o").arg(&exe).status().unwrap().success());assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));fs::remove_dir_all(dir).unwrap();
 }
 #[test]
 fn float_constant_execution(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
  let s="fn main()->i32{if (1.5f32+2.25f32)==3.75f32 && (16777216.0f32+1.0f32)==16777216.0f32 && (16777216.0f64+1.0f64)>16777216.0f64 && (0.0f64/0.0f64)!=0.0f64 && (1e-2f64*4200.0f64) as i32==42 && (-3.5f32 as i32)==-3 && (1.0f64/0.0f64) as u8==255u8 {42}else{1}}";
- let mut m=ir::compile_source(s).unwrap();let dir=std::env::temp_dir().join(format!("blitz-float-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+ let mut m=ir::compile_source(s).unwrap();let dir=isolated_dir("blitz-float");fs::create_dir_all(&dir).unwrap();
  for opt in [false,true]{if opt{optimizer::optimize(&mut m);}assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),10000),Ok(42));let p=dir.join("native");fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&p).status().unwrap().code(),Some(42));}
  let p=dir.join("ref.rs");let exe=dir.join("ref");fs::write(&p,s.replace("fn main()->i32","fn answer()->i32")+" fn main(){std::process::exit(answer());}").unwrap();assert!(Command::new("rustc").args(["-Awarnings"]).arg(&p).arg("-o").arg(&exe).status().unwrap().success());assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));fs::remove_dir_all(dir).unwrap();
  for s in ["fn main()->i32{(1.0f32+2.0f64) as i32}","fn main()->i32{(1.0f32 & 2.0f32) as i32}"]{assert!(ir::compile_source(s).is_err(),"{s}");}
 }
 #[test]
 fn runtime_float_execution(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
  let s="fn add(a:f32,b:f32)->f32{a+b} fn calc(a:f64,b:f64)->f64{-(a*b-b)/b} fn main()->i32{let mut x=add(1.5f32,2.25f32);x=x+0.25f32;let y=calc(3.0f64,2.0f64);let z=add(16777216.0f32,1.0f32);let zero=add(0.0f32,0.0f32);let nan=zero/zero;if x==4.0f32 && y==-2.0f64 && z==16777216.0f32 && nan!=zero && !(nan<zero) && !(nan>=zero) {42}else{1}}";
- let mut m=ir::compile_source(s).unwrap();let dir=std::env::temp_dir().join(format!("blitz-runtime-float-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+ let mut m=ir::compile_source(s).unwrap();let dir=isolated_dir("blitz-runtime-float");fs::create_dir_all(&dir).unwrap();
  for opt in [false,true]{if opt{optimizer::optimize(&mut m);}assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),10000),Ok(42));let p=dir.join("native");fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&p).status().unwrap().code(),Some(42));}
  let p=dir.join("ref.rs");let exe=dir.join("ref");fs::write(&p,s.replace("fn main()->i32","fn answer()->i32")+" fn main(){std::process::exit(answer());}").unwrap();assert!(Command::new("rustc").arg(&p).arg("-o").arg(&exe).status().unwrap().success());assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));fs::remove_dir_all(dir).unwrap();
 }
 #[test]
 fn runtime_float_casts(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
  let s="fn widen(a:f32)->f64{a as f64} fn narrow(a:f64)->f32{a as f32} fn si(a:i64)->f32{a as f32} fn ui(a:u64)->f64{a as f64} fn i(a:f64)->i64{a as i64} fn u(a:f64)->u64{a as u64} fn small(a:f32)->i8{a as i8} fn usmall(a:f64)->u16{a as u16} fn main()->i32{let z=widen(0.0f32);let inf=widen(1.0f32)/z;let nan=z/z;if widen(1.5f32)==1.5f64 && narrow(16777217.0f64)==16777216.0f32 && si(-42i64)==-42.0f32 && ui(18446744073709551615u64)==18446744073709551616.0f64 && i(-42.9f64)==-42i64 && i(inf)==9223372036854775807i64 && i(-inf)==-9223372036854775808i64 && i(nan)==0i64 && u(-1.0f64)==0u64 && u(inf)==18446744073709551615u64 && u(9223372036854777856.0f64)==9223372036854777856u64 && small(1000.0f32)==127i8 && small(-1000.0f32)==-128i8 && usmall(70000.0f64)==65535u16 {42}else{1}}";
- let mut m=ir::compile_source(s).unwrap();let dir=std::env::temp_dir().join(format!("blitz-float-casts-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+ let mut m=ir::compile_source(s).unwrap();let dir=isolated_dir("blitz-float-casts");fs::create_dir_all(&dir).unwrap();
  for opt in [false,true]{if opt{optimizer::optimize(&mut m);}assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),10000),Ok(42));let p=dir.join("native");fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&p).status().unwrap().code(),Some(42));}
  let p=dir.join("ref.rs");let exe=dir.join("ref");fs::write(&p,s.replace("fn main()->i32","fn answer()->i32")+" fn main(){std::process::exit(answer());}").unwrap();assert!(Command::new("rustc").arg(&p).arg("-o").arg(&exe).status().unwrap().success());assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));fs::remove_dir_all(dir).unwrap();
 }
 #[test]
 fn runtime_float_remainder_and_inference(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
  let s="fn rem(a:f64,b:f64)->f64{a%b} fn rem32(a:f32,b:f32)->f32{let mut r=a;r%=b;r} fn f(a:f32)->f32{let x=1.5;let y=x+a;y} fn main()->i32{let a=-3.5;let z=0.0;let inf=1.0/z;let nan=z/z;let r=rem(-4.0,2.0);if rem(a,2.0)==-1.5 && rem(1e300,3.0)==0.0 && rem(1.0,inf)==1.0 && rem(inf,1.0)!=0.0 && rem(1.0,0.0)!=0.0 && rem(nan,1.0)!=0.0 && 1.0/r<0.0 && rem32(5.5,2.0)==1.5 && f(2.5)==4.0 {42}else{1}}";
- let mut m=ir::compile_source(s).unwrap();let dir=std::env::temp_dir().join(format!("blitz-float-rem-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+ let mut m=ir::compile_source(s).unwrap();let dir=isolated_dir("blitz-float-rem");fs::create_dir_all(&dir).unwrap();
  for opt in [false,true]{if opt{optimizer::optimize(&mut m);}assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),1000000),Ok(42));let p=dir.join("native");fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&p).status().unwrap().code(),Some(42));}
  let p=dir.join("ref.rs");let exe=dir.join("ref");fs::write(&p,s.replace("fn main()->i32","fn answer()->i32")+" fn main(){std::process::exit(answer());}").unwrap();assert!(Command::new("rustc").arg(&p).arg("-o").arg(&exe).status().unwrap().success());assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));fs::remove_dir_all(dir).unwrap();
 }
 #[test]
 fn local_scalar_references(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
  let s="fn read(x:i32)->i32{let r=&x;*r} fn main()->i32{let mut x=10i32;let original=x;let r: &mut i32=&mut x;*r=read(*r)+30;*r+=2;let y=5i64;let a: &i64=&y;let b=&y;let mut v=-4i8;let vr=&mut v;*vr+=2i8;let mut f=1.5f64;let fr=&mut f;*fr*=2.0f64;let flag=true;let br=&flag;if *a==*b && original==10 && *vr== -2i8 && *fr==3.0f64 && *br{*r}else{1}}";
- let mut m=ir::compile_source(s).unwrap();let dir=std::env::temp_dir().join(format!("blitz-ref-local-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+ let mut m=ir::compile_source(s).unwrap();let dir=isolated_dir("blitz-ref-local");fs::create_dir_all(&dir).unwrap();
  for opt in [false,true]{if opt{optimizer::optimize(&mut m);}assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),10000),Ok(42));let p=dir.join("native");fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&p).status().unwrap().code(),Some(42));}
  let p=dir.join("ref.rs");let exe=dir.join("ref");fs::write(&p,s.replace("fn main()->i32","fn answer()->i32")+" fn main(){std::process::exit(answer());}").unwrap();assert!(Command::new("rustc").arg(&p).arg("-o").arg(&exe).status().unwrap().success());assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));fs::remove_dir_all(dir).unwrap();
  for bad in ["let x=1;let r=&mut x;*r", "let x=1;let r=&x;*r=42;*r", "let mut x=1;let r=&x;x=2;*r", "let mut x=1;let r=&mut x;let s=&x;*r+*s", "let mut x=1;let r=&mut x;x+*r", "let x=1;let r=&x;r", "let x=1;let r: &mut i32=&x;*r", "let x=1i64;let r: &i32=&x;*r", "let x=1;let r:i32=&x;*r"]{assert!(ir::compile_source(&format!("fn main()->i32{{{bad}}}")).is_err(),"accepted {bad}");}
 }
 #[test]
 fn reference_function_parameters(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
  let s="fn read(r:&i32)->i32{*r} fn update(r:&mut i32){*r+=2;} fn forward(r:&mut i32)->i32{update(r);read(r)} fn main()->i32{let mut x=38i32;update(&mut x);let original=read(&x);let r=&mut x;let result=forward(r);if original==40{result}else{1}}";
- let mut m=ir::compile_source(s).unwrap();let dir=std::env::temp_dir().join(format!("blitz-ref-params-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+ let mut m=ir::compile_source(s).unwrap();let dir=isolated_dir("blitz-ref-params");fs::create_dir_all(&dir).unwrap();
  for opt in [false,true]{if opt{optimizer::optimize(&mut m);}assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),10000),Ok(42));let p=dir.join(if opt{"native-opt"}else{"native"});fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&p).status().unwrap().code(),Some(42));}
  let p=dir.join("ref.rs");let exe=dir.join("ref");fs::write(&p,s.replace("fn main()->i32","fn answer()->i32")+" fn main(){std::process::exit(answer());}").unwrap();assert!(Command::new("rustc").arg(&p).arg("-o").arg(&exe).status().unwrap().success());assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));fs::remove_dir_all(dir).unwrap();
  for bad in ["fn f(a:&mut i32,b:&i32){} fn main()->i32{let mut x=1;f(&mut x,&x);42}","fn f(r:&mut i32){} fn main()->i32{let x=1;let r=&x;f(r);42}","fn f(a:&mut i32,b:&i32){} fn main()->i32{let mut x=1;let r=&mut x;f(r,r);42}","fn f(r:&i64){} fn main()->i32{let x=1i32;let r=&x;f(r);42}","fn f(r:&i32)->i32{r} fn main()->i32{42}"]{assert!(ir::compile_source(bad).is_err(),"accepted {bad}");}
 }
 #[test]
 fn reference_function_returns(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
  let s="fn identity(r:&i32)->&i32{r} fn update(r:&mut i32)->&mut i32{*r+=2;return r;} fn main()->i32{let mut x=38i32;let r=update(&mut x);*r+=2;let y=42i32;let a=identity(&y);let b:&i32=identity(a);if *b==42{*r}else{1}}";
- let mut m=ir::compile_source(s).unwrap();let dir=std::env::temp_dir().join(format!("blitz-ref-returns-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+ let mut m=ir::compile_source(s).unwrap();let dir=isolated_dir("blitz-ref-returns");fs::create_dir_all(&dir).unwrap();
  for opt in [false,true]{if opt{optimizer::optimize(&mut m);}assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),10000),Ok(42));let p=dir.join(if opt{"native-opt"}else{"native"});fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&p).status().unwrap().code(),Some(42));}
  let p=dir.join("ref.rs");let exe=dir.join("ref");fs::write(&p,s.replace("fn main()->i32","fn answer()->i32")+" fn main(){std::process::exit(answer());}").unwrap();assert!(Command::new("rustc").arg(&p).arg("-o").arg(&exe).status().unwrap().success());assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));fs::remove_dir_all(dir).unwrap();
  for bad in ["fn f(r:&i32)->&i32{let x=1;let a=&x;a} fn main()->i32{42}","fn f(r:&i32,s:&i32)->&i32{r} fn main()->i32{42}","fn f(r:&i32)->&i32{r} fn main()->i32{let mut x=1;let a=f(&x);x=2;*a}","fn f(r:&mut i32)->&mut i32{r} fn main()->i32{let mut x=1;let a=&mut x;let b=f(a);*a+*b}","fn f(r:&i32)->&i32{r} fn main()->i32{let x=1;f(&x)}"]{assert!(ir::compile_source(bad).is_err(),"accepted {bad}");}
 }
 #[test]
 fn projected_scalar_borrows(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
  let s="struct Pair{a:i32,b:i32} fn update(r:&mut i32){*r+=2;} fn identity(r:&i32)->&i32{r} fn main()->i32{let mut p=Pair{a:38,b:1};let a=&mut p.a;update(a);p.b=2;let mut v=[[1i32,2],[3,4]];update(&mut v[1][0]);let b=identity(&v[1][0]);let t=(1i32,2i32);let c=&t.1;if *b==5 && *c==2{*a+p.b}else{1}}";
- let mut m=ir::compile_source(s).unwrap();let dir=std::env::temp_dir().join(format!("blitz-projected-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+ let mut m=ir::compile_source(s).unwrap();let dir=isolated_dir("blitz-projected");fs::create_dir_all(&dir).unwrap();
  for opt in [false,true]{if opt{optimizer::optimize(&mut m);}assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),10000),Ok(42));let p=dir.join(if opt{"native-opt"}else{"native"});fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&p).status().unwrap().code(),Some(42));}
  let p=dir.join("ref.rs");let exe=dir.join("ref");fs::write(&p,s.replace("fn main()->i32","fn answer()->i32")+" fn main(){std::process::exit(answer());}").unwrap();assert!(Command::new("rustc").arg(&p).arg("-o").arg(&exe).status().unwrap().success());assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));fs::remove_dir_all(dir).unwrap();
  for bad in ["let mut p=Pair{a:1,b:2};let r=&mut p.a;p.a=2;*r", "let mut p=Pair{a:1,b:2};let r=&p.a;p=Pair{a:2,b:3};*r", "let mut p=Pair{a:1,b:2};let r=&mut p.a;let q=p;*r+q.a", "let mut v=[1,2];let r=&v[0];v[0]=3;*r", "let mut v=[1,2];let r=&mut v[0];let i=0usize;v[i]+*r", "let v=[1,2];let r=&v[2];*r", "let v=[1,2];let r=&mut v[0];*r", "let mut v=[1,2];let r=&mut v[0];let s=&v[0];*r+*s"]{assert!(ir::compile_source(&format!("struct Pair{{a:i32,b:i32}} fn main()->i32{{{bad}}}")).is_err(),"accepted {bad}");}
 }
 #[test]
 fn local_raw_pointers(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
  let s="fn main()->i32{let mut x=38i32;let p:*mut i32=&raw mut x;unsafe{*p+=4;}let y=42i32;let q:*const i32=&raw const y;if unsafe{*q}==42{unsafe{*p}}else{1}}";
- let mut m=ir::compile_source(s).unwrap();let dir=std::env::temp_dir().join(format!("blitz-raw-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+ let mut m=ir::compile_source(s).unwrap();let dir=isolated_dir("blitz-raw");fs::create_dir_all(&dir).unwrap();
  for opt in [false,true]{if opt{optimizer::optimize(&mut m);}assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),10000),Ok(42));let p=dir.join(if opt{"native-opt"}else{"native"});fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&p).status().unwrap().code(),Some(42));}
  let p=dir.join("ref.rs");let exe=dir.join("ref");fs::write(&p,s.replace("fn main()->i32","fn answer()->i32")+" fn main(){std::process::exit(answer());}").unwrap();assert!(Command::new("rustc").arg(&p).arg("-o").arg(&exe).status().unwrap().success());assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));fs::remove_dir_all(dir).unwrap();
  for bad in ["let x=1;let p=&raw const x;*p", "let x=1;let p=&raw const x;unsafe{*p=42;}42", "let x=1;let p=&raw mut x;unsafe{*p}", "let x=1;let p:&i32=&raw const x;42", "let x=1;let p=&raw const x;let q=p;42"]{assert!(ir::compile_source(&format!("fn main()->i32{{{bad}}}")).is_err(),"accepted {bad}");}
 }
 #[test]
 fn raw_pointer_parameters(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
  let s="fn update(p:*mut i32){unsafe{*p+=2;}} fn read(p:*const i32)->i32{unsafe{*p}} fn forward(p:*mut i32){update(p);} fn main()->i32{let mut x=38i32;update(&raw mut x);let p=&raw mut x;forward(p);read(p)}";
- let mut m=ir::compile_source(s).unwrap();let dir=std::env::temp_dir().join(format!("blitz-raw-params-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+ let mut m=ir::compile_source(s).unwrap();let dir=isolated_dir("blitz-raw-params");fs::create_dir_all(&dir).unwrap();
  for opt in [false,true]{if opt{optimizer::optimize(&mut m);}assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),10000),Ok(42));let p=dir.join(if opt{"native-opt"}else{"native"});fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&p).status().unwrap().code(),Some(42));}
  let p=dir.join("ref.rs");let exe=dir.join("ref");fs::write(&p,s.replace("fn main()->i32","fn answer()->i32")+" fn main(){std::process::exit(answer());}").unwrap();assert!(Command::new("rustc").arg(&p).arg("-o").arg(&exe).status().unwrap().success());assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));fs::remove_dir_all(dir).unwrap();
  for bad in ["fn f(p:*const i32)->i32{*p} fn main()->i32{42}", "fn f(p:*const i32){unsafe{*p=2;}} fn main()->i32{42}", "fn f(p:*mut i32){} fn main()->i32{let x=1;let p=&raw const x;f(p);42}", "fn f(p:&i32){} fn main()->i32{let x=1;let p=&raw const x;f(p);42}", "fn f(p:*const i32){} fn main()->i32{let x=1;f(&x);42}"]{assert!(ir::compile_source(bad).is_err(),"accepted {bad}");}
 }
 #[test]
 fn raw_pointer_returns(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
  let s="fn identity(p:*mut i32)->*mut i32{p} fn read(p:*const i32)->*const i32{return p;} fn main()->i32{let mut x=38i32;let p=identity(&raw mut x);unsafe{*p+=4;}let y=42i32;let q:*const i32=read(&raw const y);if unsafe{*q}==42{unsafe{*p}}else{1}}";
- let mut m=ir::compile_source(s).unwrap();let dir=std::env::temp_dir().join(format!("blitz-raw-return-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+ let mut m=ir::compile_source(s).unwrap();let dir=isolated_dir("blitz-raw-return");fs::create_dir_all(&dir).unwrap();
  for opt in [false,true]{if opt{optimizer::optimize(&mut m);}assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),10000),Ok(42));let p=dir.join(if opt{"native-opt"}else{"native"});fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&p).status().unwrap().code(),Some(42));}
  let p=dir.join("ref.rs");let exe=dir.join("ref");fs::write(&p,s.replace("fn main()->i32","fn answer()->i32")+" fn main(){std::process::exit(answer());}").unwrap();assert!(Command::new("rustc").arg(&p).arg("-o").arg(&exe).status().unwrap().success());assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));fs::remove_dir_all(dir).unwrap();
  for bad in ["fn f(p:*const i32)->*const i32{let x=1;let q=&raw const x;q} fn main()->i32{42}","fn f(p:*mut i32)->*mut i32{p} fn main()->i32{let mut x=1;let p=f(&raw mut x);*p}","fn f(p:*const i32)->*const i32{p} fn main()->i32{let x=1;let p:&i32=f(&raw const x);42}"]{assert!(ir::compile_source(bad).is_err(),"accepted {bad}");}
 }
 #[test]
 fn whole_local_aggregate_references_and_scoped_borrows(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
  let s="struct Pair{a:i32,b:i32} fn main()->i32{let mut p=Pair{a:10,b:20};if true{let r:&mut Pair=&mut p;r.a+=2;r.b=r.a+8;}let mut v=[[1i32,2],[3,4]];if true{let a:&mut [[i32;2];2]=&mut v;a[1][0]+=7;a[0][1]=a[1][0];}let mut t=(1i32,2i32);if true{let r=&mut t;r.0+=1;}let mut x=0i32;while x<2{let r=&mut x;*r+=1;}let shared=&p;shared.a+shared.b+v[0][1]+t.0+x-4}";
- let mut m=ir::compile_source(s).unwrap();let dir=std::env::temp_dir().join(format!("blitz-aggregate-ref-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+ let mut m=ir::compile_source(s).unwrap();let dir=isolated_dir("blitz-aggregate-ref");fs::create_dir_all(&dir).unwrap();
  for opt in [false,true]{if opt{optimizer::optimize(&mut m);}assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),10000),Ok(42));let p=dir.join(if opt{"native-opt"}else{"native"});fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&p).status().unwrap().code(),Some(42));}
  let p=dir.join("ref.rs");let exe=dir.join("ref");fs::write(&p,s.replace("fn main()->i32","fn answer()->i32")+" fn main(){std::process::exit(answer());}").unwrap();assert!(Command::new("rustc").arg(&p).arg("-o").arg(&exe).status().unwrap().success());assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));fs::remove_dir_all(dir).unwrap();
  for bad in ["let mut p=Pair{a:1,b:2};let r=&mut p;p.a=3;r.a", "let mut p=Pair{a:1,b:2};let r=&p;r.a=3;r.a", "let mut p=Pair{a:1,b:2};let r=&mut p;let s=&p.b;r.a+*s", "let mut v=[1,2];let r=&mut v;v[0]=3;r[0]", "let v=[1,2];let r=&v;r[2]", "let v=[1,2];let r:&[i32;3]=&v;r[0]", "let mut x=1;if true{let r=&mut x;*r+=1;}*r", "let mut p=Pair{a:1,b:2};let r=&mut p;let s=r;s.a"]{assert!(ir::compile_source(&format!("struct Pair{{a:i32,b:i32}} fn main()->i32{{{bad}}}")).is_err(),"accepted {bad}");}
 }
 #[test]
 fn raw_pointer_identity_and_lexical_scopes(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
  let s="fn same(a:*const i32,b:*const i32)->bool{a==b} fn main()->i32{let mut x=38i32;{let r=&mut x;*r+=4;}let y=42i32;let p=&raw const x;let q=&raw const x;let z=&raw const y;if same(p,q) && p!=z && (p as usize)==(q as usize) && (p as usize)!=0usize{unsafe{*p}}else{1}}";
- let mut m=ir::compile_source(s).unwrap();let dir=std::env::temp_dir().join(format!("blitz-pointer-identity-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+ let mut m=ir::compile_source(s).unwrap();let dir=isolated_dir("blitz-pointer-identity");fs::create_dir_all(&dir).unwrap();
  for opt in [false,true]{if opt{optimizer::optimize(&mut m);}assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),10000),Ok(42));let p=dir.join(if opt{"native-opt"}else{"native"});fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&p).status().unwrap().code(),Some(42));}
  let p=dir.join("ref.rs");let exe=dir.join("ref");fs::write(&p,s.replace("fn main()->i32","fn answer()->i32")+" fn main(){std::process::exit(answer());}").unwrap();assert!(Command::new("rustc").arg(&p).arg("-o").arg(&exe).status().unwrap().success());assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));fs::remove_dir_all(dir).unwrap();
  for bad in ["let x=1;let p=&raw const x;p as i32", "let x=1;let p=&raw const x;if p==1{42}else{1}", "let mut x=1;{let r=&mut x;let s=&x;*r+=*s;}42", "let x=1;{let r=&x;}*r", "let x=1;{let x=&x;}42"]{assert!(ir::compile_source(&format!("fn main()->i32{{{bad}}}")).is_err(),"accepted {bad}");}
 }
 #[test]
 fn aggregate_reference_parameters(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
  let s="struct Pair{a:i32,b:i32} fn update(p:&mut Pair,v:&mut [i32;2]){p.a+=2;v[1]+=4;} fn forward(p:&mut Pair,v:&mut [i32;2]){update(p,v);} fn read(p:&Pair,v:&[i32;2])->i32{p.a+v[1]} fn main()->i32{let mut p=Pair{a:10,b:0};let mut v=[1i32,26];forward(&mut p,&mut v);read(&p,&v)}";
- let mut m=ir::compile_source(s).unwrap();let dir=std::env::temp_dir().join(format!("blitz-aggregate-param-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+ let mut m=ir::compile_source(s).unwrap();let dir=isolated_dir("blitz-aggregate-param");fs::create_dir_all(&dir).unwrap();
  for opt in [false,true]{if opt{optimizer::optimize(&mut m);}assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),10000),Ok(42));let p=dir.join(if opt{"native-opt"}else{"native"});fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&p).status().unwrap().code(),Some(42));}
  let p=dir.join("ref.rs");let exe=dir.join("ref");fs::write(&p,s.replace("fn main()->i32","fn answer()->i32")+" fn main(){std::process::exit(answer());}").unwrap();assert!(Command::new("rustc").arg(&p).arg("-o").arg(&exe).status().unwrap().success());assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));fs::remove_dir_all(dir).unwrap();
  for bad in ["fn f(p:&mut Pair){} fn main()->i32{let p=Pair{a:1,b:2};f(&p);42}","fn f(p:&Pair){p.a=2;} fn main()->i32{42}","fn f(a:&mut Pair,b:&Pair){} fn main()->i32{let mut p=Pair{a:1,b:2};f(&mut p,&p);42}","fn f(v:&[i32;3]){} fn main()->i32{let v=[1,2];f(&v);42}"]{assert!(ir::compile_source(&format!("struct Pair{{a:i32,b:i32}} {bad}")).is_err(),"accepted {bad}");}
 }
 #[test]
 fn aggregate_reference_returns(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
  let s="struct Pair{a:i32,b:i32} fn update(p:&mut Pair)->&mut Pair{p.a+=2;p} fn array(v:&[i32;2])->&[i32;2]{return v;} fn main()->i32{let mut p=Pair{a:10,b:0};let v=[1i32,26];let r=update(&mut p);r.a+=4;let a=array(&v);r.a+a[1]}";
- let mut m=ir::compile_source(s).unwrap();let dir=std::env::temp_dir().join(format!("blitz-aggregate-return-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+ let mut m=ir::compile_source(s).unwrap();let dir=isolated_dir("blitz-aggregate-return");fs::create_dir_all(&dir).unwrap();
  for opt in [false,true]{if opt{optimizer::optimize(&mut m);}assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),10000),Ok(42));let p=dir.join(if opt{"native-opt"}else{"native"});fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&p).status().unwrap().code(),Some(42));}
  let p=dir.join("ref.rs");let exe=dir.join("ref");fs::write(&p,s.replace("fn main()->i32","fn answer()->i32")+" fn main(){std::process::exit(answer());}").unwrap();assert!(Command::new("rustc").arg(&p).arg("-o").arg(&exe).status().unwrap().success());assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));fs::remove_dir_all(dir).unwrap();
  for bad in ["fn f(p:&mut Pair)->&mut Pair{let mut q=Pair{a:1,b:2};let r=&mut q;r} fn main()->i32{42}","fn f(p:&Pair)->&Pair{p} fn main()->i32{let mut p=Pair{a:1,b:2};let r=f(&p);p.a=4;r.a}","fn f(p:&mut Pair)->&mut Pair{p} fn main()->i32{let mut p=Pair{a:1,b:2};let r=f(&mut p);p.a+r.a}"]{assert!(ir::compile_source(&format!("struct Pair{{a:i32,b:i32}} {bad}")).is_err(),"accepted {bad}");}
 }
 #[test]
 fn bounded_raw_pointer_offsets(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
  let s="fn main()->i32{let mut a=[10u64,20,30];let p=&raw mut a[0];let q=unsafe{p.add(2)};let r=unsafe{q.offset(-1isize)};unsafe{*q+=2;*r+=10;}if unsafe{*p+*q}==42u64 && unsafe{*r}==30u64 && (q as usize)-(p as usize)==16usize{42}else{1}}";
- let mut m=ir::compile_source(s).unwrap();let dir=std::env::temp_dir().join(format!("blitz-pointer-offset-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+ let mut m=ir::compile_source(s).unwrap();let dir=isolated_dir("blitz-pointer-offset");fs::create_dir_all(&dir).unwrap();
  for opt in [false,true]{if opt{optimizer::optimize(&mut m);}assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),10000),Ok(42));let p=dir.join(if opt{"native-opt"}else{"native"});fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&p).status().unwrap().code(),Some(42));}
  let p=dir.join("ref.rs");let exe=dir.join("ref");fs::write(&p,s.replace("fn main()->i32","fn answer()->i32")+" fn main(){std::process::exit(answer());}").unwrap();assert!(Command::new("rustc").arg(&p).arg("-o").arg(&exe).status().unwrap().success());assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));fs::remove_dir_all(dir).unwrap();
  for bad in ["let a=[1u64,2];let p=&raw const a[0];let q=p.add(1);42", "let a=[1u64,2];let p=&raw const a[0];let q=unsafe{p.add(2)};42", "let a=[1u64,2];let p=&raw const a[0];let q=unsafe{p.sub(1)};42", "let a=[1i32,2];let p=&raw const a[0];let q=unsafe{p.add(1)};42", "let a=[1u64,2];let p=&raw const a[0];let i=1usize;let q=unsafe{p.add(i)};42", "let a=[1u64,2];let p=&a[0];let q=unsafe{p.add(1)};42"]{assert!(ir::compile_source(&format!("fn main()->i32{{{bad}}}")).is_err(),"accepted {bad}");}
@@ -316,9 +367,10 @@ fn bounded_raw_pointer_offsets(){
 
 #[test]
 fn heap_allocation_foundations(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let s="fn allocate()->usize{unsafe{blitz_alloc()}} fn main()->i32{let p=allocate();let q=allocate();let end=p+4088usize;let zero=unsafe{blitz_load_u64(end)};unsafe{blitz_store_u64(p,19u64);blitz_store_u64(end,23u64);blitz_store_u64(q,99u64);}let answer=unsafe{blitz_load_u64(p)+blitz_load_u64(end)};let other=unsafe{blitz_load_u64(q)};unsafe{blitz_free(p);blitz_free(q);}if zero==0u64 && other==99u64 && p!=q && p%4096usize==0usize{answer as i32}else{1}}";
     let mut m=ir::compile_source(s).unwrap();
-    let dir=std::env::temp_dir().join(format!("blitz-heap-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+    let dir=isolated_dir("blitz-heap");fs::create_dir_all(&dir).unwrap();
     for opt in [false,true]{
         if opt{optimizer::optimize(&mut m);}
         assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),10000),Ok(42));
@@ -345,9 +397,10 @@ unsafe fn blitz_store_u64(p:usize,v:u64) {unsafe{(p as *mut u64).write(v)}}
 
 #[test]
 fn sized_heap_and_packed_scalar_storage(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let s="fn alloc(n:usize)->usize{unsafe{blitz_alloc_bytes(n)}} fn main()->i32{let n=8193usize;let p=alloc(n);let q=alloc(17usize);let tail=p+8192usize;let z=unsafe{blitz_load_u8(tail)};unsafe{blitz_store_u8(p,255u8);blitz_store_i8(p+1usize,-7i8);blitz_store_i16(p+2usize,-1234i16);blitz_store_u16(p+4usize,65535u16);blitz_store_i32(p+6usize,-123456i32);blitz_store_u32(p+10usize,4000000000u32);blitz_store_i64(p+14usize,-9000000000i64);blitz_store_f32(p+22usize,1.5f32);blitz_store_f64(p+26usize,2.25f64);blitz_store_isize(p+34usize,-17isize);blitz_store_usize(p+42usize,123usize);blitz_store_u8(tail,42u8);}let ok=unsafe{blitz_load_u8(p)==255u8 && blitz_load_i8(p+1usize)==-7i8 && blitz_load_i16(p+2usize)==-1234i16 && blitz_load_u16(p+4usize)==65535u16 && blitz_load_i32(p+6usize)==-123456i32 && blitz_load_u32(p+10usize)==4000000000u32 && blitz_load_i64(p+14usize)==-9000000000i64 && blitz_load_f32(p+22usize)==1.5f32 && blitz_load_f64(p+26usize)==2.25f64 && blitz_load_isize(p+34usize)==-17isize && blitz_load_usize(p+42usize)==123usize && blitz_load_u8(tail)==42u8 && blitz_load_u8(q)==0u8};unsafe{blitz_free_bytes(p,n);blitz_free_bytes(q,17usize);}if ok && z==0u8{42}else{1}}";
     let mut m=ir::compile_source(s).unwrap();
-    let dir=std::env::temp_dir().join(format!("blitz-sized-heap-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+    let dir=isolated_dir("blitz-sized-heap");fs::create_dir_all(&dir).unwrap();
     for opt in [false,true]{if opt{optimizer::optimize(&mut m);}assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),10000),Ok(42));assert_eq!(arm64::Cpu::default().run_elf(&arm_codegen::executable(&m).unwrap(),10000),Ok(42));let p=dir.join(if opt{"native-opt"}else{"native"});fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&p).status().unwrap().code(),Some(42));}
     let mut shim=String::from("unsafe fn blitz_alloc_bytes(n:usize)->usize{let l=std::alloc::Layout::from_size_align(n,4096).unwrap();let p=unsafe{std::alloc::alloc_zeroed(l)};if p.is_null(){std::alloc::handle_alloc_error(l)}p as usize} unsafe fn blitz_free_bytes(p:usize,n:usize){unsafe{std::alloc::dealloc(p as *mut u8,std::alloc::Layout::from_size_align(n,4096).unwrap())}}");
     for t in ["i8","u8","i16","u16","i32","u32","i64","u64","isize","usize","f32","f64"]{shim.push_str(&format!("unsafe fn blitz_load_{t}(p:usize)->{t}{{unsafe{{(p as *const {t}).read_unaligned()}}}} unsafe fn blitz_store_{t}(p:usize,v:{t}){{unsafe{{(p as *mut {t}).write_unaligned(v)}}}}"));}
@@ -358,9 +411,10 @@ fn sized_heap_and_packed_scalar_storage(){
 
 #[test]
 fn owned_scalar_boxes_move_and_drop(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let s="fn early(x:i32)->i32{let p=Box::new(x);if x==19{return *p;}*p+1} fn main()->i32{let a:Box<i32> = Box::new(19);let mut b=a;*b+=23;let r=*b;drop(b);let c=Box::new(-7i8);let d:Box<f64> = Box::new(2.5);let flag=Box::new(true);if *flag && *c == -7i8 && *d == 2.5f64 && early(19)==19 && early(20)==21{r}else{1}}";
     let mut m=ir::compile_source(s).unwrap();
-    let dir=std::env::temp_dir().join(format!("blitz-box-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+    let dir=isolated_dir("blitz-box");fs::create_dir_all(&dir).unwrap();
     for opt in [false,true]{if opt{optimizer::optimize(&mut m);}assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),10000),Ok(42));assert_eq!(arm64::Cpu::default().run_elf(&arm_codegen::executable(&m).unwrap(),10000),Ok(42));let p=dir.join(if opt{"native-opt"}else{"native"});fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&p).status().unwrap().code(),Some(42));}
     let reference=dir.join("ref.rs");let exe=dir.join("ref");fs::write(&reference,s.replace("fn main()->i32","fn answer()->i32")+" fn main(){std::process::exit(answer());}").unwrap();assert!(Command::new("rustc").arg(&reference).arg("-o").arg(&exe).status().unwrap().success());assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));fs::remove_dir_all(dir).unwrap();
     for bad in ["let a=Box::new(1);let b=a;*a", "let a=Box::new(1);drop(a);*a", "let a=Box::new(1);drop(a);drop(a);42", "let a=Box::new(1);*a=42;*a", "let a:Box<u64> = Box::new(1i32);42", "let a=Box::new(1);if true{drop(a);}42", "let a=Box::new(1);let b=a;let c=a;42"]{assert!(ir::compile_source(&format!("fn main()->i32{{{bad}}}")).is_err(),"accepted {bad}");}
@@ -370,8 +424,9 @@ fn owned_scalar_boxes_move_and_drop(){
 
 #[test]
 fn owned_box_lexical_scope_and_loop_cleanup(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let s="fn main()->i32{let outer=Box::new(40);let mut n=0;while n<4200{let a=Box::new(1);let b=a;if true{let local=Box::new(0);n+=*local;}n+=*b;if n<4200{let c=Box::new(0);continue;}let d=Box::new(2);n+=*d;break;}if n==4202{*outer+2}else{1}}";
-    let mut m=ir::compile_source(s).unwrap();let dir=std::env::temp_dir().join(format!("blitz-box-scope-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+    let mut m=ir::compile_source(s).unwrap();let dir=isolated_dir("blitz-box-scope");fs::create_dir_all(&dir).unwrap();
     for opt in [false,true]{if opt{optimizer::optimize(&mut m);}assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),2000000),Ok(42));assert_eq!(arm64::Cpu::default().run_elf(&arm_codegen::executable(&m).unwrap(),2000000),Ok(42));let p=dir.join(if opt{"native-opt"}else{"native"});fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&p).status().unwrap().code(),Some(42));}
     let reference=dir.join("ref.rs");let exe=dir.join("ref");fs::write(&reference,s.replace("fn main()->i32","fn answer()->i32")+" fn main(){std::process::exit(answer());}").unwrap();assert!(Command::new("rustc").arg("-Awarnings").arg(&reference).arg("-o").arg(&exe).status().unwrap().success());assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));fs::remove_dir_all(dir).unwrap();
     for bad in ["let a=Box::new(1);if true{let b=a;}42", "let a=Box::new(1);while true{drop(a);break;}42", "if true{let a=Box::new(1);}*a"]{assert!(ir::compile_source(&format!("fn main()->i32{{{bad}}}")).is_err(),"accepted {bad}");}
@@ -379,8 +434,9 @@ fn owned_box_lexical_scope_and_loop_cleanup(){
 
 #[test]
 fn owned_box_function_transfer(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let s="fn make(x:i32)->Box<i32>{Box::new(x)} fn forward(x:Box<i32>)->Box<i32>{x} fn consume(x:Box<i32>)->i32{*x} fn main()->i32{let a=make(19);let b=forward(a);consume(b)+consume(make(23))}";
-    let mut m=ir::compile_source(s).unwrap();let dir=std::env::temp_dir().join(format!("blitz-box-call-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+    let mut m=ir::compile_source(s).unwrap();let dir=isolated_dir("blitz-box-call");fs::create_dir_all(&dir).unwrap();
     for opt in [false,true]{if opt{optimizer::optimize(&mut m);}assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),10000),Ok(42));assert_eq!(arm64::Cpu::default().run_elf(&arm_codegen::executable(&m).unwrap(),10000),Ok(42));let p=dir.join(if opt{"native-opt"}else{"native"});fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&p).status().unwrap().code(),Some(42));}
     let reference=dir.join("ref.rs");let exe=dir.join("ref");fs::write(&reference,s.replace("fn main()->i32","fn answer()->i32")+" fn main(){std::process::exit(answer());}").unwrap();assert!(Command::new("rustc").arg(&reference).arg("-o").arg(&exe).status().unwrap().success());assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));fs::remove_dir_all(dir).unwrap();
     for bad in ["let a=make(1);consume(a);*a", "let a=make(1);consume(a);consume(a)", "let a=make(1);if true{consume(a);}42", "let a=make(1);let b=if true{consume(a)}else{0};b", "let a=make(1);while consume(a)>0{break;}42", "consume(1)", "let a=make(1);a"]{assert!(ir::compile_source(&format!("fn make(x:i32)->Box<i32>{{Box::new(x)}} fn consume(x:Box<i32>)->i32{{*x}} fn main()->i32{{{bad}}}")).is_err(),"accepted {bad}");}
@@ -389,8 +445,9 @@ fn owned_box_function_transfer(){
 
 #[test]
 fn owned_box_pointee_borrowing(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let s="fn bump(r:&mut i32){*r+=2;} fn read(r:&i32)->i32{*r} fn identity(r:&i32)->&i32{r} fn main()->i32{let mut a=Box::new(38);bump(&mut *a);if true{let r=&mut *a;*r+=2;}let r=identity(&*a);read(r)}";
-    let mut m=ir::compile_source(s).unwrap();let dir=std::env::temp_dir().join(format!("blitz-box-borrow-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+    let mut m=ir::compile_source(s).unwrap();let dir=isolated_dir("blitz-box-borrow");fs::create_dir_all(&dir).unwrap();
     for opt in [false,true]{if opt{optimizer::optimize(&mut m);}assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),10000),Ok(42));assert_eq!(arm64::Cpu::default().run_elf(&arm_codegen::executable(&m).unwrap(),10000),Ok(42));let p=dir.join(if opt{"native-opt"}else{"native"});fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&p).status().unwrap().code(),Some(42));}
     let reference=dir.join("ref.rs");let exe=dir.join("ref");fs::write(&reference,s.replace("fn main()->i32","fn answer()->i32")+" fn main(){std::process::exit(answer());}").unwrap();assert!(Command::new("rustc").arg(&reference).arg("-o").arg(&exe).status().unwrap().success());assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));fs::remove_dir_all(dir).unwrap();
     for bad in ["let a=Box::new(1);let r=&*a;drop(a);*r", "let a=Box::new(1);let r=&*a;consume(a);*r", "let mut a=Box::new(1);let r=&mut *a;*a+*r", "let mut a=Box::new(1);let r=&*a;*a=2;*r", "let a=Box::new(1);let r=&mut *a;*r", "let a=Box::new(1);let b=a;let r=&*a;*r", "let mut a=Box::new(1);*a=consume(a);42", "let a=Box::new(1);conflict(&*a,a)"]{assert!(ir::compile_source(&format!("fn consume(x:Box<i32>)->i32{{*x}} fn conflict(r:&i32,x:Box<i32>)->i32{{*r+*x}} fn main()->i32{{{bad}}}")).is_err(),"accepted {bad}");}
@@ -398,8 +455,9 @@ fn owned_box_pointee_borrowing(){
 
 #[test]
 fn owned_box_temporary_cleanup_and_nested_borrows(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let s="fn make()->Box<i32>{Box::new(1)} fn read(r:&i32)->i32{*r} fn combine(r:&i32,x:i32)->i32{*r+x} fn main()->i32{let a=Box::new(21);let mut n=0;while n<4200{make();Box::new(1);n+=1;}combine(&*a,read(&*a))}";
-    let mut m=ir::compile_source(s).unwrap();let dir=std::env::temp_dir().join(format!("blitz-box-temp-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+    let mut m=ir::compile_source(s).unwrap();let dir=isolated_dir("blitz-box-temp");fs::create_dir_all(&dir).unwrap();
     for opt in [false,true]{if opt{optimizer::optimize(&mut m);}assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),2000000),Ok(42));assert_eq!(arm64::Cpu::default().run_elf(&arm_codegen::executable(&m).unwrap(),2000000),Ok(42));let p=dir.join(if opt{"native-opt"}else{"native"});fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&p).status().unwrap().code(),Some(42));}
     let reference=dir.join("ref.rs");let exe=dir.join("ref");fs::write(&reference,s.replace("fn main()->i32","fn answer()->i32")+" fn main(){std::process::exit(answer());}").unwrap();assert!(Command::new("rustc").arg(&reference).arg("-o").arg(&exe).status().unwrap().success());assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));fs::remove_dir_all(dir).unwrap();
     // A nested shared borrow must not remove the still-live outer argument borrow.
@@ -409,8 +467,9 @@ fn owned_box_temporary_cleanup_and_nested_borrows(){
 
 #[test]
 fn owned_box_reassignment_and_aggregate_storage(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let s="struct Pair{a:i32,b:i32} fn forward(a:Box<i32>)->Box<i32>{a} fn main()->i32{let mut a=Box::new(1);let mut n=0;while n<4200{a=Box::new(n);n+=1;}a=forward(a);let old=a;a=Box::new(19);drop(old);let mut b:Box<[i32;2]> = Box::new([1,2]);b[0]=*a;b[1]+=1;let c=b;let mut d:Box<Pair> = Box::new(Pair{a:c[0],b:20});d.b+=c[1];d=Box::new(Pair{a:d.a,b:d.b});let t=Box::new((d.a,d.b));t.0+t.1}";
-    let mut m=ir::compile_source(s).unwrap();let dir=std::env::temp_dir().join(format!("blitz-box-aggregate-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+    let mut m=ir::compile_source(s).unwrap();let dir=isolated_dir("blitz-box-aggregate");fs::create_dir_all(&dir).unwrap();
     for opt in [false,true]{if opt{optimizer::optimize(&mut m);}assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),2000000),Ok(42));assert_eq!(arm64::Cpu::default().run_elf(&arm_codegen::executable(&m).unwrap(),2000000),Ok(42));let p=dir.join(if opt{"native-opt"}else{"native"});fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&p).status().unwrap().code(),Some(42));}
     let reference=dir.join("ref.rs");let exe=dir.join("ref");fs::write(&reference,s.replace("fn main()->i32","fn answer()->i32")+" fn main(){std::process::exit(answer());}").unwrap();assert!(Command::new("rustc").arg("-Awarnings").arg(&reference).arg("-o").arg(&exe).status().unwrap().success());assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));fs::remove_dir_all(dir).unwrap();
     for bad in ["let a=Box::new(1);a=Box::new(2);42", "let mut a=Box::new(1);let r=&*a;a=Box::new(2);*r", "let mut a=Box::new(1i32);a=Box::new(2u64);42", "let mut a=Box::new([1,2]);a=Box::new([1,2,3]);42", "let a=Box::new([1,2]);let b=a;a[0]", "let a=Box::new([1,2]);a[0]=2;42", "let a=Box::new([1,2]);a[2]", "let a=Box::new([1,2]);*a", "let a=Box::new([1,2]);consume(a)"]{assert!(ir::compile_source(&format!("fn consume(x:Box<i32>)->i32{{*x}} fn main()->i32{{{bad}}}")).is_err(),"accepted {bad}");}
@@ -418,8 +477,9 @@ fn owned_box_reassignment_and_aggregate_storage(){
 
 #[test]
 fn owned_box_balanced_conditional_moves(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let s="fn consume(a:Box<i32>)->i32{*a} fn pick(flag:bool)->i32{let mut a=Box::new(19);let mut result=0;if flag{result=consume(a);a=Box::new(2);}else{let b=a;result=*b;a=Box::new(2);}result+*a} fn exit(flag:bool)->i32{let a=Box::new(21);if flag{return consume(a);}*a} fn main()->i32{let b=Box::new(1);if true{drop(b);}else{drop(b);}if pick(false)==21 && exit(false)==21{pick(true)+exit(true)}else{1}}";
-    let mut m=ir::compile_source(s).unwrap();let dir=std::env::temp_dir().join(format!("blitz-box-branch-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+    let mut m=ir::compile_source(s).unwrap();let dir=isolated_dir("blitz-box-branch");fs::create_dir_all(&dir).unwrap();
     for opt in [false,true]{if opt{optimizer::optimize(&mut m);}assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),10000),Ok(42));assert_eq!(arm64::Cpu::default().run_elf(&arm_codegen::executable(&m).unwrap(),10000),Ok(42));let p=dir.join(if opt{"native-opt"}else{"native"});fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&p).status().unwrap().code(),Some(42));}
     let reference=dir.join("ref.rs");let exe=dir.join("ref");fs::write(&reference,s.replace("fn main()->i32","fn answer()->i32")+" fn main(){std::process::exit(answer());}").unwrap();assert!(Command::new("rustc").arg("-Awarnings").arg(&reference).arg("-o").arg(&exe).status().unwrap().success());assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));fs::remove_dir_all(dir).unwrap();
     for bad in ["let a=Box::new(1);if true{drop(a);}else{drop(a);}*a", "let a=Box::new(1);if true{drop(a);}else{}42", "let mut a=Box::new(1);while true{if true{drop(a);}else{drop(a);}break;}42"]{assert!(ir::compile_source(&format!("fn main()->i32{{{bad}}}")).is_err(),"accepted {bad}");}
@@ -427,8 +487,9 @@ fn owned_box_balanced_conditional_moves(){
 
 #[test]
 fn owned_aggregate_box_function_transfer(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let s="struct Pair{a:i32,b:i32} fn make(a:i32)->Box<Pair>{Box::new(Pair{a:a,b:23})} fn forward(a:Box<Pair>)->Box<Pair>{a} fn consume(a:Box<Pair>)->i32{a.a+a.b} fn array(a:Box<[i32;2]>)->Box<[i32;2]>{a} fn main()->i32{let a=make(19);let b=forward(a);let mut c=array(Box::new([1,2]));let i=1usize;c[i]+=2;let result=consume(b);if c[0]+c[i]==5{result}else{1}}";
-    let mut m=ir::compile_source(s).unwrap();let dir=std::env::temp_dir().join(format!("blitz-box-aggregate-call-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+    let mut m=ir::compile_source(s).unwrap();let dir=isolated_dir("blitz-box-aggregate-call");fs::create_dir_all(&dir).unwrap();
     for opt in [false,true]{if opt{optimizer::optimize(&mut m);}assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),10000),Ok(42));assert_eq!(arm64::Cpu::default().run_elf(&arm_codegen::executable(&m).unwrap(),10000),Ok(42));let p=dir.join(if opt{"native-opt"}else{"native"});fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&p).status().unwrap().code(),Some(42));}
     let reference=dir.join("ref.rs");let exe=dir.join("ref");fs::write(&reference,s.replace("fn main()->i32","fn answer()->i32")+" fn main(){std::process::exit(answer());}").unwrap();assert!(Command::new("rustc").arg(&reference).arg("-o").arg(&exe).status().unwrap().success());assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));fs::remove_dir_all(dir).unwrap();
     for bad in ["let a=make(1);consume(a);a.a", "consume(Box::new([1,2]))", "let a=array(Box::new([1,2,3]));a[0]"]{assert!(ir::compile_source(&format!("struct Pair{{a:i32,b:i32}} fn make(a:i32)->Box<Pair>{{Box::new(Pair{{a:a,b:23}})}} fn consume(a:Box<Pair>)->i32{{a.a+a.b}} fn array(a:Box<[i32;2]>)->Box<[i32;2]>{{a}} fn main()->i32{{{bad}}}")).is_err(),"accepted {bad}");}
@@ -436,8 +497,9 @@ fn owned_aggregate_box_function_transfer(){
 
 #[test]
 fn owned_aggregate_box_borrowing(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let s="struct Pair{a:i32,b:i32} fn bump(r:&mut Pair){r.b+=2;} fn read(r:&Pair)->i32{r.a+r.b} fn main()->i32{let mut p=Box::new(Pair{a:19,b:19});bump(&mut *p);if true{let r=&mut *p;r.b+=2;}let r=&*p;read(r)}";
-    let mut m=ir::compile_source(s).unwrap();let dir=std::env::temp_dir().join(format!("blitz-box-aggregate-borrow-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+    let mut m=ir::compile_source(s).unwrap();let dir=isolated_dir("blitz-box-aggregate-borrow");fs::create_dir_all(&dir).unwrap();
     for opt in [false,true]{if opt{optimizer::optimize(&mut m);}assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),10000),Ok(42));assert_eq!(arm64::Cpu::default().run_elf(&arm_codegen::executable(&m).unwrap(),10000),Ok(42));let p=dir.join(if opt{"native-opt"}else{"native"});fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&p).status().unwrap().code(),Some(42));}
     let reference=dir.join("ref.rs");let exe=dir.join("ref");fs::write(&reference,s.replace("fn main()->i32","fn answer()->i32")+" fn main(){std::process::exit(answer());}").unwrap();assert!(Command::new("rustc").arg(&reference).arg("-o").arg(&exe).status().unwrap().success());assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));fs::remove_dir_all(dir).unwrap();
     for bad in ["let p=Box::new(Pair{a:1,b:2});let r=&*p;drop(p);r.a", "let mut p=Box::new(Pair{a:1,b:2});let r=&*p;p.a=2;r.a", "let p=Box::new(Pair{a:1,b:2});let r=&mut *p;r.a"]{assert!(ir::compile_source(&format!("struct Pair{{a:i32,b:i32}} fn main()->i32{{{bad}}}")).is_err(),"accepted {bad}");}
@@ -445,10 +507,11 @@ fn owned_aggregate_box_borrowing(){
 
 #[test]
 fn owned_heap_projection_safety_and_bounds(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     for bad in ["let mut a=Box::new([1,2]);a[0]=consume(a);42", "let mut a=Box::new([1,2]);a[0]+=consume(a);42", "let a=Box::new([1,2]);a[consume(a)]", "let mut a=Box::new([1,2]);a[consume(a)]=3;42"]{
         assert!(ir::compile_source(&format!("fn consume(a:Box<[i32;2]>)->i32{{a[0]}} fn main()->i32{{{bad}}}")).is_err(),"accepted {bad}");
     }
-    let dir=std::env::temp_dir().join(format!("blitz-heap-bounds-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+    let dir=isolated_dir("blitz-heap-bounds");fs::create_dir_all(&dir).unwrap();
     for index in ["2usize","4294967296usize","-1i32"]{for body in ["a[i]","a[i]=42;42","a[i]+=1;42"]{
         let mut m=ir::compile_source(&format!("fn main()->i32{{let mut a=Box::new([1,2]);let i={index};{body}}}")).unwrap();
         for opt in [false,true]{if opt{optimizer::optimize(&mut m);}
@@ -461,16 +524,18 @@ fn owned_heap_projection_safety_and_bounds(){
 
 #[test]
 fn borrowed_array_dynamic_indexing(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let s="fn update(r:&mut [[i32;2];2],i:usize,j:usize){r[i][j]+=2;} fn read(r:&[[i32;2];2],i:usize,j:usize)->i32{r[i][j]} fn main()->i32{let mut b=Box::new([[1,2],[3,40]]);update(&mut *b,1,1);let r=&*b;read(r,1,1)}";
-    let mut m=ir::compile_source(s).unwrap();let dir=std::env::temp_dir().join(format!("blitz-borrow-index-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+    let mut m=ir::compile_source(s).unwrap();let dir=isolated_dir("blitz-borrow-index");fs::create_dir_all(&dir).unwrap();
     for opt in [false,true]{if opt{optimizer::optimize(&mut m);}assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),10000),Ok(42));assert_eq!(arm64::Cpu::default().run_elf(&arm_codegen::executable(&m).unwrap(),10000),Ok(42));let p=dir.join(if opt{"native-opt"}else{"native"});fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&p).status().unwrap().code(),Some(42));}
     let reference=dir.join("ref.rs");let exe=dir.join("ref");fs::write(&reference,s.replace("fn main()->i32","fn answer()->i32")+" fn main(){std::process::exit(answer());}").unwrap();assert!(Command::new("rustc").arg(&reference).arg("-o").arg(&exe).status().unwrap().success());assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
 fn lexical_scalar_reborrowing_and_disjoint_fields(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let s="struct Pair{a:i32,b:i32} fn bump(r:&mut i32){*r=*r+2;} fn main()->i32{let mut p=Pair{a:19,b:19};let a=&mut p.a;let b=&mut p.b;if true{let child=&mut *a;bump(child);}if true{let child=&*a;let v=*child;*b=*b+v-19;}*a+*b}";
-    let mut m=ir::compile_source(s).unwrap();let dir=std::env::temp_dir().join(format!("blitz-reborrow-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+    let mut m=ir::compile_source(s).unwrap();let dir=isolated_dir("blitz-reborrow");fs::create_dir_all(&dir).unwrap();
     for opt in [false,true]{if opt{optimizer::optimize(&mut m);}assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),10000),Ok(42));assert_eq!(arm64::Cpu::default().run_elf(&arm_codegen::executable(&m).unwrap(),10000),Ok(42));let p=dir.join(if opt{"native-opt"}else{"native"});fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&p).status().unwrap().code(),Some(42));}
     let reference=dir.join("ref.rs");let exe=dir.join("ref");fs::write(&reference,s.replace("fn main()->i32","fn answer()->i32")+" fn main(){std::process::exit(answer());}").unwrap();assert!(Command::new("rustc").arg(&reference).arg("-o").arg(&exe).status().unwrap().success());assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));fs::remove_dir_all(dir).unwrap();
     for bad in ["let mut x=1;let r=&mut x;let c=&mut *r;*r+*c", "let mut x=1;let r=&mut x;let c=&*r;*r=2;*c", "let x=1;let r=&x;let c=&mut *r;*c", "let mut x=1;let r=&mut x;let c=&mut *r;bump(r);*c", "let mut x=1;let r=&mut x;let c=&mut *r;let d=&mut *r;*c+*d"]{assert!(ir::compile_source(&format!("fn bump(r:&mut i32){{*r=2;}} fn main()->i32{{{bad}}}")).is_err(),"accepted {bad}");}
@@ -478,7 +543,8 @@ fn lexical_scalar_reborrowing_and_disjoint_fields(){
 
 #[test]
 fn borrowed_array_dynamic_bounds(){
-    let dir=std::env::temp_dir().join(format!("blitz-borrow-bounds-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
+    let dir=isolated_dir("blitz-borrow-bounds");fs::create_dir_all(&dir).unwrap();
     for (i,j) in [("2usize","0usize"),("0usize","2usize"),("4294967296usize","0usize"),("0usize","4294967296usize"),("-1i32","0i32"),("0i32","-1i32")]{
         let index_type=if i.ends_with("i32"){"i32"}else{"usize"};let s=format!("fn read(r:&mut [[i32;2];2],i:{index_type},j:{index_type})->i32{{r[i][j]+=1;r[i][j]}} fn main()->i32{{let mut b=Box::new([[1,2],[3,4]]);read(&mut *b,{i},{j})}}");
         let mut m=ir::compile_source(&s).unwrap();for opt in [false,true]{if opt{optimizer::optimize(&mut m);}assert!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),10000).is_err());assert!(arm64::Cpu::default().run_elf(&arm_codegen::executable(&m).unwrap(),10000).is_err());let p=dir.join(format!("native-{i}-{j}-{opt}"));fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert!(!Command::new(&p).status().unwrap().success());}
@@ -487,6 +553,7 @@ fn borrowed_array_dynamic_bounds(){
 
 #[test]
 fn scalar_last_use_loan_expiration(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let cases=[
         "let mut x=19;let r=&mut x;*r+=2;let s=&mut x;*s+=21;x",
         "let mut x=19;let r=&mut x;let c=&mut *r;*c+=2;*r+=21;x",
@@ -497,7 +564,7 @@ fn scalar_last_use_loan_expiration(){
         "let mut x=19;if true{let r=&mut x;*r+=2;x+=21;}x",
         "let mut x=19;let mut i=0;while i<2{let r=&mut x;*r+=1;x+=10;i+=1;}x+1",
     ];
-    let dir=std::env::temp_dir().join(format!("blitz-nll-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+    let dir=isolated_dir("blitz-nll");fs::create_dir_all(&dir).unwrap();
     for (i,body) in cases.iter().enumerate(){
         let s=format!("fn main()->i32{{{body}}}");let mut m=ir::compile_source(&s).unwrap();
         for opt in [false,true]{if opt{optimizer::optimize(&mut m);}assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),10000),Ok(42));assert_eq!(arm64::Cpu::default().run_elf(&arm_codegen::executable(&m).unwrap(),10000),Ok(42));let p=dir.join(format!("native-{i}-{opt}"));fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&p).status().unwrap().code(),Some(42));}
@@ -516,6 +583,7 @@ fn scalar_last_use_loan_expiration(){
 
 #[test]
 fn aggregate_reborrowing_and_last_use(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let prefix="struct Pair{a:i32,b:i32} fn bump(p:&mut Pair){p.a+=2;} fn read(p:&Pair)->i32{p.a+p.b} fn array(p:&mut [i32;2],i:usize){p[i]+=2;} fn both(a:&mut Pair,b:&Pair)->i32{a.a+=1;b.a} ";
     let cases=[
         "let mut p=Pair{a:19,b:19};let r=&mut p;let c=&mut *r;bump(c);r.b+=2;read(r)-0",
@@ -526,7 +594,7 @@ fn aggregate_reborrowing_and_last_use(){
         "let mut a=[19,19];let r=&mut a;let mut i=0usize;while i<2usize{let c=&mut *r;array(c,i);i+=1usize;}a[0]+a[1]",
         "let mut p=Pair{a:19,b:19};let r=&mut p;let c=&mut *r;let d=&mut *c;bump(d);c.b+=2;read(r)",
     ];
-    let dir=std::env::temp_dir().join(format!("blitz-aggregate-nll-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+    let dir=isolated_dir("blitz-aggregate-nll");fs::create_dir_all(&dir).unwrap();
     for (i,body) in cases.iter().enumerate(){
         let s=format!("{prefix} fn main()->i32{{{body}}}");let mut m=ir::compile_source(&s).unwrap_or_else(|e|panic!("case {i}: {e}"));
         for opt in [false,true]{if opt{optimizer::optimize(&mut m);}assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),10000),Ok(42),"case {i}");assert_eq!(arm64::Cpu::default().run_elf(&arm_codegen::executable(&m).unwrap(),10000),Ok(42));let p=dir.join(format!("native-{i}-{opt}"));fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&p).status().unwrap().code(),Some(42));}
@@ -549,6 +617,7 @@ fn aggregate_reborrowing_and_last_use(){
 
 #[test]
 fn projected_reborrows_and_disjoint_loans(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let prefix="struct Pair{a:i32,b:i32} fn bump(r:&mut i32){*r+=2;} fn both(a:&mut i32,b:&mut i32){*a+=2;*b+=2;} fn id(r:&i32)->&i32{r} fn fields(r:&mut Pair){both(&mut r.a,&mut r.b);} ";
     let cases=[
         "let mut p=Pair{a:19,b:19};let r=&mut p;let a=&mut r.a;let b=&mut r.b;both(a,b);p.a+p.b",
@@ -565,7 +634,7 @@ fn projected_reborrows_and_disjoint_loans(){
         "let mut p=Pair{a:19,b:19};let r=&mut p;let a=&r.a;let b=id(a);r.b+=4;*b+r.b",
         "let mut p=Box::new(Pair{a:19,b:19});let a=&p.a;let b=id(a);p.b+=4;*b+p.b",
     ];
-    let dir=std::env::temp_dir().join(format!("blitz-projected-loans-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+    let dir=isolated_dir("blitz-projected-loans");fs::create_dir_all(&dir).unwrap();
     for (i,body) in cases.iter().enumerate(){let s=format!("{prefix} fn main()->i32{{{body}}}");let mut m=ir::compile_source(&s).unwrap_or_else(|e|panic!("case {i}: {e}"));
         for opt in [false,true]{if opt{optimizer::optimize(&mut m);}assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),10000),Ok(42));assert_eq!(arm64::Cpu::default().run_elf(&arm_codegen::executable(&m).unwrap(),10000),Ok(42));let p=dir.join(format!("native-{i}-{opt}"));fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&p).status().unwrap().code(),Some(42));}
         let source=dir.join(format!("ref{i}.rs"));let exe=dir.join(format!("ref{i}"));fs::write(&source,format!("{prefix} fn answer()->i32{{{body}}} fn main(){{std::process::exit(answer());}}")).unwrap();assert!(Command::new("rustc").arg(&source).arg("-Awarnings").arg("-o").arg(&exe).status().unwrap().success());assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
@@ -589,6 +658,7 @@ fn projected_reborrows_and_disjoint_loans(){
 
 #[test]
 fn explicit_lifetimes_and_projected_return_provenance(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let prefix="struct Pair{a:i32,b:i32} fn select<'a,'b>(x:&'a i32,y:&'b i32)->&'a i32{x} fn second<'a,'b>(x:&'a i32,y:&'b i32)->&'b i32{y} fn update<'a,'b>(x:&'a mut i32,y:&'b i32)->&'a mut i32{*x+=*y;x} fn pair<'a,'b>(p:&'a Pair,y:&'b i32)->&'a Pair{p} fn field<'a>(p:&'a Pair)->&'a i32{&p.a} fn field_mut<'a>(p:&'a mut Pair)->&'a mut i32{&mut p.b} fn element<'a>(a:&'a mut [i32;2])->&'a mut i32{return &mut a[1];} fn id<'a>(r:&'a i32)->&'a i32{r} fn elided(p:&Pair)->&i32{&p.a} fn choose<'a,'b>(p:&'a mut Pair,y:&'b i32,c:bool)->&'a mut i32{if c{return &mut p.a;} &mut p.b} ";
     let cases=[
         "let x=42;let mut y=1;let r=select(&x,&y);y=2;*r+y-2",
@@ -607,7 +677,7 @@ fn explicit_lifetimes_and_projected_return_provenance(){
         "let mut p=Pair{a:20,b:20};let mut y=1;let r=choose(&mut p,&y,true);y=2;*r+=y;p.a+p.b",
         "let mut p=Pair{a:20,b:20};let y=1;let r=choose(&mut p,&y,false);*r+=2;p.a+p.b",
     ];
-    let dir=std::env::temp_dir().join(format!("blitz-explicit-lifetime-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+    let dir=isolated_dir("blitz-explicit-lifetime");fs::create_dir_all(&dir).unwrap();
     for (i,body) in cases.iter().enumerate(){
         let source=format!("{prefix} fn main()->i32{{{body}}}");
         let mut m=ir::compile_source(&source).unwrap_or_else(|e|panic!("case {i}: {e}"));
@@ -648,6 +718,7 @@ fn explicit_lifetimes_and_projected_return_provenance(){
 
 #[test]
 fn shared_regions_and_outlives_constraints(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let prefix="struct Pair{a:i32,b:i32} fn choose<'a>(x:&'a i32,y:&'a i32,c:bool)->&'a i32{if c{return x;} y} fn choose_mut<'a>(x:&'a mut i32,y:&'a mut i32,c:bool)->&'a mut i32{if c{return x;} y} fn bound<'a:'b,'b>(x:&'a i32,y:&'b i32)->&'b i32{x} fn chain<'a,'b,'c>(x:&'a i32,y:&'c i32)->&'c i32 where 'a:'b,'b:'c{x} fn id<'a>(x:&'a i32)->&'a i32{x} fn forward<'a>(x:&'a i32,y:&'a i32,c:bool)->&'a i32{choose(x,y,c)} fn forward_mut<'a>(x:&'a mut i32,y:&'a mut i32,c:bool)->&'a mut i32{return choose_mut(x,y,c);} ";
     let cases=[
         "let p=Pair{a:1,b:42};let r=choose(&p.a,&p.b,false);*r",
@@ -667,7 +738,7 @@ fn shared_regions_and_outlives_constraints(){
         "let x=42;let y=1;let r=bound(&x,&y);*r",
         "let x=42;let y=1;let r=chain(&x,&y);*r",
     ];
-    let dir=std::env::temp_dir().join(format!("blitz-region-union-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+    let dir=isolated_dir("blitz-region-union");fs::create_dir_all(&dir).unwrap();
     for (i,body) in cases.iter().enumerate(){
         let mut m=ir::compile_source(&format!("{prefix} fn main()->i32{{{body}}}")).unwrap_or_else(|e|panic!("case {i}: {e}"));
         for opt in [false,true]{if opt{optimizer::optimize(&mut m);}
@@ -700,6 +771,7 @@ fn shared_regions_and_outlives_constraints(){
 
 #[test]
 fn aggregate_region_unions(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let prefix="struct Pair{a:i32,b:i32} fn choose<'a>(x:&'a Pair,y:&'a Pair,c:bool)->&'a Pair{if c{return x;}y} fn select<'a>(x:&'a mut [i32;2],y:&'a mut [i32;2],c:bool)->&'a mut [i32;2]{if c{return x;}y} fn forward<'a>(x:&'a Pair,y:&'a Pair,c:bool)->&'a Pair{choose(x,y,c)} fn forward_mut<'a>(x:&'a mut [i32;2],y:&'a mut [i32;2],c:bool)->&'a mut [i32;2]{return select(x,y,c);} ";
     let cases=[
         "let x=Pair{a:1,b:2};let y=Pair{a:20,b:22};let r=forward(&x,&y,false);r.a+r.b",
@@ -710,7 +782,7 @@ fn aggregate_region_unions(){
         "let mut x=[10,10];let mut y=[10,10];let a=&mut x;let b=&mut y;let r=select(a,b,true);r[1]+=2;a[0]+a[1]+b[0]+b[1]",
         "let x=Box::new(Pair{a:20,b:22});let y=Box::new(Pair{a:1,b:2});let r=choose(&*x,&*y,true);r.a+r.b",
     ];
-    let dir=std::env::temp_dir().join(format!("blitz-aggregate-region-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+    let dir=isolated_dir("blitz-aggregate-region");fs::create_dir_all(&dir).unwrap();
     for (i,body) in cases.iter().enumerate(){
         let mut m=ir::compile_source(&format!("{prefix} fn main()->i32{{{body}}}")).unwrap_or_else(|e|panic!("case {i}: {e}"));
         for opt in [false,true]{if opt{optimizer::optimize(&mut m);}
@@ -732,13 +804,14 @@ fn aggregate_region_unions(){
 
 #[test]
 fn region_union_mutable_reborrow_forwarding(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let prefix="fn choose<'a>(x:&'a mut i32,y:&'a mut i32,c:bool)->&'a mut i32{if c{return x;}y} fn id<'a>(x:&'a mut i32)->&'a mut i32{x} ";
     let cases=[
         "let mut x=40;let a=&mut x;let b=id(a);*b+=1;*a+=1;x",
         "let mut x=20;let mut y=20;let r=choose(&mut x,&mut y,true);let s=id(r);*s+=2;x+y",
         "let mut x=20;let mut y=20;let a=&mut x;let b=&mut y;let r=choose(a,b,false);let s=id(r);*s+=1;*r+=1;*a+*b",
     ];
-    let dir=std::env::temp_dir().join(format!("blitz-region-mutable-forward-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+    let dir=isolated_dir("blitz-region-mutable-forward");fs::create_dir_all(&dir).unwrap();
     for (i,body) in cases.iter().enumerate(){
         let mut m=ir::compile_source(&format!("{prefix} fn main()->i32{{{body}}}")).unwrap_or_else(|e|panic!("case {i}: {e}"));
         for opt in [false,true]{if opt{optimizer::optimize(&mut m);}
@@ -758,6 +831,7 @@ fn region_union_mutable_reborrow_forwarding(){
 
 #[test]
 fn mixed_region_origins(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let prefix="struct Pair{a:i32,b:i32} fn choose<'a>(x:&'a i32,p:&'a Pair,c:bool)->&'a i32{if c{return x;}&p.b} fn select<'a>(p:&'a mut Pair,x:&'a mut i32,c:bool)->&'a mut i32{if c{return &mut p.a;}x} fn forward<'a>(x:&'a i32,p:&'a Pair,c:bool)->&'a i32{choose(x,p,c)} fn arrays<'a>(x:&'a i32,a:&'a [i32;2],c:bool)->&'a i32{if c{return x;}&a[1]} ";
     let cases=[
         "let x=42;let p=Pair{a:1,b:2};let r=choose(&x,&p,true);*r",
@@ -768,7 +842,7 @@ fn mixed_region_origins(){
         "let x=1;let a=[1,42];let r=arrays(&x,&a,false);*r",
         "let mut x=1;let mut p=Pair{a:1,b:40};let r=choose(&x,&p,false);let n=*r;x=1;p.b=1;n+x+p.b",
     ];
-    let dir=std::env::temp_dir().join(format!("blitz-mixed-region-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+    let dir=isolated_dir("blitz-mixed-region");fs::create_dir_all(&dir).unwrap();
     for (i,body) in cases.iter().enumerate(){
         let mut m=ir::compile_source(&format!("{prefix} fn main()->i32{{{body}}}")).unwrap_or_else(|e|panic!("case {i}: {e}"));
         for opt in [false,true]{if opt{optimizer::optimize(&mut m);}
@@ -792,9 +866,10 @@ fn mixed_region_origins(){
 
 #[test]
 fn module_constants_execution(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let prefix="const ANSWER:i32=BASE*2; const BASE:i32=21; const BIG:u64=0xffff_ffff_ffff_ffff; const MIN:i8=-128; const ENABLE:bool=!false; fn read()->i32{ANSWER} ";
     let bodies=["read()", "let x=ANSWER; if ENABLE && BIG>0u64 && MIN<0i8 {x}else{1}", "let base=ANSWER; if true{let mut local=BASE;local+=1;}base"];
-    let dir=std::env::temp_dir().join(format!("blitz-module-constants-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+    let dir=isolated_dir("blitz-module-constants");fs::create_dir_all(&dir).unwrap();
     for (i,body) in bodies.iter().enumerate(){
         let mut m=ir::compile_source(&format!("{prefix} fn main()->i32{{{body}}}")).unwrap();
         for opt in [false,true]{if opt{optimizer::optimize(&mut m);}assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),10000),Ok(42));assert_eq!(arm64::Cpu::default().run_elf(&arm_codegen::executable(&m).unwrap(),10000),Ok(42));let p=dir.join(format!("native-{i}-{opt}"));fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&p).status().unwrap().code(),Some(42));}
@@ -806,9 +881,10 @@ fn module_constants_execution(){
 
 #[test]
 fn module_float_constants_execution(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let source="const A:f32=0.1f32+0.2f32; const B:f64=BASE*2.0; const BASE:f64=21.0; const NAN:f64=0.0/0.0; const INF:f64=1.0/0.0; const NEG:f64=-0.0; fn main()->i32{if A==0.3f32 && NAN!=NAN && INF>100.0 && 1.0/NEG<0.0 {B as i32}else{1}}";
     let mut m=ir::compile_source(source).unwrap();
-    let dir=std::env::temp_dir().join(format!("blitz-float-const-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+    let dir=isolated_dir("blitz-float-const");fs::create_dir_all(&dir).unwrap();
     for opt in [false,true]{if opt{optimizer::optimize(&mut m);}assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),10000),Ok(42));assert_eq!(arm64::Cpu::default().run_elf(&arm_codegen::executable(&m).unwrap(),10000),Ok(42));let p=dir.join(format!("native-{opt}"));fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&p).status().unwrap().code(),Some(42));}
     let src=dir.join("reference.rs");let exe=dir.join("reference");fs::write(&src,source.replace("fn main()->i32", "fn answer()->i32")+" fn main(){std::process::exit(answer());}").unwrap();assert!(Command::new("rustc").arg(&src).arg("-Awarnings").arg("-o").arg(&exe).status().unwrap().success());assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
     for bad in ["const A:f32=1.0f64;","const A:f64=B;const B:f64=A;","const A:f32=1;"]{assert!(ir::compile_source(&format!("{bad} fn main()->i32{{0}}")).is_err());}
@@ -817,9 +893,10 @@ fn module_float_constants_execution(){
 
 #[test]
 fn module_wide_constants_execution(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let source="const MAX:u128=340282366920938463463374607431768211455; const MIN:i128=-170141183460469231731687303715884105728; const BASE:u128=21; const ANSWER:u128=BASE*2; const NEG:i128=MIN+1; fn main()->i32{if MAX>ANSWER && NEG<0i128 && MIN<NEG {ANSWER as i32}else{1}}";
     let mut m=ir::compile_source(source).unwrap();
-    let dir=std::env::temp_dir().join(format!("blitz-wide-const-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+    let dir=isolated_dir("blitz-wide-const");fs::create_dir_all(&dir).unwrap();
     for opt in [false,true]{if opt{optimizer::optimize(&mut m);}assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),10000),Ok(42));assert_eq!(arm64::Cpu::default().run_elf(&arm_codegen::executable(&m).unwrap(),10000),Ok(42));let p=dir.join(format!("native-{opt}"));fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&p).status().unwrap().code(),Some(42));}
     let src=dir.join("reference.rs");let exe=dir.join("reference");fs::write(&src,source.replace("fn main()->i32", "fn answer()->i32")+" fn main(){std::process::exit(answer());}").unwrap();assert!(Command::new("rustc").arg(&src).arg("-Awarnings").arg("-o").arg(&exe).status().unwrap().success());assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
     for bad in ["const A:u128=340282366920938463463374607431768211455+1;","const A:i128=170141183460469231731687303715884105727+1;","const A:i128=-170141183460469231731687303715884105728/-1;","const A:u128=0-1;","const A:u128=1/0;","const A:i128=1u128;","const A:u128=B;const B:u128=A;"]{assert!(ir::compile_source(&format!("{bad} fn main()->i32{{0}}")).is_err(),"accepted {bad}");}
@@ -828,9 +905,10 @@ fn module_wide_constants_execution(){
 
 #[test]
 fn module_static_storage_execution(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let prefix="const BASE:i32=21; static ANSWER:i32=BASE*2; static OTHER:i32=42; static SMALL:i8=-7; static PI:f64=3.5; fn get()->&'static i32{&ANSWER} fn again()->&'static i32{get()} fn read(x:&i32)->i32{*x} ";
     let bodies=["ANSWER", "let r=get(); *r", "let a=again(); let b=&ANSWER; *a+*b-42", "read(&ANSWER)", "let r:&i8=&SMALL; let f:&f64=&PI; if *r == -7i8 && *f == 3.5 {42}else{1}", "let a=&raw const ANSWER; let b=&raw const ANSWER; let c=&raw const OTHER; if a==b && a!=c {42}else{1}"];
-    let dir=std::env::temp_dir().join(format!("blitz-static-storage-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+    let dir=isolated_dir("blitz-static-storage");fs::create_dir_all(&dir).unwrap();
     for (i,body) in bodies.iter().enumerate(){let mut m=ir::compile_source(&format!("{prefix} fn main()->i32{{{body}}}")).unwrap_or_else(|e|panic!("static case {i}: {e}"));
         for opt in [false,true]{if opt{optimizer::optimize(&mut m);}assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),10000),Ok(42),"VM {i}");assert_eq!(arm64::Cpu::default().run_elf(&arm_codegen::executable(&m).unwrap(),10000),Ok(42),"ELF {i}");let p=dir.join(format!("native-{i}-{opt}"));fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&p).status().unwrap().code(),Some(42),"native {i}");}
         let src=dir.join(format!("ref{i}.rs"));let exe=dir.join(format!("ref{i}"));fs::write(&src,format!("{prefix} fn answer()->i32{{{body}}} fn main(){{std::process::exit(answer());}}")).unwrap();assert!(Command::new("rustc").arg(&src).arg("-Awarnings").arg("-o").arg(&exe).status().unwrap().success());assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
@@ -841,9 +919,10 @@ fn module_static_storage_execution(){
 
 #[test]
 fn module_static_parameter_provenance(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let prefix="static A:i32=42; fn identity(x:&'static i32)->&'static i32{x} fn read(x:&'static i32)->i32{*x} fn get()->&'static i32{identity(&A)} fn relay(x:&'static i32)->&'static i32{identity(x)} fn local()->&'static i32{let r=&A;let child=&*r;child} fn reborrow(x:&'static i32)->i32{read(&*x)} ";
     let bodies=["read(&A)","let r=&A;read(r)","let r=get();read(r)","let r=relay(&A);*r", "let r=local();*r", "reborrow(&A)","let r:&'static i32=&A;let a:&'static i32=r;read(a)","let r:&'static i32=get();let a:&'static i32=&*r;*a"];
-    let dir=std::env::temp_dir().join(format!("blitz-static-params-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+    let dir=isolated_dir("blitz-static-params");fs::create_dir_all(&dir).unwrap();
     for (i,body) in bodies.iter().enumerate(){let mut m=ir::compile_source(&format!("{prefix} fn main()->i32{{{body}}}")).unwrap_or_else(|e|panic!("static param case {i}: {e}"));
         for opt in [false,true]{if opt{optimizer::optimize(&mut m);}assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),10000),Ok(42));assert_eq!(arm64::Cpu::default().run_elf(&arm_codegen::executable(&m).unwrap(),10000),Ok(42));let p=dir.join(format!("native-{i}-{opt}"));fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&p).status().unwrap().code(),Some(42));}
         let src=dir.join(format!("ref{i}.rs"));let exe=dir.join(format!("ref{i}"));fs::write(&src,format!("{prefix} fn answer()->i32{{{body}}} fn main(){{std::process::exit(answer());}}")).unwrap();assert!(Command::new("rustc").arg(&src).arg("-Awarnings").arg("-o").arg(&exe).status().unwrap().success());assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
@@ -854,10 +933,11 @@ fn module_static_parameter_provenance(){
 
 #[test]
 fn static_direct_reads_use_persistent_storage() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     // A direct static read must lower to a memory read of the same immutable
     // object referenced by &S, not a substituted compile-time expression.
     let source = "static S:u64=42u64; static T:u64=42u64; fn read()->u64{S} fn main()->i32{let a=&S;let b=&T;let pa=&raw const S;let pb=&raw const T;if read()==*a && pa!=pb && S==42u64 {42}else{1}}";
-    let dir=std::env::temp_dir().join(format!("blitz-static-memory-{}",std::process::id()));
+    let dir=isolated_dir("blitz-static-memory");
     fs::create_dir_all(&dir).unwrap();
     let mut m=ir::compile_source(source).unwrap();
     for opt in [false,true] {
@@ -872,6 +952,7 @@ fn static_direct_reads_use_persistent_storage() {
 
 #[test]
 fn static_aggregate_storage_execution() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let prefix="struct Pair { a:i32, b:i32 } static R:Pair=Pair{a:19,b:23}; static A:[i32;3]=[19,20,3]; static B:[i32;3]=[19;3]; static N:[[i32;2];2]=[[19,20],[1,2]]; ";
     let bodies=[
         "let r=&R; r.a+r.b",
@@ -881,7 +962,7 @@ fn static_aggregate_storage_execution() {
         "let a=&B; a[0]+a[1]+a[2]-15",
         "let n=&N; n[0][0]+n[0][1]+n[1][0]+n[1][1]",
     ];
-    let dir=std::env::temp_dir().join(format!("blitz-static-aggregate-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+    let dir=isolated_dir("blitz-static-aggregate");fs::create_dir_all(&dir).unwrap();
     for (i,body) in bodies.iter().enumerate(){
         let source=format!("{prefix} fn main()->i32{{{body}}}");
         let mut m=ir::compile_source(&source).unwrap_or_else(|e|panic!("static aggregate {i}: {e}"));
@@ -902,9 +983,10 @@ fn static_aggregate_storage_execution() {
 
 #[test]
 fn static_aggregate_parameters_execution() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let prefix="static A:[i32;3]=[19,20,3]; fn sum(a:&'static [i32;3])->i32{a[0]+a[1]+a[2]} fn relay(a:&'static [i32;3])->i32{sum(a)} fn reborrow(a:&'static [i32;3])->i32{let child=&*a;sum(child)} ";
     let bodies=["sum(&A)","let a=&A;sum(a)","relay(&A)","let a=&A;relay(a)","reborrow(&A)"];
-    let dir=std::env::temp_dir().join(format!("blitz-static-array-params-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+    let dir=isolated_dir("blitz-static-array-params");fs::create_dir_all(&dir).unwrap();
     for (i,body) in bodies.iter().enumerate(){
         let source=format!("{prefix} fn main()->i32{{{body}}}");
         let mut m=ir::compile_source(&source).unwrap_or_else(|e|panic!("static aggregate parameter {i}: {e}"));
@@ -917,6 +999,7 @@ fn static_aggregate_parameters_execution() {
 
 #[test]
 fn static_wide_binary_storage_execution() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     // Inspect memory rather than using wide constant folding: the two words
     // have to occupy persistent, aligned, little-endian static storage.
     let prefix="static W:u128=0x0102030405060708090a0b0c0d0e0f10u128; static S:i128=-42i128; static T:u128=0x0102030405060708090a0b0c0d0e0f10u128; ";
@@ -925,7 +1008,7 @@ fn static_wide_binary_storage_execution() {
         "let p=&raw const S;let a=unsafe{blitz_load_u64(p as usize)};let b=unsafe{blitz_load_u64((p as usize)+8usize)};if a==18446744073709551574u64 && b==18446744073709551615u64 {42}else{1}",
         "let p=&raw const W;let q=&raw const W;let r=&raw const T;if p==q && p!=r && ((p as usize)&15usize)==0usize && ((r as usize)&15usize)==0usize {42}else{1}",
     ];
-    let dir=std::env::temp_dir().join(format!("blitz-static-wide-storage-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+    let dir=isolated_dir("blitz-static-wide-storage");fs::create_dir_all(&dir).unwrap();
     for (i,body) in bodies.iter().enumerate(){
         let mut m=ir::compile_source(&format!("{prefix}fn main()->i32{{{body}}}")).unwrap_or_else(|e|panic!("wide static {i}: {e}"));
         for opt in [false,true]{if opt{optimizer::optimize(&mut m);}assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),20000),Ok(42),"VM {i}");assert_eq!(arm64::Cpu::default().run_elf(&arm_codegen::executable(&m).unwrap(),20000),Ok(42),"ELF {i}");let p=dir.join(format!("native-{i}-{opt}"));fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&p).status().unwrap().code(),Some(42),"native {i}");}
@@ -939,9 +1022,10 @@ fn static_wide_binary_storage_execution() {
 
 #[test]
 fn static_aggregate_return_execution() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let prefix="struct Pair { a:i32,b:i32 } static P:Pair=Pair{a:19,b:23}; static A:[i32;3]=[19,20,3]; fn get()->&'static Pair{&P} fn arr()->&'static [i32;3]{&A} fn pass(p:&'static Pair)->&'static Pair{p} fn relay()->&'static Pair{pass(get())} ";
     let bodies=["let r=get();r.a+r.b","let r=arr();r[0]+r[1]+r[2]","let r=pass(&P);r.a+r.b","let r=relay();r.a+r.b","let r:&'static Pair=get();r.a+r.b","let r:&'static [i32;3]=&A;r[0]+r[1]+r[2]"];
-    let dir=std::env::temp_dir().join(format!("blitz-static-aggregate-return-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+    let dir=isolated_dir("blitz-static-aggregate-return");fs::create_dir_all(&dir).unwrap();
     for (i,body) in bodies.iter().enumerate(){
         let mut m=ir::compile_source(&format!("{prefix}fn main()->i32{{{body}}}")).unwrap_or_else(|e|panic!("static aggregate return {i}: {e}"));
         for opt in [false,true]{if opt{optimizer::optimize(&mut m);}assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),15000),Ok(42),"VM {i}");assert_eq!(arm64::Cpu::default().run_elf(&arm_codegen::executable(&m).unwrap(),15000),Ok(42),"ELF {i}");let p=dir.join(format!("native-{i}-{opt}"));fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&p).status().unwrap().code(),Some(42),"native {i}");}
@@ -953,6 +1037,7 @@ fn static_aggregate_return_execution() {
 
 #[test]
 fn static_wide_typed_reference_execution() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let prefix="static W:u128=0x0102030405060708090a0b0c0d0e0f10u128; static N:i128=-42i128; fn get()->&'static u128{&W} fn relay(r:&'static u128)->&'static u128{r} fn negative()->&'static i128{&N} ";
     let bodies=[
         "let x=42u128;let r=&x;if (*r as u64)==42u64 {42}else{1}",
@@ -965,7 +1050,7 @@ fn static_wide_typed_reference_execution() {
         "let r=negative();if (*r as i64)==-42i64 {42}else{1}",
         "let r:&'static u128=get();if (*r as u64)==0x090a0b0c0d0e0f10u64 {42}else{1}",
     ];
-    let dir=std::env::temp_dir().join(format!("blitz-static-wide-typed-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+    let dir=isolated_dir("blitz-static-wide-typed");fs::create_dir_all(&dir).unwrap();
     for (i,body) in bodies.iter().enumerate(){
         let mut m=ir::compile_source(&format!("{prefix}fn main()->i32{{{body}}}")).unwrap_or_else(|e|panic!("wide static ref {i}: {e}"));
         for opt in [false,true]{if opt{optimizer::optimize(&mut m);}assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),40000),Ok(42),"VM {i}");assert_eq!(arm64::Cpu::default().run_elf(&arm_codegen::executable(&m).unwrap(),40000),Ok(42),"ELF {i}");let p=dir.join(format!("native-{i}-{opt}"));fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&p).status().unwrap().code(),Some(42),"native {i}");}
@@ -986,6 +1071,7 @@ fn static_wide_typed_reference_execution() {
 
 #[test]
 fn static_pages_are_read_only_in_arm_guest() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     // A guest can manufacture an address with unsafe code, but the VM must
     // enforce the same read-only mapping as native ELF code pages.
     let source="static W:u128=42u128;fn main()->i32{let p=&raw const W;unsafe{blitz_store_u64(p as usize,7u64);}42}";
@@ -999,7 +1085,7 @@ fn static_pages_are_read_only_in_arm_guest() {
         #[cfg(target_os="linux")]
         {
             use std::os::unix::process::ExitStatusExt;
-            let dir=std::env::temp_dir().join(format!("blitz-static-protection-{}",std::process::id()));
+            let dir=isolated_dir("blitz-static-protection");
             fs::create_dir_all(&dir).unwrap();
             let path=dir.join(format!("native-{opt}"));
             fs::write(&path,native::executable(&m).unwrap()).unwrap();
@@ -1015,6 +1101,7 @@ fn static_pages_are_read_only_in_arm_guest() {
 
 #[test]
 fn conditional_static_scalar_returns_cross_backend(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let prefix="static A:i32=19; static B:i32=23; fn from_a()->&'static i32{&A} fn pick(flag:bool)->&'static i32{if flag {from_a()} else {&B}} ";
     for body in ["let x=pick(true);let y=pick(false);*x+*y", "let x=pick(false);let y=pick(true);*x+*y"] {
         let mut module=ir::compile_source(&format!("{prefix}fn main()->i32{{{body}}}")).unwrap();
@@ -1043,6 +1130,7 @@ fn conditional_static_scalar_returns_cross_backend(){
 
 #[test]
 fn reconstructed_static_conditional_forwarding(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let cases=[
         ("static A:[[[i32;2];2];2]=[[[19,23],[3,4]],[[5,6],[7,8]]];fn relay(p:&'static [[i32;2];2])->&'static i32{let q=&p[0][1];q}", "let slab=&A[0];let leaf=&slab[0][0];let r=relay(slab);*leaf+*r"),
         ("struct Pair{a:i32,b:i32} static A:Pair=Pair{a:19,b:23};fn relay(p:&'static Pair)->&'static i32{let q=&p.b;q}", "let a=&A.a;let b=relay(&A);*a+*b"),
@@ -1058,7 +1146,7 @@ fn reconstructed_static_conditional_forwarding(){
         ("static A:i32=19;static B:i32=23;fn pick(a:bool,b:bool)->&'static i32{if a {if b {&A}else{&B}}else{&B}}", "let a=pick(true,true);let b=pick(true,false);*a+*b"),
         ("struct Pair{a:i32,b:i32} static A:Pair=Pair{a:19,b:23};fn direct()->&'static i32{&A.a} fn relay(p:&'static Pair)->&'static Pair{&*p} fn leaf(p:&'static Pair)->&'static i32{&p.b}","let a=direct();let b=leaf(relay(&A));*a+*b"),
     ];
-    let dir=std::env::temp_dir().join(format!("blitz-reconstructed-static-{}",std::process::id()));fs::create_dir_all(&dir).unwrap();
+    let dir=isolated_dir("blitz-reconstructed-static");fs::create_dir_all(&dir).unwrap();
     for (i,(prefix,body)) in cases.iter().enumerate(){
         let mut m=ir::compile_source(&format!("{prefix}fn main()->i32{{{body}}}")).unwrap_or_else(|e|panic!("case {i}: {e}"));
         for optimized in [false,true]{
@@ -1097,7 +1185,8 @@ fn reconstructed_static_conditional_forwarding(){
 
 #[test]
 fn direct_static_reference_call_dereference_x86() {
-    let dir=std::env::temp_dir().join(format!("blitz-direct-call-deref-{}",std::process::id()));
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
+    let dir=isolated_dir("blitz-direct-call-deref");
     fs::create_dir_all(&dir).unwrap();
     let source="static A:i32=19;static B:i32=23;fn pick(b:bool)->&'static i32{if b {&A}else{&B}}fn main()->i32{*pick(true)+*pick(false)}";
     let mut module=ir::compile_source(source).expect("compile direct deref of static-reference call");
@@ -1123,7 +1212,8 @@ fn direct_static_reference_call_dereference_x86() {
 
 #[test]
 fn direct_borrowed_reference_call_dereference_x86() {
-    let dir=std::env::temp_dir().join(format!("blitz-borrowed-call-deref-{}",std::process::id()));
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
+    let dir=isolated_dir("blitz-borrowed-call-deref");
     fs::create_dir_all(&dir).unwrap();
     let cases=[
         ("fn id(x:&i32)->&i32{x}fn main()->i32{let x=42;*id(&x)}",42),
@@ -1156,8 +1246,9 @@ fn direct_borrowed_reference_call_dereference_x86() {
 
 #[test]
 fn nested_static_record_projection_x86() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let source = "struct Inner{a:i32,b:i32} struct Outer{head:Inner,tail:i32} static DATA:Outer=Outer{head:Inner{a:19,b:23},tail:5}; fn get(x:&'static Outer)->&'static i32{&x.head.a} fn main()->i32{let p=get(&DATA);*p+DATA.head.b}";
-    let dir=std::env::temp_dir().join(format!("blitz-nested-record-{}",std::process::id()));
+    let dir=isolated_dir("blitz-nested-record");
     fs::create_dir_all(&dir).unwrap();
     let mut module=ir::compile_source(source).expect("nested static record should compile");
     for optimized in [false,true] {
@@ -1184,8 +1275,9 @@ fn nested_static_record_projection_x86() {
 
 #[test]
 fn nested_local_record_literal_x86() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let source = "struct Leaf{value:i32} struct Middle{leaf:Leaf,extra:i32} struct Root{middle:Middle,tail:i32} fn main()->i32{let l=Leaf{value:19};let m=Middle{leaf:l,extra:20};let mut r=Root{middle:m,tail:3};r.middle.leaf.value+r.middle.extra+r.tail}";
-    let dir=std::env::temp_dir().join(format!("blitz-nested-local-{}",std::process::id()));
+    let dir=isolated_dir("blitz-nested-local");
     fs::create_dir_all(&dir).unwrap();
     let mut module=ir::compile_source(source).expect("nested local record must compile");
     for optimized in [false,true] {
@@ -1211,8 +1303,9 @@ fn nested_local_record_literal_x86() {
 
 #[test]
 fn nested_local_record_assignment_x86() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let source="struct Leaf{value:i32} struct Middle{leaf:Leaf,extra:i32} struct Root{middle:Middle,tail:i32} fn main()->i32{let mut r=Root{middle:Middle{leaf:Leaf{value:1},extra:2},tail:3};let m=Middle{leaf:Leaf{value:19},extra:20};r.middle=m;r.middle=r.middle;r.middle.leaf=Leaf{value:19};r.middle.leaf.value+r.middle.extra+r.tail}";
-    let dir=std::env::temp_dir().join(format!("blitz-nested-assign-{}",std::process::id()));
+    let dir=isolated_dir("blitz-nested-assign");
     fs::create_dir_all(&dir).unwrap();
     let mut module=ir::compile_source(source).expect("nested assignment must compile");
     for optimized in [false,true] {
@@ -1237,10 +1330,11 @@ fn nested_local_record_assignment_x86() {
 
 #[test]
 fn repr_c_nested_record_x86_regression() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     // The source attribute is retained for the byte-layout descriptor, while
     // native execution deliberately continues to use Blitz's internal slots.
     let source = "#[repr(C)] struct Inner { z: i32, a: i32 } #[repr(C)] struct Outer { prefix: i32, inner: Inner, suffix: i32 } fn answer()->i32 { let r=Outer { prefix:1, inner:Inner { z:19, a:20 }, suffix:3 }; r.inner.z + r.inner.a + r.suffix } fn main()->i32 { answer() }";
-    let directory = std::env::temp_dir().join(format!("blitz-repr-c-{}",std::process::id()));
+    let directory = isolated_dir("blitz-repr-c");
     fs::create_dir_all(&directory).unwrap();
     let mut module = ir::compile_source(source).unwrap();
     for opt in [false,true] {
@@ -1263,6 +1357,7 @@ fn repr_c_nested_record_x86_regression() {
 
 #[test]
 fn repr_c_boxed_record_byte_addressed_x86() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let source = r#"
         #[repr(C)] struct Inner { small: u16, large: u32 }
         #[repr(C)] struct Outer { prefix: u8, inner: Inner, flag: bool, suffix: u8 }
@@ -1279,7 +1374,7 @@ fn repr_c_boxed_record_byte_addressed_x86() {
         }
         fn main() -> i32 { run() }
     "#;
-    let dir=std::env::temp_dir().join(format!("blitz-repr-c-box-{}",std::process::id()));
+    let dir=isolated_dir("blitz-repr-c-box");
     fs::create_dir_all(&dir).unwrap();
     let mut module=ir::compile_source(source).expect("repr(C) boxed record must compile");
     for opt in [false,true] {
@@ -1314,6 +1409,7 @@ fn repr_c_boxed_record_byte_addressed_x86() {
 
 #[test]
 fn repr_c_packed_scalar_mutable_call_stores_x86() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let prefix = r#"#[repr(C)] struct P { a:u8, b:u32, c:u16 }
         fn edit_scalar(x:&mut u8) { *x=19; }
         fn edit_short(x:&mut u16) { *x=20; }
@@ -1322,7 +1418,7 @@ fn repr_c_packed_scalar_mutable_call_stores_x86() {
             { let r=&mut p.c; edit_short(r); }
             p.a as i32 + p.c as i32 + p.b as i32 }
         fn main()->i32 { run() }"#;
-    let dir=std::env::temp_dir().join(format!("blitz-packed-call-{}",std::process::id()));
+    let dir=isolated_dir("blitz-packed-call");
     fs::create_dir_all(&dir).unwrap();
     let mut module=ir::compile_source(prefix).expect("typed packed scalar borrow across call");
     for optimized in [false,true] {
@@ -1342,6 +1438,7 @@ fn repr_c_packed_scalar_mutable_call_stores_x86() {
 
 #[test]
 fn repr_c_boxed_whole_record_reference_bundle_x86() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let prefix = r#"#[repr(C)] struct Inner { small:u16, large:u32 }
         #[repr(C)] struct P { a:u8, inner:Inner, tail:u16 }
         fn adjust(p:&mut P) { p.a=19; p.inner.small=20; p.tail=3; }
@@ -1351,7 +1448,7 @@ fn repr_c_boxed_whole_record_reference_bundle_x86() {
             let result=read(&*p);
             if p.inner.large==0x12345678 { result } else { 1 } }
         fn main()->i32 {run()}"#;
-    let dir=std::env::temp_dir().join(format!("blitz-whole-c-box-{}",std::process::id()));
+    let dir=isolated_dir("blitz-whole-c-box");
     fs::create_dir_all(&dir).unwrap();
     let mut module=ir::compile_source(prefix).expect("whole boxed repr(C) reference must compile");
     for optimized in [false,true] {
@@ -1383,6 +1480,7 @@ fn repr_c_boxed_whole_record_reference_bundle_x86() {
 
 #[test]
 fn repr_c_nested_returned_field_region_x86() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let source = r#"#[repr(C)] struct Inner { small:u16, large:u32 }
         #[repr(C)] struct Outer { head:u8, inner:Inner, tail:u16 }
         fn selected<'a>(p:&'a mut Outer)->&'a mut u16 { &mut p.inner.small }
@@ -1393,7 +1491,7 @@ fn repr_c_nested_returned_field_region_x86() {
             if b.inner.large==0x12345678 { b.head as i32+b.inner.small as i32+b.tail as i32 } else { 0 }
         }
         fn main()->i32 {run()}"#;
-    let dir=std::env::temp_dir().join(format!("blitz-nested-return-region-{}",std::process::id()));
+    let dir=isolated_dir("blitz-nested-return-region");
     fs::create_dir_all(&dir).unwrap();
     let mut module=ir::compile_source(source).expect("nested returned reference must compile");
     for optimized in [false,true] {
@@ -1418,6 +1516,7 @@ fn repr_c_nested_returned_field_region_x86() {
 
 #[test]
 fn conditional_reference_return_regions_x86() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let source = r#"fn select<'a>(left:&'a i32,right:&'a i32,which:bool)->&'a i32 {
         if which { left } else { right }
     }
@@ -1428,7 +1527,7 @@ fn conditional_reference_return_regions_x86() {
         *a+*b
     }
     fn main()->i32 { run() }"#;
-    let dir=std::env::temp_dir().join(format!("blitz-cond-region-{}",std::process::id()));
+    let dir=isolated_dir("blitz-cond-region");
     fs::create_dir_all(&dir).unwrap();
     let mut module=ir::compile_source(source).expect("conditional reference return must compile");
     for optimized in [false,true] {
@@ -1483,6 +1582,7 @@ fn conditional_reference_return_regions_x86() {
 
 #[test]
 fn conditional_local_reference_origin_union_x86() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let source = r#"fn run()->i32 {
         let x=19;let y=23;
         let a=&x;let b=&y;
@@ -1490,7 +1590,7 @@ fn conditional_local_reference_origin_union_x86() {
         *selected+23
     }
     fn main()->i32{run()}"#;
-    let dir=std::env::temp_dir().join(format!("blitz-conditional-binding-{}",std::process::id()));
+    let dir=isolated_dir("blitz-conditional-binding");
     fs::create_dir_all(&dir).unwrap();
     let mut module=ir::compile_source(source).expect("conditional reference binding compiles");
     for optimized in [false,true] {
@@ -1523,6 +1623,7 @@ fn conditional_local_reference_origin_union_x86() {
 
 #[test]
 fn conditional_direct_borrow_origins_x86() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let source=r#"fn choose(flag:bool)->i32 {
         let left=19i32;let right=23i32;
         let selected=if flag { &left } else { &right };
@@ -1535,7 +1636,7 @@ fn conditional_direct_borrow_origins_x86() {
         let selected=if false { existing } else { &right };
         *selected+19
     }"#;
-    let dir=std::env::temp_dir().join(format!("blitz-conditional-direct-borrow-{}",std::process::id()));
+    let dir=isolated_dir("blitz-conditional-direct-borrow");
     fs::create_dir_all(&dir).unwrap();
     for (label,source) in [("direct",source),("mixed",mixed)] {
         let mut module=ir::compile_source(source).expect("conditional direct borrow compiles");
@@ -1563,6 +1664,7 @@ fn conditional_direct_borrow_origins_x86() {
 
 #[test]
 fn conditional_boxed_nested_field_borrow_x86() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let source = r#"#[repr(C)] struct Inner { small:u16, large:u32 }
         #[repr(C)] struct Outer { head:u8, inner:Inner, tail:u16 }
         fn bump(x:&mut u16) { *x+=2; }
@@ -1576,7 +1678,7 @@ fn conditional_boxed_nested_field_borrow_x86() {
             } else { 0 }
         }
         fn main()->i32{run(true)}"#;
-    let dir=std::env::temp_dir().join(format!("blitz-conditional-heap-field-{}",std::process::id()));
+    let dir=isolated_dir("blitz-conditional-heap-field");
     fs::create_dir_all(&dir).unwrap();
     for (label,program) in [("first",source.to_string()),("second",source.replace("run(true)","run(false)"))] {
         let mut module=ir::compile_source(&program).expect("conditional boxed field borrow compiles");
@@ -1604,6 +1706,7 @@ fn conditional_boxed_nested_field_borrow_x86() {
 
 #[test]
 fn nested_conditional_named_projected_borrow_x86() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let source = r#"#[repr(C)] struct Inner { small:u16, guard:u32 }
         #[repr(C)] struct Outer { head:u8, inner:Inner }
         fn bump(value:&mut u16) { *value+=2; }
@@ -1621,7 +1724,7 @@ fn nested_conditional_named_projected_borrow_x86() {
             }else{0}
         }
         fn main()->i32{run(true,true)}"#;
-    let dir=std::env::temp_dir().join(format!("blitz-nested-conditional-alias-{}",std::process::id()));
+    let dir=isolated_dir("blitz-nested-conditional-alias");
     fs::create_dir_all(&dir).unwrap();
     for (label,first,second) in [("a","true","true"),("b","false","true"),("c","true","false")] {
         let program=source.replace("run(true,true)",&format!("run({first},{second})"));
@@ -1650,6 +1753,7 @@ fn nested_conditional_named_projected_borrow_x86() {
 
 #[test]
 fn nested_projected_conditional_alias_expires_after_last_use_x86() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     // A nested conditional join carries all possible field origins while it
     // is live, but its synthetic field loans must expire with the binding.
     let source = r#"#[repr(C)] struct Inner { value:u16, guard:u32 }
@@ -1669,7 +1773,7 @@ fn nested_projected_conditional_alias_expires_after_last_use_x86() {
                 a.inner.value as i32+b.inner.value as i32+c.inner.value as i32==65 {42}else{0}
         }
         fn main()->i32{run(true,true)}"#;
-    let dir=std::env::temp_dir().join(format!("blitz-nested-alias-expiry-{}",std::process::id()));
+    let dir=isolated_dir("blitz-nested-alias-expiry");
     fs::create_dir_all(&dir).unwrap();
     for (label,first,second) in [("a","true","true"),("b","false","true"),("c","true","false")] {
         let program=source.replace("run(true,true)",&format!("run({first},{second})"));
@@ -1698,6 +1802,7 @@ fn nested_projected_conditional_alias_expires_after_last_use_x86() {
 
 #[test]
 fn conditional_outer_loans_expire_after_last_branch_use_x86() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     // An enclosing loan is no longer active once it is last used inside an
     // arm and cannot be used by the remainder of the enclosing block.
     let prefix = "fn run(flag:bool)->i32{";
@@ -1706,7 +1811,7 @@ fn conditional_outer_loans_expire_after_last_branch_use_x86() {
         "let mut x=19;let r=&mut x;if flag{*r+=2;x+=21;}else{x+=23;}x",
         "let mut x=19;let r=&mut x;if flag{if true{*r+=2;x+=21;}}else{*r+=2;x+=21;}x",
     ];
-    let dir=std::env::temp_dir().join(format!("blitz-branch-loan-{}",std::process::id()));
+    let dir=isolated_dir("blitz-branch-loan");
     fs::create_dir_all(&dir).unwrap();
     for (i,body) in bodies.iter().enumerate() {
         let source=format!("{prefix}{body}}}fn main()->i32{{run(true)}}");
@@ -1735,6 +1840,7 @@ fn conditional_outer_loans_expire_after_last_branch_use_x86() {
 
 #[test]
 fn byte_ranged_projected_field_loans_x86() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     // Disjoint field loans must remain usable even when their byte widths differ;
     // a second mutable loan of either field must be rejected while live.
     let source=r#"#[repr(C)] struct Inner { small:u16, guard:u32 }
@@ -1750,7 +1856,7 @@ fn byte_ranged_projected_field_loans_x86() {
             if a.inner.small==21 && a.inner.guard==23 {42}else{0}
         }
         fn main()->i32{run()}"#;
-    let dir=std::env::temp_dir().join(format!("blitz-byte-range-loans-{}",std::process::id()));
+    let dir=isolated_dir("blitz-byte-range-loans");
     fs::create_dir_all(&dir).unwrap();
     let module=ir::compile_source(source).expect("disjoint borrowed byte ranges");
     for optimized in [false,true] {
@@ -1775,6 +1881,7 @@ fn byte_ranged_projected_field_loans_x86() {
 
 #[test]
 fn conditional_projected_byte_ranges_remain_disjoint_x86() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     // The conditional alias potentially reserves either narrow field, but
     // neither choice may reserve the separate guard in the same record.
     let source=r#"#[repr(C)] struct Inner { value:u16, guard:u32 }
@@ -1792,7 +1899,7 @@ fn conditional_projected_byte_ranges_remain_disjoint_x86() {
             else{if b.inner.value==19 && a.inner.guard==23{42}else{0}}
         }
         fn main()->i32{run(true)}"#;
-    let dir=std::env::temp_dir().join(format!("blitz-conditional-range-{}",std::process::id()));
+    let dir=isolated_dir("blitz-conditional-range");
     fs::create_dir_all(&dir).unwrap();
     for (label,flag) in [("left","true"),("right","false")] {
         let program=source.replace("run(true)}",&format!("run({flag})}}"));
@@ -1820,6 +1927,7 @@ fn conditional_projected_byte_ranges_remain_disjoint_x86() {
 
 #[test]
 fn repeatedly_joined_projected_aliases_keep_unique_origins_x86() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     // Rejoining an existing conditional alias must not duplicate its primary
     // field loans; all candidate heap origins remain protected until last use.
     let program = r#"#[repr(C)] struct Part { value:u16, guard:u32 }
@@ -1838,7 +1946,7 @@ fn repeatedly_joined_projected_aliases_keep_unique_origins_x86() {
                a.part.value as i32+b.part.value as i32==40 {42}else{0}
         }
         fn main()->i32{run(true)}"#;
-    let dir=std::env::temp_dir().join(format!("blitz-join-dedup-{}",std::process::id()));
+    let dir=isolated_dir("blitz-join-dedup");
     fs::create_dir_all(&dir).unwrap();
     for (label,flag) in [("left","true"),("right","false")] {
         let source=program.replace("run(true)}",&format!("run({flag})}}"));
@@ -1865,6 +1973,7 @@ fn repeatedly_joined_projected_aliases_keep_unique_origins_x86() {
 
 #[test]
 fn conditional_projected_region_keys_expire_at_last_use_x86() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let base=r#"#[repr(C)] struct Fields { small:u16, guard:u32 }
         fn bump(value:&mut u16){*value+=2;}
         fn run(flag:bool)->i32{
@@ -1877,7 +1986,7 @@ fn conditional_projected_region_keys_expire_at_last_use_x86() {
                a.small as i32+b.small as i32==42 {42}else{0}
         }
         fn main()->i32{run(true)}"#;
-    let dir=std::env::temp_dir().join(format!("blitz-region-final-use-{}",std::process::id()));
+    let dir=isolated_dir("blitz-region-final-use");
     fs::create_dir_all(&dir).unwrap();
     for (label,flag) in [("left","true"),("right","false")] {
         let source=base.replace("run(true)",&format!("run({flag})"));
@@ -1903,6 +2012,7 @@ fn conditional_projected_region_keys_expire_at_last_use_x86() {
 
 #[test]
 fn conditional_reborrow_of_named_scalar_references_x86() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let program = r#"
         fn bump(x:&mut i32){*x+=2;}
         fn run(flag:bool)->i32{
@@ -1915,7 +2025,7 @@ fn conditional_reborrow_of_named_scalar_references_x86() {
             if left+right==40{42}else{0}
         }
         fn main()->i32{run(true)}"#;
-    let dir=std::env::temp_dir().join(format!("blitz-conditional-reborrow-{}",std::process::id()));
+    let dir=isolated_dir("blitz-conditional-reborrow");
     fs::create_dir_all(&dir).unwrap();
     for (label,flag) in [("left","true"),("right","false")] {
         let source=program.replace("run(true)",&format!("run({flag})"));
@@ -1941,6 +2051,7 @@ fn conditional_reborrow_of_named_scalar_references_x86() {
 
 #[test]
 fn terminated_conditional_branch_does_not_inherit_continuation_loans_x86() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     use std::os::unix::fs::PermissionsExt;
     let template = r#"
         fn run(flag:bool)->i32 {
@@ -1956,7 +2067,7 @@ fn terminated_conditional_branch_does_not_inherit_continuation_loans_x86() {
         }
         fn main()->i32 { run(FLAG) }
     "#;
-    let dir=std::env::temp_dir().join(format!("blitz-terminated-loans-{}",std::process::id()));
+    let dir=isolated_dir("blitz-terminated-loans");
     fs::create_dir_all(&dir).unwrap();
     for (label,flag) in [("taken","true"),("fallthrough","false")] {
         let source=template.replace("FLAG",flag);
@@ -1989,6 +2100,7 @@ fn terminated_conditional_branch_does_not_inherit_continuation_loans_x86() {
 
 #[test]
 fn nested_terminating_aggregate_borrow_paths_x86() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     use std::os::unix::fs::PermissionsExt;
     let template = r#"#[repr(C)] struct Inner { small:u16, guard:u32 }
         #[repr(C)] struct Outer { inner:Inner, tail:u8 }
@@ -2010,7 +2122,7 @@ fn nested_terminating_aggregate_borrow_paths_x86() {
             used as i32+23
         }
         fn main()->i32{run(OUTER,INNER)}"#;
-    let dir=std::env::temp_dir().join(format!("blitz-nested-terminal-aggregate-{}",std::process::id()));
+    let dir=isolated_dir("blitz-nested-terminal-aggregate");
     fs::create_dir_all(&dir).unwrap();
     for (label,outer,inner) in [("yes-yes","true","true"),("yes-no","true","false"),("no","false","true")] {
         let source=template.replace("OUTER",outer).replace("INNER",inner);
@@ -2039,6 +2151,7 @@ fn nested_terminating_aggregate_borrow_paths_x86() {
 
 #[test]
 fn branch_effects_nested_aggregate_continuation_x86() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     use std::os::unix::fs::PermissionsExt;
     let template=r#"#[repr(C)] struct Inner { small:u16, guard:u32 }
         #[repr(C)] struct Outer { inner:Inner, tail:u8 }
@@ -2058,7 +2171,7 @@ fn branch_effects_nested_aggregate_continuation_x86() {
             used as i32+23
         }
         fn main()->i32{run(OUTER,INNER)}"#;
-    let dir=std::env::temp_dir().join(format!("blitz-branch-effects-{}",std::process::id()));
+    let dir=isolated_dir("blitz-branch-effects");
     fs::create_dir_all(&dir).unwrap();
     for (label,outer,inner) in [("left","true","true"),("right","true","false"),("fallthrough","false","true")] {
         let source=template.replace("OUTER",outer).replace("INNER",inner);
@@ -2085,6 +2198,7 @@ fn branch_effects_nested_aggregate_continuation_x86() {
 
 #[test]
 fn loop_local_projected_borrow_expires_before_next_iteration_x86() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let source=r#"#[repr(C)] struct Inner { small:u16, guard:u32 }
         #[repr(C)] struct Outer { inner:Inner, tail:u8 }
         fn run()->i32 {
@@ -2105,7 +2219,7 @@ fn loop_local_projected_borrow_expires_before_next_iteration_x86() {
         }
         fn main()->i32 { run() }"#;
     let module=ir::compile_source(source).expect("loop-local projected loans must expire after their last use");
-    let dir=std::env::temp_dir().join(format!("blitz-loop-backedge-{}",std::process::id()));
+    let dir=isolated_dir("blitz-loop-backedge");
     fs::create_dir_all(&dir).unwrap();
     for optimized in [false,true] {
         let mut variant=module.clone();
@@ -2136,6 +2250,7 @@ fn loop_local_projected_borrow_expires_before_next_iteration_x86() {
 
 #[test]
 fn break_only_projected_loan_remains_protected_x86() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let source=r#"#[repr(C)] struct Inner { small:u16, guard:u32 }
         #[repr(C)] struct Outer { inner:Inner, tail:u8 }
         fn run(exit_early:bool)->i32 {
@@ -2156,7 +2271,7 @@ fn break_only_projected_loan_remains_protected_x86() {
         }
         fn main()->i32 { if run(true)==42 && run(false)==42 {42}else{0} }"#;
     let module=ir::compile_source(source).expect("disjoint projected field mutation should be allowed");
-    let dir=std::env::temp_dir().join(format!("blitz-break-edge-{}",std::process::id()));
+    let dir=isolated_dir("blitz-break-edge");
     fs::create_dir_all(&dir).unwrap();
     for optimized in [false,true] {
         let mut variant=module.clone();
@@ -2189,6 +2304,7 @@ fn break_only_projected_loan_remains_protected_x86() {
 
 #[test]
 fn loop_path_reference_origin_x86() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     // Loop-local borrows expire per iteration; outer borrows used after
     // the loop must retain their original provenance.
     let source=r#"fn run()->i32 {
@@ -2206,7 +2322,7 @@ fn loop_path_reference_origin_x86() {
     }
     fn main()->i32 { run() }"#;
     let module=ir::compile_source(source).expect("loop-local reference origin must not replace outer origin");
-    let dir=std::env::temp_dir().join(format!("blitz-loop-shadow-{}",std::process::id()));
+    let dir=isolated_dir("blitz-loop-shadow");
     fs::create_dir_all(&dir).unwrap();
     for optimized in [false,true] {
         let mut variant=module.clone();
@@ -2231,6 +2347,7 @@ fn loop_path_reference_origin_x86() {
 
 #[test]
 fn loop_carried_conditional_reference_origins_x86() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     // The temporary selected reference is recreated on each backedge. Both
     // header-visible origins must remain valid through the conditional join.
     let source=r#"fn run()->i32 {
@@ -2249,7 +2366,7 @@ fn loop_carried_conditional_reference_origins_x86() {
     }
     fn main()->i32 { run() }"#;
     let module=ir::compile_source(source).expect("loop conditional origin join should compile");
-    let dir=std::env::temp_dir().join(format!("blitz-loop-origin-union-{}",std::process::id()));
+    let dir=isolated_dir("blitz-loop-origin-union");
     fs::create_dir_all(&dir).unwrap();
     for optimized in [false,true] {
         let mut variant=module.clone();
@@ -2275,6 +2392,7 @@ fn loop_carried_conditional_reference_origins_x86() {
 
 #[test]
 fn loop_carried_reference_reassignment_frontend_boundary_x86() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     // Loop-carried conditional rebinding now runs natively. Its preheader
     // and loop-body origins must be joined without losing either pointer.
     let source=r#"fn run()->i32 {
@@ -2292,7 +2410,7 @@ fn loop_carried_reference_reassignment_frontend_boundary_x86() {
     }
     fn main()->i32 {run()}"#;
     let module=ir::compile_source(source).expect("loop reference-value joins should lower");
-    let dir=std::env::temp_dir().join(format!("blitz-loop-reassign-{}",std::process::id()));
+    let dir=isolated_dir("blitz-loop-reassign");
     fs::create_dir_all(&dir).unwrap();
     for optimized in [false,true] {
         let mut compiled=module.clone();if optimized{optimizer::optimize(&mut compiled);}
@@ -2313,6 +2431,7 @@ fn loop_carried_reference_reassignment_frontend_boundary_x86() {
 
 #[test]
 fn mutable_shared_reference_binding_reassignment_x86() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let source = r#"fn main()->i32{
         let left=11i32; let right=31i32;
         let mut carried=&left;
@@ -2320,7 +2439,7 @@ fn mutable_shared_reference_binding_reassignment_x86() {
         carried=&right;
         if first+*carried==42 {42}else{0}
     }"#;
-    let dir=std::env::temp_dir().join(format!("blitz-rebind-{}",std::process::id()));
+    let dir=isolated_dir("blitz-rebind");
     fs::create_dir_all(&dir).unwrap();
     let module=ir::compile_source(source).expect("mutable reference binding should lower");
     for opt in [false,true] {
@@ -2347,6 +2466,7 @@ fn main(){std::process::exit(run());}
 
 #[test]
 fn conditional_mutable_reference_binding_joins_x86() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let source=r#"fn run(choice:bool)->i32 {
         let left=7i32;let right=19i32;let other=23i32;
         let mut carried=&left;
@@ -2354,7 +2474,7 @@ fn conditional_mutable_reference_binding_joins_x86() {
         *carried
     }
     fn main()->i32 {run(true)+run(false)}"#;
-    let dir=std::env::temp_dir().join(format!("blitz-conditional-rebind-{}",std::process::id()));
+    let dir=isolated_dir("blitz-conditional-rebind");
     fs::create_dir_all(&dir).unwrap();
     let module=ir::compile_source(source).expect("conditional mutable reference binding should lower");
     for optimized in [false,true] {
@@ -2380,6 +2500,7 @@ fn conditional_mutable_reference_binding_joins_x86() {
 
 #[test]
 fn reassigned_conditional_reference_alternatives_x86() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     // Forward a conditional reference value into another mutable binding.
     // Each possible origin must survive subsequent joins and borrow checks.
     let source=r#"fn run(choice:bool)->i32 {
@@ -2391,7 +2512,7 @@ fn reassigned_conditional_reference_alternatives_x86() {
         *forwarded
     }
     fn main()->i32 {run(true)+run(false)}"#;
-    let dir=std::env::temp_dir().join(format!("blitz-forward-reference-{}",std::process::id()));
+    let dir=isolated_dir("blitz-forward-reference");
     fs::create_dir_all(&dir).unwrap();
     let module=ir::compile_source(source).expect("forwarding conditional reference alternatives should lower");
     for optimized in [false,true] {
@@ -2428,6 +2549,7 @@ fn reassigned_conditional_reference_alternatives_x86() {
 
 #[test]
 fn loop_mutable_reference_rebinding_x86() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let source=r#"fn run(n:i32)->i32 {
         let first=7i32;let second=19i32;let third=23i32;
         let mut carried=&first;let mut i=0i32;
@@ -2439,7 +2561,7 @@ fn loop_mutable_reference_rebinding_x86() {
         *carried
     }
     fn main()->i32 {run(0)+run(1)+run(3)}"#;
-    let dir=std::env::temp_dir().join(format!("blitz-loop-rebind-{}",std::process::id()));
+    let dir=isolated_dir("blitz-loop-rebind");
     fs::create_dir_all(&dir).unwrap();
     let module=ir::compile_source(source).expect("loop-carried scalar reference reassignment should lower");
     for optimized in [false,true] {
@@ -2488,6 +2610,7 @@ fn loop_mutable_reference_rebinding_x86() {
 
 #[test]
 fn loop_terminal_reference_rebinding_edges_x86() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     // Both terminal edges must participate in provenance joining: continue
     // re-enters the header, while break reaches the post-loop continuation.
     let source=r#"fn run(n:i32)->i32 {
@@ -2500,7 +2623,7 @@ fn loop_terminal_reference_rebinding_edges_x86() {
         *carried
     }
     fn main()->i32 {run(0)+run(1)+run(3)}"#;
-    let dir=std::env::temp_dir().join(format!("blitz-loop-terminal-reference-{}",std::process::id()));
+    let dir=isolated_dir("blitz-loop-terminal-reference");
     fs::create_dir_all(&dir).unwrap();
     let module=ir::compile_source(source).expect("loop terminal edge rebindings must lower");
     for optimized in [false,true] {
@@ -2535,6 +2658,7 @@ fn loop_terminal_reference_rebinding_edges_x86() {
 
 #[test]
 fn loop_reassignment_preserves_conditional_source_origins_x86() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     // The named source carries conditional alternatives, which must be copied
     // with their parent loans when it is assigned to a loop-carried binding.
     let source=r#"fn run(flag:bool,n:i32)->i32 {
@@ -2546,7 +2670,7 @@ fn loop_reassignment_preserves_conditional_source_origins_x86() {
         *carried
     }
     fn main()->i32 {run(true,0)+run(true,2)+run(false,3)}"#;
-    let dir=std::env::temp_dir().join(format!("blitz-loop-source-provenance-{}",std::process::id()));
+    let dir=isolated_dir("blitz-loop-source-provenance");
     fs::create_dir_all(&dir).unwrap();
     let module=ir::compile_source(source).expect("named conditional sources must transfer across loop joins");
     for optimized in [false,true] {
