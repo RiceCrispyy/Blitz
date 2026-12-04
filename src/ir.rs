@@ -2311,7 +2311,15 @@ impl Lowerer<'_> {
                         if let Some(annotation)=ty {let (prefix,element)=if raw{if let Some(t)=annotation.strip_prefix("*mut "){(true,t)}else if let Some(t)=annotation.strip_prefix("*const "){(false,t)}else{return Err("expected raw pointer annotation".into());}}else if let Some(t)=annotation.strip_prefix("&mut "){(true,t)}else if let Some(t)=annotation.strip_prefix('&'){(false,t)}else{return Err("expected reference annotation".into());};if prefix!=*mutable||Type::parse(element)?!=t{return Err("reference annotation mismatch".into());}}
                         if *mutable && !writable{return Err("mutable reference requires mutable local".into());}
                         if self.references.values().any(|r|r.3==base && (*mutable||r.2)){return Err("conflicting local borrow".into());}
-                        let pointer=if heap{base}else{let p=self.assign();self.operations.push(Op::Address{id:p,base});p};let origin=if !raw&&self.static_type(target).is_some(){STATIC_ORIGIN}else{base};self.references.insert(if raw{format!("$raw${name}")}else{name.clone()},(pointer,t,*mutable,origin));continue;
+                        // A lexical reference declaration owns an already reserved slot.
+                        // Its semantic identity must not depend on temporaries
+                        // emitted by preceding expression evaluation.
+                        let pointer=if heap {base} else {
+                            let id=self.local_slots.get(&(stmt as *const Stmt as usize)).copied()
+                                .unwrap_or_else(||self.assign());
+                            self.operations.push(Op::Address{id,base});id
+                        };
+                        let origin=if !raw&&self.static_type(target).is_some(){STATIC_ORIGIN}else{base};self.references.insert(if raw{format!("$raw${name}")}else{name.clone()},(pointer,t,*mutable,origin));continue;
                     }
                     if self.is_record(expr){let (record,values)=self.record_snapshot(expr)?;if let Some(rest)=name.strip_prefix("$destructure_"){let count=rest.split('_').next().and_then(|n|n.parse::<usize>().ok());if !record.starts_with("$tuple_")||count!=Some(values.len()){return Err("tuple pattern arity mismatch".into());}}if ty.as_ref().is_some_and(|t|t!=&record){return Err("struct annotation mismatch".into());}self.variables.remove(name);let aggregate=self.stabilize_aggregate_storage(stmt,Aggregate::Record(values,matches!(stmt,Stmt::LetMut(..)),record));self.aggregates.insert(name.clone(),aggregate);continue;}
                     if name.starts_with("$destructure_"){return Err("expected tuple in destructuring".into());}if self.is_array(expr){let (mut values,shape)=self.array_snapshot(expr)?;if let Some(t)=ty{let (element,dims)=array_annotation(t)?;if dims!=shape||element!=values[0].1{return Err("array annotation mismatch".into());}}for v in values.iter_mut().rev(){let id=self.assign();self.operations.push(Op::Copy{id,value:v.0});v.0=id;}self.variables.remove(name);let aggregate=self.stabilize_aggregate_storage(stmt,Aggregate::Array(values,matches!(stmt,Stmt::LetMut(..)),shape));self.aggregates.insert(name.clone(),aggregate);continue;}
@@ -3970,6 +3978,39 @@ mod branch_loan_effect_tests {
 
 #[cfg(test)]
 mod replay_storage_identity_regression {
+    #[test]
+    fn reference_creation_identity_independent_of_temporary_order() {
+        // Compare the actual reference-producing IR identifiers.  These are
+        // currently used as loan pointer slots by reference lowering.
+        fn identities(prefix:&str)->Vec<(usize,usize)> {
+            let source=format!("fn main()->i32{{{prefix} let x=42;let r=&x;let y=7;let s=&y;let a=*r;let b=*s;a+b}} ");
+            let module=super::compile_source(&source).expect("nested shared reborrows compile");
+            module.procedures[0].operations.iter().filter_map(|op|match op {
+                super::Op::Address{id,base}=>Some((*id,*base)),_=>None
+            }).collect()
+        }
+        let first=identities("let padding=1;");
+        let second=identities("let padding=1+2+3;");
+        assert!(first.len()>=2,"expected two independent reference creation sites");
+        assert_eq!(first,second,"unrelated expression temporaries changed reference creation identities");
+    }
+    #[test]
+    fn reference_creation_shadowed_branches_have_distinct_sites() {
+        fn addresses(prefix:&str)->Vec<(usize,usize)> {
+            let source=format!("fn main()->i32{{{prefix} let x=42;let r=&x;if true {{let x=7;let q=&x;let z=*q;}}else{{let x=8;let q=&x;let z=*q;}} *r}} ");
+            let module=super::compile_source(&source).expect("branch-local shadowed borrows");
+            module.procedures[0].operations.iter().filter_map(|op|match op {
+                super::Op::Address{id,base}=>Some((*id,*base)),_=>None
+            }).collect()
+        }
+        let first=addresses("let padding=1;");
+        let second=addresses("let padding=1+2+3;");
+        assert_eq!(first,second,"shadowed branch reference sites changed under unrelated temporary allocations");
+        assert_eq!(first.len(),3,"expected one outer and two distinct branch-local loans");
+        assert_eq!(first.iter().map(|(id,_)|*id).collect::<std::collections::HashSet<_>>().len(),3);
+        assert_eq!(first.iter().map(|(_,base)|*base).collect::<std::collections::HashSet<_>>().len(),3);
+    }
+
     #[test]
     fn aggregate_declaration_identity_independent_of_allocation_order() {
         fn bases(prefix: &str) -> Vec<usize> {

@@ -1,0 +1,221 @@
+RUN return_signature_loan_survives_reference_transfer
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.01s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+running 1 test
+test return_signature_loan_survives_reference_transfer ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 143 filtered out; finished in 0.36s
+
+PASS return_signature_loan_survives_reference_transfer
+RUN runtime_float_casts
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.01s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+running 1 test
+test runtime_float_casts ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 143 filtered out; finished in 0.10s
+
+PASS runtime_float_casts
+RUN runtime_float_execution
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+running 1 test
+test runtime_float_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 143 filtered out; finished in 0.09s
+
+PASS runtime_float_execution
+RUN runtime_float_remainder_and_inference
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+running 1 test
+test runtime_float_remainder_and_inference ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 143 filtered out; finished in 0.12s
+
+PASS runtime_float_remainder_and_inference
+RUN runtime_wide_execution
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+running 1 test
+test runtime_wide_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 143 filtered out; finished in 0.14s
+
+PASS runtime_wide_execution
+RUN scalar_last_use_loan_expiration
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+running 1 test
+test scalar_last_use_loan_expiration ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 143 filtered out; finished in 0.78s
+
+PASS scalar_last_use_loan_expiration
+RUN shared_regions_and_outlives_constraints
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+running 1 test
+test shared_regions_and_outlives_constraints ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 143 filtered out; finished in 1.78s
+
+PASS shared_regions_and_outlives_constraints
+RUN single_aggregate_return_reborrow_x86
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+running 1 test
+test single_aggregate_return_reborrow_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 143 filtered out; finished in 0.11s
+
+PASS single_aggregate_return_reborrow_x86
+RUN single_projected_argument_return_x86
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+running 1 test
+test single_projected_argument_return_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 143 filtered out; finished in 0.11s
+
+PASS single_projected_argument_return_x86
+RUN sized_heap_and_packed_scalar_storage
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+running 1 test
+test sized_heap_and_packed_scalar_storage ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 143 filtered out; finished in 0.10s
+
+PASS sized_heap_and_packed_scalar_storage
+RUN stack_arguments_execution
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+running 1 test
+test stack_arguments_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 143 filtered out; finished in 1.03s
+
+PASS stack_arguments_execution
+RUN static_aggregate_parameters_execution
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+running 1 test
+test static_aggregate_parameters_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 143 filtered out; finished in 0.47s
+
+PASS static_aggregate_parameters_execution
+RUN static_aggregate_return_execution
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+running 1 test
+test static_aggregate_return_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 143 filtered out; finished in 0.52s
+
+PASS static_aggregate_return_execution
+RUN static_aggregate_storage_execution
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+running 1 test
+test static_aggregate_storage_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 143 filtered out; finished in 0.63s
+
+PASS static_aggregate_storage_execution
+RUN static_direct_reads_use_persistent_storage
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+running 1 test
+test static_direct_reads_use_persistent_storage ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 143 filtered out; finished in 0.00s
+
+PASS static_direct_reads_use_persistent_storage
+RUN static_pages_are_read_only_in_arm_guest
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+running 1 test
+test static_pages_are_read_only_in_arm_guest ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 143 filtered out; finished in 0.00s
+
+PASS static_pages_are_read_only_in_arm_guest
+RUN static_wide_binary_storage_execution
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+running 1 test
+test static_wide_binary_storage_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 143 filtered out; finished in 0.27s
+
+PASS static_wide_binary_storage_execution
+RUN static_wide_typed_reference_execution
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+running 1 test
+test static_wide_typed_reference_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 143 filtered out; finished in 0.97s
+
+PASS static_wide_typed_reference_execution
+RUN terminated_conditional_branch_does_not_inherit_continuation_loans_x86
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+running 1 test
+test terminated_conditional_branch_does_not_inherit_continuation_loans_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 143 filtered out; finished in 0.16s
+
+PASS terminated_conditional_branch_does_not_inherit_continuation_loans_x86
+RUN tuple_execution
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+running 1 test
+test tuple_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 143 filtered out; finished in 0.15s
+
+PASS tuple_execution
+RUN whole_local_aggregate_references_and_scoped_borrows
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+running 1 test
+test whole_local_aggregate_references_and_scoped_borrows ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 143 filtered out; finished in 0.09s
+
+PASS whole_local_aggregate_references_and_scoped_borrows
+RUN wide_constant_execution
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+running 1 test
+test wide_constant_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 143 filtered out; finished in 0.09s
+
+PASS wide_constant_execution
+DONE 22

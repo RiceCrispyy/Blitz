@@ -1,0 +1,12 @@
+error[E0499]: cannot borrow `x` as mutable more than once at a time
+ --> verification_logs/reference_creation_identity/invalid_borrows_rustc.rs:1:63
+  |
+1 | fn compute() -> i32 { let mut x = 20; let a = &mut x; let b = &mut x; *a + *b }
+  |                                               ------          ^^^^^^  -- first borrow later used here
+  |                                               |               |
+  |                                               |               second mutable borrow occurs here
+  |                                               first mutable borrow occurs here
+
+error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0499`.

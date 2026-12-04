@@ -1,0 +1,15 @@
+Blitz reference creation identity regression - Linux x86-64
+Baseline commit: 837d88e (unchanged production)
+Baseline targeted: FAILED as expected, allocation-order-dependent IR Address ids: [(9,1),(11,3)] vs [(13,1),(15,3)].
+Corrected production: lexical local declaration slot used for direct local reference creation in src/ir.rs.
+Corrected targeted: two tests passed (ordinary reference sites and shadowed conditional branch reference sites).
+Offline cargo check --locked --offline: passed.
+Library suite: 86 passed, zero failures.
+Inference suite: 144 passed, zero failures. Initial command timed out after 122 successes, remaining 22 run individually and passed.
+Native: 22 passed; CLI: 16 passed; differential: 7 passed; casts: 2; compound: 2; graph: 2; IR: 2.
+Total: 283 passed, zero failures.
+Optimized release: passed; target/release/blitz --version: blitz 0.4.47.
+Native/rustc differential smoke: valid borrows exit 42 both; invalid double mutable borrow rejected by both.
+The rustc executable smoke wraps compute() to comply with rustc main return restrictions; Blitz native uses its supported fn main()->i32.
+ProvenanceFacts, JoinLoanIdentities, local/aggregate storage reservations, and 128-pass safeguard preserved.
+Limit: this increment makes direct lexical borrow pointer slots stable; conditional-arm direct borrows, returned references, and dynamic heap borrow instances still need broader semantic-site identity work. No complete finite-universe claim.

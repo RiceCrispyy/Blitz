@@ -1,0 +1,10 @@
+   Compiling blitz v0.4.47 (/mnt/data/recovery/repo)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.74s
+     Running unittests src/lib.rs (target/debug/deps/blitz-93c382f29f722e3e)
+
+running 2 tests
+test ir::replay_storage_identity_regression::reference_creation_identity_independent_of_temporary_order ... ok
+test ir::replay_storage_identity_regression::reference_creation_shadowed_branches_have_distinct_sites ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 84 filtered out; finished in 0.00s
+

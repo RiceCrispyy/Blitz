@@ -1,0 +1,1 @@
+valid rustc exit=42 blitz exit=42; invalid rustc status=1 blitz status=1

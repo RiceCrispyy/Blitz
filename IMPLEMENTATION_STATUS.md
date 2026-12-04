@@ -538,3 +538,7 @@ From 46382e5, lexical declaration traversal reserves scalar-local slots before t
 
 ## Lexical aggregate storage identity checkpoint (2026-12-04)
 Production src/ir.rs reserves statically sized aggregate leaf IDs by declaration site before lowering, preserving descending native array slot order and validating iteration-local escapes for all reserved leaves. Targeted records, arrays, nested records, shadowed declarations, native x86-64 optimized/unoptimized, rustc differential, and invalid iteration-local reference escapes pass. All nine suites: 281/281 (84 library, 144 inference, 22 native, 16 CLI, 7 differential, 2 casts, 2 compound, 2 graph, 2 IR). Offline check and optimized release pass; executable remains blitz 0.4.47. Evidence: verification_logs/stable_aggregate/. ProvenanceFacts, JoinLoanIdentities, AGENTS.md and the 128-pass replay limit are unchanged. Remaining: dynamic allocation identity, complete finite universe, Windows validation, v0.4.48 acceptance.
+
+
+## Reference creation lexical identity increment (2026-12-04)
+Reference creation site production correction implemented in src/ir.rs: direct stack reference declarations reuse lexical reserved slot, independent of temporary allocation order. Two new tests passed; all 283 current tests passed across nine suites. Offline check, release build, executable version and native/rustc valid/negative smoke passed. No claim of general replay-independent identity for dynamic borrow instances.
