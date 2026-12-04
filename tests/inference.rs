@@ -2810,3 +2810,35 @@ fn loop_join_deref_reborrow_x86() {
     assert!(!Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&reference).arg("-o").arg(&binary).output().unwrap().status.success());
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn loop_join_deref_reborrow_assignment_x86() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
+    let source=r#"#[repr(C)] struct Inner { left:i32, right:i32 }
+        #[repr(C)] struct Outer { head:u8, inner:Inner }
+        fn run()->i32 {
+            let mut p=Box::new(Outer{head:1,inner:Inner{left:7,right:42}});
+            let mut first=&p.inner.left;let mut second=&p.inner.left;
+            let mut i=0i32;
+            while i<2 {let mut j=0i32;while j<1 {first=second;second=&p.inner.right;j+=1;}i+=1;}
+            let mut child=&p.inner.left;child=&*first;*child
+        }"#;
+    let dir=isolated_dir("blitz-loop-deref-assignment");
+    let module=ir::compile_source(&format!("{source} fn main()->i32 {{run()}}")).unwrap();
+    for optimized in [false,true] {
+        let mut compiled=module.clone();if optimized{optimizer::optimize(&mut compiled);}
+        let binary=dir.join(format!("native-{optimized}"));
+        fs::write(&binary,native::executable(&compiled).unwrap()).unwrap();
+        fs::set_permissions(&binary,fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(Command::new(&binary).status().unwrap().code(),Some(42));
+    }
+    let reference=dir.join("reference.rs");let binary=dir.join("rustc-reference");
+    fs::write(&reference,format!("{source} fn main(){{std::process::exit(run());}}")).unwrap();
+    assert!(Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&reference).arg("-o").arg(&binary).status().unwrap().success());
+    assert_eq!(Command::new(&binary).status().unwrap().code(),Some(42));
+    let conflict=source.replace(";*child", ";p.inner.right=12;*child");
+    assert!(ir::compile_source(&format!("{conflict} fn main()->i32 {{run()}}")).is_err());
+    fs::write(&reference,format!("{conflict} fn main(){{std::process::exit(run());}}")).unwrap();
+    assert!(!Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&reference).arg("-o").arg(&binary).output().unwrap().status.success());
+    fs::remove_dir_all(dir).unwrap();
+}

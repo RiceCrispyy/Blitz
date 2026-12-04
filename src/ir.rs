@@ -2034,6 +2034,7 @@ impl Lowerer<'_> {
                             return Err("cannot reassign reference while a child reborrow remains live".into());
                         }
                         if matches!(expr,Expr::Name(source) if source==name){continue;}
+                        let mut deref_alternatives=Vec::new();
                         let (pointer,ty,mutability,origin,parent,offset)=match expr{
                             Expr::Name(source)=>{
                                 let (p,t,m,o)=self.references.get(source).copied().ok_or("reference assignment requires a reference source")?;
@@ -2041,7 +2042,15 @@ impl Lowerer<'_> {
                                 (p,t,m,o,if m {Some((source.clone(),true))} else {self.reborrows.get(source).cloned()},self.heap_field_loans.get(source).copied())
                             },
                             Expr::Borrow(target,m)=>{
-                                if let Some((parent,p,t,o))=self.projected_reborrow(target,*m)?{
+                                if let Some(source)=target.strip_prefix("$box_deref$").filter(|n|self.references.contains_key(*n)){
+                                    let (p,t,w,o)=self.references[source];
+                                    self.check_reference_access(source,*m)?;
+                                    if *m&&!w{return Err("mutable reborrow of shared reference".into());}
+                                    if source==name{return Err("self reborrow assignment unsupported".into());}
+                                    deref_alternatives=loop_predecessor_origins(source,p,t,w,&self.references,&self.reborrows,&self.heap_field_loans)?
+                                        .into_iter().skip(1).map(|(o,_,off)|(o,Some((source.to_string(),*m)),off)).collect();
+                                    (p,t,*m,o,Some((source.to_string(),*m)),self.heap_field_loans.get(source).copied())
+                                }else if let Some((parent,p,t,o))=self.projected_reborrow(target,*m)?{
                                     (p,t,*m,o,Some((parent,*m)),None)
                                 }else if let Some((p,t,o,off))=self.heap_field_borrow(target,*m)?{
                                     (p,t,*m,o,None,Some(off))
@@ -2085,7 +2094,10 @@ impl Lowerer<'_> {
                             let extras=reference_assignment_source_alternatives(
                                 source,source_slot,element,writable,
                                 &self.references,&self.reborrows,&self.heap_field_loans)?;
-                            for (index,(o,inherited,projected_offset)) in extras.into_iter().enumerate() {
+                            deref_alternatives=extras;
+                        }
+                        {
+                            for (index,(o,inherited,projected_offset)) in deref_alternatives.into_iter().enumerate() {
                                 let new_suffix=format!("source{transfer_id}_{index}");
                                 let alternative=format!("$aggregate${name}${new_suffix}");
                                 let region=format!("$region${name}${new_suffix}");
