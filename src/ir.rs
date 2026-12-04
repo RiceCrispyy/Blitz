@@ -1518,6 +1518,22 @@ impl Lowerer<'_> {
         }
         used.extend_from_slice(loans);Ok(())
     }
+    // Resolve a projected aggregate leaf through its owning loan chain.
+    // External aggregate parameters have independent ABI leaf pointers.
+    fn projected_call_loans(&self, parent:&str, pointer:usize, ty:Type, exclusive:bool)->Result<Vec<(usize,Option<(usize,usize)>,bool)>,String>{
+        let mut current=parent;
+        let mut seen=HashSet::new();
+        let size=scalar_byte_layout(ty)?.0;
+        loop {
+            if !seen.insert(current){return Err("cyclic aggregate call ancestry".into());}
+            let prefix=format!("$aggregate${current}$");
+            let mut loans:Vec<_>=self.references.iter().filter(|(key,r)|key.starts_with(&prefix)&&r.0==pointer).map(|(key,r)|(if r.3==usize::MAX{pointer}else{r.3},self.heap_field_loans.get(key).map(|o|(*o,size)),exclusive)).collect();
+            if !loans.is_empty(){loans.sort_unstable();loans.dedup();return Ok(loans);}
+            if let Some((ancestor,_))=self.reborrows.get(current){current=ancestor;continue;}
+            let origins=self.aggregate_return_origins(current)?;
+            return Ok(origins.into_iter().map(|origin|(if origin==usize::MAX{pointer}else{origin},None,exclusive)).collect());
+        }
+    }
     fn call_inputs(&mut self,name:&str,args:&[Expr])->Result<Vec<usize>,String>{
                 let err=|s:String|s;
                 let (parameter_types,_result)=self.signatures.get(name)
@@ -1578,6 +1594,8 @@ impl Lowerer<'_> {
                                     let key=format!("$call_borrow_{}",self.assign());self.references.insert(key.clone(),(pointer,t,*mutable,base));self.heap_field_loans.insert(key.clone(),offset);temporary_borrows.push(key);inputs.push(pointer);continue;
                                 }}
                                 if !raw {if let Some((parent,pointer,t,base))=self.projected_reborrow(target,*mutable)?{
+                                    let loans=self.projected_call_loans(&parent,pointer,t,*mutable)?;
+                                    Self::reserve_call_loans(&mut used_refs,&loans)?;
                                     let key=format!("$call_reborrow_{}",self.assign());let info=(pointer,t,*mutable,base);
                                     self.references.insert(key.clone(),info);self.reborrows.insert(key.clone(),(parent,*mutable));temporary_borrows.push(key.clone());temporary_reborrows.push(key);
                                     if t!=element||(writable&&!*mutable){return Err("reference argument type or mutability mismatch".into());}
