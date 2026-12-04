@@ -417,7 +417,9 @@ fn owned_scalar_boxes_move_and_drop(){
     let dir=isolated_dir("blitz-box");fs::create_dir_all(&dir).unwrap();
     for opt in [false,true]{if opt{optimizer::optimize(&mut m);}assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),10000),Ok(42));assert_eq!(arm64::Cpu::default().run_elf(&arm_codegen::executable(&m).unwrap(),10000),Ok(42));let p=dir.join(if opt{"native-opt"}else{"native"});fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&p).status().unwrap().code(),Some(42));}
     let reference=dir.join("ref.rs");let exe=dir.join("ref");fs::write(&reference,s.replace("fn main()->i32","fn answer()->i32")+" fn main(){std::process::exit(answer());}").unwrap();assert!(Command::new("rustc").arg(&reference).arg("-o").arg(&exe).status().unwrap().success());assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));fs::remove_dir_all(dir).unwrap();
-    for bad in ["let a=Box::new(1);let b=a;*a", "let a=Box::new(1);drop(a);*a", "let a=Box::new(1);drop(a);drop(a);42", "let a=Box::new(1);*a=42;*a", "let a:Box<u64> = Box::new(1i32);42", "let a=Box::new(1);if true{drop(a);}42", "let a=Box::new(1);let b=a;let c=a;42"]{assert!(ir::compile_source(&format!("fn main()->i32{{{bad}}}")).is_err(),"accepted {bad}");}
+    for bad in ["let a=Box::new(1);let b=a;*a", "let a=Box::new(1);drop(a);*a", "let a=Box::new(1);drop(a);drop(a);42", "let a=Box::new(1);*a=42;*a", "let a:Box<u64> = Box::new(1i32);42", "let a=Box::new(1);let b=a;let c=a;42"]{assert!(ir::compile_source(&format!("fn main()->i32{{{bad}}}")).is_err(),"accepted {bad}");}
+    assert!(ir::compile_source("fn main()->i32{let a=Box::new(1);if true{drop(a);}42}").is_ok());
+    assert!(ir::compile_source("fn main()->i32{let a=Box::new(1);if true{drop(a);}*a}").is_err());
     // More than the VM's live mapping limit, proving that returning from a function releases its allocation.
     let m=ir::compile_source("fn once()->i32{let a=Box::new(1);*a} fn main()->i32{let mut n=0;while n<4200{n+=once();}if n==4200{42}else{1}}").unwrap();assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),1000000),Ok(42));
 }
@@ -429,7 +431,10 @@ fn owned_box_lexical_scope_and_loop_cleanup(){
     let mut m=ir::compile_source(s).unwrap();let dir=isolated_dir("blitz-box-scope");fs::create_dir_all(&dir).unwrap();
     for opt in [false,true]{if opt{optimizer::optimize(&mut m);}assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),2000000),Ok(42));assert_eq!(arm64::Cpu::default().run_elf(&arm_codegen::executable(&m).unwrap(),2000000),Ok(42));let p=dir.join(if opt{"native-opt"}else{"native"});fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&p).status().unwrap().code(),Some(42));}
     let reference=dir.join("ref.rs");let exe=dir.join("ref");fs::write(&reference,s.replace("fn main()->i32","fn answer()->i32")+" fn main(){std::process::exit(answer());}").unwrap();assert!(Command::new("rustc").arg("-Awarnings").arg(&reference).arg("-o").arg(&exe).status().unwrap().success());assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));fs::remove_dir_all(dir).unwrap();
-    for bad in ["let a=Box::new(1);if true{let b=a;}42", "let a=Box::new(1);while true{drop(a);break;}42", "if true{let a=Box::new(1);}*a"]{assert!(ir::compile_source(&format!("fn main()->i32{{{bad}}}")).is_err(),"accepted {bad}");}
+    // A branch-local receiver owns and destroys the moved Box on that path.
+    assert!(ir::compile_source("fn main()->i32{let a=Box::new(1);if true{let b=a;}42}").is_ok());
+    assert!(ir::compile_source("fn main()->i32{let a=Box::new(1);if true{let b=a;}*a}").is_err());
+    for bad in ["let a=Box::new(1);while true{drop(a);break;}42", "if true{let a=Box::new(1);}*a"]{assert!(ir::compile_source(&format!("fn main()->i32{{{bad}}}")).is_err(),"accepted {bad}");}
 }
 
 #[test]
@@ -439,7 +444,11 @@ fn owned_box_function_transfer(){
     let mut m=ir::compile_source(s).unwrap();let dir=isolated_dir("blitz-box-call");fs::create_dir_all(&dir).unwrap();
     for opt in [false,true]{if opt{optimizer::optimize(&mut m);}assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),10000),Ok(42));assert_eq!(arm64::Cpu::default().run_elf(&arm_codegen::executable(&m).unwrap(),10000),Ok(42));let p=dir.join(if opt{"native-opt"}else{"native"});fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&p).status().unwrap().code(),Some(42));}
     let reference=dir.join("ref.rs");let exe=dir.join("ref");fs::write(&reference,s.replace("fn main()->i32","fn answer()->i32")+" fn main(){std::process::exit(answer());}").unwrap();assert!(Command::new("rustc").arg(&reference).arg("-o").arg(&exe).status().unwrap().success());assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));fs::remove_dir_all(dir).unwrap();
-    for bad in ["let a=make(1);consume(a);*a", "let a=make(1);consume(a);consume(a)", "let a=make(1);if true{consume(a);}42", "let a=make(1);let b=if true{consume(a)}else{0};b", "let a=make(1);while consume(a)>0{break;}42", "consume(1)", "let a=make(1);a"]{assert!(ir::compile_source(&format!("fn make(x:i32)->Box<i32>{{Box::new(x)}} fn consume(x:Box<i32>)->i32{{*x}} fn main()->i32{{{bad}}}")).is_err(),"accepted {bad}");}
+    for bad in ["let a=make(1);consume(a);*a", "let a=make(1);consume(a);consume(a)", "let a=make(1);let b=if true{consume(a)}else{0};b", "let a=make(1);while consume(a)>0{break;}42", "consume(1)", "let a=make(1);a"]{assert!(ir::compile_source(&format!("fn make(x:i32)->Box<i32>{{Box::new(x)}} fn consume(x:Box<i32>)->i32{{*x}} fn main()->i32{{{bad}}}")).is_err(),"accepted {bad}");}
+    // The call consumes the Box on one path; runtime drop-state protects
+    // the other path until scope exit. Reading it after the join is invalid.
+    assert!(ir::compile_source("fn make(x:i32)->Box<i32>{Box::new(x)} fn consume(x:Box<i32>)->i32{*x} fn main()->i32{let a=make(1);if true{consume(a);}42}").is_ok());
+    assert!(ir::compile_source("fn make(x:i32)->Box<i32>{Box::new(x)} fn consume(x:Box<i32>)->i32{*x} fn main()->i32{let a=make(1);if true{consume(a);}*a}").is_err());
     let m=ir::compile_source("fn make()->Box<i32>{Box::new(1)} fn consume(x:Box<i32>)->i32{*x} fn main()->i32{let mut n=0;while n<4200{n+=consume(make());}if n==4200{42}else{1}}").unwrap();assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),2000000),Ok(42));
 }
 
@@ -512,7 +521,10 @@ fn owned_box_balanced_conditional_moves(){
     let mut m=ir::compile_source(s).unwrap();let dir=isolated_dir("blitz-box-branch");fs::create_dir_all(&dir).unwrap();
     for opt in [false,true]{if opt{optimizer::optimize(&mut m);}assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),10000),Ok(42));assert_eq!(arm64::Cpu::default().run_elf(&arm_codegen::executable(&m).unwrap(),10000),Ok(42));let p=dir.join(if opt{"native-opt"}else{"native"});fs::write(&p,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&p,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&p).status().unwrap().code(),Some(42));}
     let reference=dir.join("ref.rs");let exe=dir.join("ref");fs::write(&reference,s.replace("fn main()->i32","fn answer()->i32")+" fn main(){std::process::exit(answer());}").unwrap();assert!(Command::new("rustc").arg("-Awarnings").arg(&reference).arg("-o").arg(&exe).status().unwrap().success());assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));fs::remove_dir_all(dir).unwrap();
-    for bad in ["let a=Box::new(1);if true{drop(a);}else{drop(a);}*a", "let a=Box::new(1);if true{drop(a);}else{}42", "let mut a=Box::new(1);while true{if true{drop(a);}else{drop(a);}break;}42"]{assert!(ir::compile_source(&format!("fn main()->i32{{{bad}}}")).is_err(),"accepted {bad}");}
+    // Conditional drop on only one path is valid: runtime owner flags ensure
+    // the other path frees at scope exit. Preserve the invalid-after-join tests.
+    assert!(ir::compile_source("fn main()->i32{let a=Box::new(1);if true{drop(a);}else{}42}").is_ok());
+    for bad in ["let a=Box::new(1);if true{drop(a);}else{drop(a);}*a", "let mut a=Box::new(1);while true{if true{drop(a);}else{drop(a);}break;}42"]{assert!(ir::compile_source(&format!("fn main()->i32{{{bad}}}")).is_err(),"accepted {bad}");}
 }
 
 #[test]
@@ -3915,6 +3927,72 @@ fn heap_return_site_multiple_live_owner_scaling_x86() {
         let path=dir.join("rustc-exe");
         assert!(Command::new("rustc").arg("-Awarnings").arg(&rust_src).arg("-o").arg(&path).status().unwrap().success());
         assert_eq!(Command::new(&path).status().unwrap().code(),Some(42));
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn conditional_box_drop_runtime_paths_x86() {
+    let _execution=EXECUTION.lock().unwrap_or_else(|e|e.into_inner());
+    let dir=isolated_dir("blitz-conditional-drop-flags");
+    for flag in [false,true] {
+        let source=format!("fn run(flag:bool)->i32{{let b=Box::new(19i32);let c=Box::new(23i32);if flag{{drop(b);}}else{{}}*c+19}} fn main()->i32{{run({flag})}}");
+        let module=ir::compile_source(&source).unwrap();
+        for optimized in [false,true] {
+            let mut m=module.clone();if optimized{optimizer::optimize(&mut m);}
+            let exe=dir.join(format!("native-{flag}-{optimized}"));
+            fs::write(&exe,native::executable(&m).unwrap()).unwrap();
+            fs::set_permissions(&exe,fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42),"{flag} {optimized}");
+        }
+        let src=dir.join("reference.rs");let exe=dir.join("reference");
+        fs::write(&src,format!("fn run(flag:bool)->i32{{let b=Box::new(19i32);let c=Box::new(23i32);if flag{{drop(b);}}else{{}}*c+19}} fn main(){{std::process::exit(run({flag}));}}")).unwrap();
+        assert!(Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&src).arg("-o").arg(&exe).status().unwrap().success());
+        assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
+    }
+    let bad="fn run(c:bool)->i32{let b=Box::new(42i32);if c {drop(b);}else{}*b} fn main()->i32{run(true)}";
+    assert!(ir::compile_source(bad).is_err());
+    let src=dir.join("invalid.rs");fs::write(&src,bad).unwrap();
+    assert!(!Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&src).arg("--emit=metadata").output().unwrap().status.success());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn conditional_box_reassignment_and_transfer_native_x86() {
+    let _execution=EXECUTION.lock().unwrap_or_else(|e|e.into_inner());
+    let dir=isolated_dir("blitz-conditional-reinit-and-transfer");
+    let cases=[
+        "fn run(flag:bool)->i32{let mut b=Box::new(19i32);if flag{drop(b);}else{}b=Box::new(42i32);*b}",
+        "fn run(flag:bool)->i32{let mut b=Box::new(19i32);if flag{drop(b);}else{b=Box::new(23i32);}42}",
+        "fn run(flag:bool)->i32{let b=Box::new(19i32);if flag{let moved=b;drop(moved);}else{}42}",
+        "fn take(x:Box<i32>)->i32{*x}fn run(flag:bool)->i32{let b=Box::new(19i32);if flag{take(b);}else{}42}",
+        "fn run(flag:bool)->i32{let x=Box::new(19i32);let y=Box::new(23i32);if flag{drop(x);return 42;}else{}42}",
+        "fn run(flag:bool)->i32{let x=Box::new(42i32);if flag{drop(x);}else{drop(x);}42}",
+    ];
+    for (i,source) in cases.iter().enumerate() {for flag in [false,true] {
+        let code=format!("{source} fn main()->i32{{run({flag})}}");
+        let module=ir::compile_source(&code).unwrap_or_else(|e|panic!("case {i} failed to lower: {e}"));
+        for optimized in [false,true] {
+            let mut m=module.clone();if optimized{optimizer::optimize(&mut m);}
+            let exe=dir.join(format!("blitz-{i}-{flag}-{optimized}"));
+            fs::write(&exe,native::executable(&m).unwrap()).unwrap();
+            fs::set_permissions(&exe,fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42),"case {i} {flag} {optimized}");
+        }
+        let src=dir.join("reference.rs");let exe=dir.join("reference");
+        fs::write(&src,format!("{source} fn main(){{std::process::exit(run({flag}));}}")).unwrap();
+        let output=Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&src).arg("-o").arg(&exe).output().unwrap();
+        assert!(output.status.success(),"rustc case {i}: {}",String::from_utf8_lossy(&output.stderr));
+        assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
+    }}
+    for invalid in [
+        "fn run(flag:bool)->i32{let b=Box::new(42i32);if flag{drop(b);}else{}*b}",
+        "fn run(flag:bool)->i32{let mut b=Box::new(19i32);let r=&*b;if flag{drop(b);}else{}b=Box::new(42i32);*r}",
+    ]{
+        assert!(ir::compile_source(invalid).is_err(),"accepted invalid conditional ownership: {invalid}");
+        let src=dir.join("invalid.rs");
+        fs::write(&src,format!("{invalid} fn main(){{std::process::exit(run(true));}}")).unwrap();
+        assert!(!Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&src).arg("--emit=metadata").output().unwrap().status.success());
     }
     fs::remove_dir_all(dir).unwrap();
 }

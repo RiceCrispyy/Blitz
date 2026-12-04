@@ -459,6 +459,12 @@ struct Lowerer<'a> {
     box_params: &'a HashMap<String,Vec<Option<Type>>>,
     box_returns: &'a HashMap<String,Type>,
     protected_boxes: HashSet<String>,
+    // Runtime initialized-owner bits are mutable SSA slots. A conditional drop
+    // clears its bit; scope cleanup tests the bit before freeing the allocation.
+    box_drop_flags: HashMap<String,usize>,
+    // A may-moved binding is unavailable to source operations, but its runtime
+    // owner bit must survive until conditional scope cleanup.
+    conditional_box_owners: HashSet<String>,
     box_slots: HashMap<String,(usize,Type,bool)>,
     box_layouts: HashMap<String,Aggregate>,
     boxes: HashMap<String,Option<(usize,Type,bool)>>,
@@ -959,6 +965,7 @@ enum OwnerStatus { #[allow(dead_code)] Uninitialized, Available, Moved, #[allow(
 struct OwnershipState(BTreeSet<OwnerStatus>);
 impl OwnershipState {
     fn exact(status:OwnerStatus)->Self { Self(BTreeSet::from([status])) }
+    #[allow(dead_code)]
     fn leq(&self,other:&Self)->bool { self.0.is_subset(&other.0) }
     fn join(&self,other:&Self)->Self { Self(self.0.union(&other.0).copied().collect()) }
     fn transfer(&self,from:OwnerStatus,to:OwnerStatus)->Self {
@@ -1561,14 +1568,52 @@ impl Lowerer<'_> {
     fn same_box_layout(a:&Aggregate,b:&Aggregate)->bool{match(a,b){(Aggregate::Record(_,_,a),Aggregate::Record(_,_,b))=>a==b,(Aggregate::Array(a,_,sa),Aggregate::Array(b,_,sb))=>sa==sb&&a[0].1==b[0].1,_=>false}}
     fn owned_value(&mut self,e:&Expr,expected:Option<Type>)->Result<(usize,Type),String>{
         let (p,t)=match e {
-            Expr::Name(n)=>{if self.protected_boxes.contains(n){return Err("conditional move of outer Box unsupported".into());}let (p,_,_)=self.box_binding(n).ok_or("use of moved or non-owned value")?;self.check_borrow_access(p,true)?;let (p,t,_)=self.boxes.get_mut(n).and_then(Option::take).ok_or("use of moved or non-owned value")?;(p,t)},
+            Expr::Name(n)=>{if self.protected_boxes.contains(n){return Err("conditional move of outer Box unsupported".into());}let (p,_,_)=self.box_binding(n).ok_or("use of moved or non-owned value")?;self.check_borrow_access(p,true)?;let (p,t,_)=self.boxes.get_mut(n).and_then(Option::take).ok_or("use of moved or non-owned value")?;self.set_box_initialized(n,false);(p,t)},
             Expr::Call(n,args) if n=="$box_new"=>{if args.len()!=1{return Err("Box::new expects one value".into());}let (v,t)=self.contextual(&args[0],expected)?;if t==Type::Unit{return Err("Box requires non-unit scalar".into());}let p=self.heap_allocation_identity(e);self.operations.push(Op::HeapAlloc{id:p,size:None});self.operations.push(Op::HeapStore{pointer:p,value:v,ty:t});(p,t)},
             Expr::Call(n,args) if self.box_returns.contains_key(n)=>{let t=self.box_returns[n];let args=self.call_inputs(n,args)?;let p=self.assign();self.operations.push(Op::Call{id:Some(p),name:n.clone(),args});(p,t)},
             _=>return Err("expected owned Box value".into()),
         };if expected.is_some_and(|v|v!=t){return Err("Box type mismatch".into());}Ok((p,t))
     }
-    fn box_binding(&self,n:&str)->Option<(usize,Type,bool)>{self.boxes.get(n.strip_prefix("$unsafe$").unwrap_or(n)).copied().flatten()}
-    fn free_boxes_except(&mut self,keep:&HashSet<String>){let mut slots:Vec<_>=self.boxes.iter().filter(|(name,_)|!keep.contains(*name)).filter_map(|(_,v)|*v).map(|v|v.0).collect();slots.sort_unstable_by(|a,b|b.cmp(a));for pointer in slots{self.operations.push(Op::HeapFree{pointer,size:None});}}
+    fn box_binding(&self,n:&str)->Option<(usize,Type,bool)>{
+        let n=n.strip_prefix("$unsafe$").unwrap_or(n);
+        if self.conditional_box_owners.contains(n){return None;}
+        self.boxes.get(n).copied().flatten()
+    }
+    fn set_box_initialized(&mut self,name:&str,initialized:bool){
+        if let Some(&flag)=self.box_drop_flags.get(name){
+            let value=self.assign();
+            self.operations.push(Op::Constant{id:value,value:i32::from(initialized)});
+            self.operations.push(Op::Copy{id:flag,value});
+        }
+    }
+    fn register_box_initialized(&mut self,name:&str){
+        let flag=self.assign();
+        self.operations.push(Op::Constant{id:flag,value:1});
+        self.box_drop_flags.insert(name.to_string(),flag);
+    }
+    fn consume_box_for_drop(&mut self,name:&str)->Result<usize,String>{
+        let (pointer,_,_)=self.box_binding(name).ok_or("drop of moved or non-owned Box")?;
+        self.check_borrow_access(pointer,true)?;
+        self.boxes.get_mut(name).and_then(Option::take).ok_or("drop of moved or non-owned Box")?;
+        self.set_box_initialized(name,false);
+        Ok(pointer)
+    }
+    fn free_box_if_initialized(&mut self,name:&str,pointer:usize){
+        if let Some(&flag)=self.box_drop_flags.get(name){
+            let skip=self.next_label;self.next_label+=1;
+            self.operations.push(Op::BranchFalse{value:flag,label:skip});
+            self.operations.push(Op::HeapFree{pointer,size:None});
+            self.operations.push(Op::Label{label:skip});
+        }else{
+            self.operations.push(Op::HeapFree{pointer,size:None});
+        }
+    }
+    fn free_boxes_except(&mut self,keep:&HashSet<String>){
+        let mut owners:Vec<_>=self.boxes.iter().filter(|(name,_)|!keep.contains(*name))
+            .filter_map(|(name,value)|value.map(|v|(name.clone(),v.0))).collect();
+        owners.sort_unstable_by(|a,b|b.1.cmp(&a.1));
+        for (name,pointer) in owners {self.free_box_if_initialized(&name,pointer);}
+    }
     // Lexical child loans suspend conflicting access through their immediate parent.
     fn check_reference_access(&self,name:&str,write:bool)->Result<(),String>{
         let name=name.strip_prefix("$unsafe$").unwrap_or(name);
@@ -2199,10 +2244,10 @@ impl Lowerer<'_> {
                         if moving && matches!(expr,Expr::Name(n) if self.protected_boxes.contains(n)){return Err("conditional move of outer Box unsupported".into());}
                         if self.variables.contains_key(name)||self.aggregates.contains_key(name)||self.references.contains_key(name)||self.references.contains_key(&format!("$raw${name}"))||self.aggregate_refs.contains_key(name)||!declared.insert(name.clone()){return Err("duplicate owned binding".into());}
                         if ty.is_some()&&annotation.is_none(){return Err("expected Box<T> annotation".into());}
-                        if self.aggregate_box_expr(expr){let (pointer,layout)=self.aggregate_box_value(expr,annotation,self.inferred.get(&(expr as *const Expr as usize)).copied())?;let slot=self.assign();self.operations.push(Op::Copy{id:slot,value:pointer});let binding=(slot,Type::Unit,matches!(stmt,Stmt::LetMut(..)));self.box_slots.insert(name.clone(),binding);self.boxes.insert(name.clone(),Some(binding));self.box_layouts.insert(name.clone(),layout);continue;}
+                        if self.aggregate_box_expr(expr){let (pointer,layout)=self.aggregate_box_value(expr,annotation,self.inferred.get(&(expr as *const Expr as usize)).copied())?;let slot=self.assign();self.operations.push(Op::Copy{id:slot,value:pointer});let binding=(slot,Type::Unit,matches!(stmt,Stmt::LetMut(..)));self.box_slots.insert(name.clone(),binding);self.boxes.insert(name.clone(),Some(binding));self.box_layouts.insert(name.clone(),layout);self.register_box_initialized(name);continue;}
                         let expected=annotation.map(Type::parse).transpose()?;
                         let (pointer,t)=self.owned_value(expr,expected.or_else(||self.inferred.get(&(expr as *const Expr as usize)).copied()))?;
-                        let slot=self.assign();self.operations.push(Op::Copy{id:slot,value:pointer});let binding=(slot,t,matches!(stmt,Stmt::LetMut(..)));self.box_slots.insert(name.clone(),binding);self.boxes.insert(name.clone(),Some(binding));continue;
+                        let slot=self.assign();self.operations.push(Op::Copy{id:slot,value:pointer});let binding=(slot,t,matches!(stmt,Stmt::LetMut(..)));self.box_slots.insert(name.clone(),binding);self.boxes.insert(name.clone(),Some(binding));self.register_box_initialized(name);continue;
                     }
                     if !declared.insert(name.clone()) || (!nested && (self.variables.contains_key(name)||self.aggregates.contains_key(name))){return Err(format!("duplicate binding '{name}'"));}
                     if self.references.contains_key(name)||self.references.contains_key(&format!("$raw${name}"))||self.aggregate_refs.contains_key(name)||((matches!(expr,Expr::Borrow(..))||matches!(expr,Expr::Call(c,_) if self.reference_returns.contains_key(c)||self.aggregate_returns.contains_key(c)))&&(self.variables.contains_key(name)||self.aggregates.contains_key(name))){return Err("reference shadowing unsupported".into());}
@@ -2836,14 +2881,19 @@ impl Lowerer<'_> {
                     }
                     if let Some((slot,t,mutable))=self.box_slots.get(name).copied(){
                     if !mutable{return Err("assignment requires mutable Box".into());}
-                    let live=self.box_binding(name).is_some();
+                    let live=self.boxes.get(name).is_some_and(Option::is_some);
                     if !live&&self.protected_boxes.contains(name){return Err("conditional reinitialization of moved Box unsupported".into());}
                     if live{self.check_borrow_access(slot,true)?;}
                     let pointer=if t==Type::Unit{let expected=self.box_layouts[name].clone();let annotation=match &expected{Aggregate::Record(_,_,r)=>Some(r.as_str()),_=>None};let hint=match &expected{Aggregate::Array(v,..)=>Some(v[0].1),_=>None};let (pointer,layout)=self.aggregate_box_value(expr,annotation,hint)?;if !Self::same_box_layout(&expected,&layout){return Err("aggregate Box assignment type mismatch".into());}pointer}else{self.owned_value(expr,Some(t))?.0};
                     // Evaluate RHS first: it may consume the old value, including self-assignment.
-                    if self.box_binding(name).is_some(){self.check_borrow_access(slot,true)?;self.operations.push(Op::HeapFree{pointer:slot,size:None});}
+                    if self.boxes.get(name).is_some_and(Option::is_some){
+                        self.check_borrow_access(slot,true)?;
+                        self.free_box_if_initialized(name,slot);
+                    }
                     if pointer!=slot{self.operations.push(Op::Copy{id:slot,value:pointer});}
-                    self.boxes.insert(name.clone(),Some((slot,t,mutable)));continue;
+                    self.boxes.insert(name.clone(),Some((slot,t,mutable)));
+                    self.conditional_box_owners.remove(name);
+                    self.set_box_initialized(name,true);continue;
                 }if let Some(Aggregate::Record(dest,mutable,record))=self.aggregates.get(name).cloned(){if !mutable{return Err("assignment requires mutable struct".into());}let (source,values)=self.record_snapshot(expr)?;if source!=record{return Err("struct assignment type mismatch".into());}let mut keys:Vec<_>=dest.keys().collect();keys.sort();for k in keys{self.check_borrow_access(dest[k].0,true)?;self.operations.push(Op::Copy{id:dest[k].0,value:values[k].0});}continue;}if matches!(self.aggregates.get(name),Some(Aggregate::Array(..))){self.array_write(name,&[],expr)?;continue;}let (id,ty,mutable)=self.variables.get(name).copied().ok_or_else(||format!("unresolved variable '{name}'"))?;if self.references.values().any(|r|r.3==id){return Err("cannot assign borrowed local".into());}if !mutable{return Err(format!("cannot assign to immutable binding '{name}'"));}let (value,actual)=self.contextual(expr,Some(ty))?;if ty!=actual{return Err(format!("type mismatch in assignment to '{name}'"));}self.operations.push(Op::Copy{id,value});}
                 Stmt::If(cond,yes,no)=>{
                     let (value,ty)=self.expression(cond)?;if ty!=Type::Bool{return Err("if condition must be bool".into());}
@@ -2860,7 +2910,10 @@ impl Lowerer<'_> {
                     // Only an ordinary non-loop terminal arm may discard the
                     // enclosing continuation at this point.
                     let yes_after=if yes_effects.reaches_continuation || !self.loops.is_empty() {after.clone()} else {HashSet::new()};
+                    let prior_uncertain=self.conditional_box_owners.clone();
                     let (yes_ends,yes_boxes)=self.statements(yes,true,allow_merge,&yes_after)?;
+                    let yes_uncertain=self.conditional_box_owners.clone();
+                    self.conditional_box_owners=prior_uncertain.clone();
                     let yes_references=self.branch_reference_state.take();
                     self.variables=scope.clone();self.aggregates=aggregates.clone();
                     if !yes_ends{self.operations.push(Op::Jump{label:end});}
@@ -2868,6 +2921,12 @@ impl Lowerer<'_> {
                     let no_effects=loan_branch_effects(no);
                     let no_after=if no_effects.reaches_continuation || !self.loops.is_empty() {after.clone()} else {HashSet::new()};
                     let (no_ends,no_boxes)=self.statements(no,true,allow_merge,&no_after)?;
+                    let no_uncertain=self.conditional_box_owners.clone();
+                    self.conditional_box_owners=prior_uncertain;
+                    if allow_merge {
+                        if !yes_ends {self.conditional_box_owners.extend(yes_uncertain);}
+                        if !no_ends {self.conditional_box_owners.extend(no_uncertain);}
+                    }
                     let no_references=self.branch_reference_state.take();
                     {
                         // Each arm lowered its pointer writes into the same stable
@@ -2907,12 +2966,34 @@ impl Lowerer<'_> {
                         // after the join. Keep the existing exact slot check:
                         // matching abstract availability alone cannot prove
                         // that two branches refer to the same live allocation.
-                        if status.values().any(|state|!state.definitely_available()
-                            && !state.leq(&OwnershipState::exact(OwnerStatus::Moved)))
-                            || (!yes_ends&&!no_ends&&yes_boxes!=no_boxes) {
-                            return Err("conditional Box ownership states disagree".into());
+                        for (name,state) in &status {
+                            if state.0.contains(&OwnerStatus::Available)
+                                && state.0.contains(&OwnerStatus::Moved) {
+                                if !self.box_drop_flags.contains_key(name){
+                                    return Err("conditional Box consumption without runtime drop state unsupported".into());
+                                }
+                                self.conditional_box_owners.insert(name.clone());
+                            }
                         }
-                        if !yes_ends{self.boxes=yes_boxes;}else if !no_ends{self.boxes=no_boxes;}
+                        if !yes_ends&&!no_ends {
+                            for (name,state) in &status {
+                                if state.definitely_available()
+                                    && yes_boxes.get(name)!=no_boxes.get(name) {
+                                    return Err("conditional Box ownership identities disagree".into());
+                                }
+                            }
+                        }
+                        if !yes_ends{self.boxes=yes_boxes.clone();}else if !no_ends{self.boxes=no_boxes.clone();}
+                        // Retain the available branch's physical owner for
+                        // guarded cleanup; the abstract may-moved state blocks
+                        // all subsequent reads, moves, and ordinary reassignments.
+                        for name in &self.conditional_box_owners {
+                            if self.boxes.get(name).is_some_and(Option::is_none) {
+                                if let Some(Some(owner))=no_boxes.get(name).or_else(||yes_boxes.get(name)) {
+                                    self.boxes.insert(name.clone(),Some(*owner));
+                                }
+                            }
+                        }
                     }
                     self.variables=scope;self.aggregates=aggregates;
                     self.operations.push(Op::Label{label:end});terminated=yes_ends&&no_ends;
@@ -3049,7 +3130,20 @@ impl Lowerer<'_> {
                         .push((matches!(stmt,Stmt::Break),state));
                     self.free_boxes_except(&keep);self.operations.push(Op::Jump{label:if matches!(stmt,Stmt::Break){end}else{start}});terminated=true;}
                 Stmt::Return(expr)=>{self.emit_return(expr.as_ref())?;terminated=true;}
-                Stmt::Expr(Expr::Call(n,args)) if n=="drop" && !self.signatures.contains_key(n) && args.len()==1=>{let pointer=if self.aggregate_box_expr(&args[0]){self.aggregate_box_value(&args[0],None,None)?.0}else{self.owned_value(&args[0],None)?.0};self.operations.push(Op::HeapFree{pointer,size:None});},
+                Stmt::Expr(Expr::Call(n,args)) if n=="drop" && !self.signatures.contains_key(n) && args.len()==1=>{
+                    let pointer=if let Expr::Name(owner)=&args[0] {
+                        if self.boxes.contains_key(owner){
+                            if !self.loops.is_empty() && self.protected_boxes.contains(owner) {
+                                return Err("conditional Box destruction across loop unsupported".into());
+                            }
+                            self.consume_box_for_drop(owner)?
+                        }
+                        else if self.aggregate_box_expr(&args[0]){self.aggregate_box_value(&args[0],None,None)?.0}
+                        else{self.owned_value(&args[0],None)?.0}
+                    }else if self.aggregate_box_expr(&args[0]){self.aggregate_box_value(&args[0],None,None)?.0}
+                    else{self.owned_value(&args[0],None)?.0};
+                    self.operations.push(Op::HeapFree{pointer,size:None});
+                },
                 Stmt::Expr(expr @ Expr::Call(n,_)) if n=="$box_new"||self.box_returns.contains_key(n)=>{let pointer=if self.aggregate_box_expr(expr){self.aggregate_box_value(expr,None,None)?.0}else{self.owned_value(expr,None)?.0};self.operations.push(Op::HeapFree{pointer,size:None});},
                 Stmt::Expr(expr)=>{if self.is_record(expr){self.record_snapshot(expr)?;}else if self.is_array(expr){self.array_snapshot(expr)?;}else{self.expression(expr)?;}}
             }
@@ -3356,7 +3450,7 @@ fn lower_records(functions:&[Function],records:&HashMap<String,HashMap<String,Ty
                 }
             }
         });
-        let mut l=Lowerer{statics,static_aggregate_bindings,static_aggregate_returns:&static_aggregate_returns,static_returns:&static_returns,static_params:&static_params,region_origins:&region_origins,scalar_return_origin,projection_return_origin,direct_return_fields:&direct_return_fields,tail_loan_uses,box_layouts,box_slots,boxes,box_param_layouts:&box_param_layouts,box_return_layouts:&box_return_layouts,box_params:&box_params,box_returns:&box_returns,protected_boxes:HashSet::new(),aggregate_returns:&aggregate_returns,aggregate_origin:aggregate_returns.get(&f.name).map(|v|region_origins.get(&f.name).cloned().unwrap_or_else(||vec![v.2])).unwrap_or_default().into_iter().map(|i|f.params[i].0.clone()).collect(),aggregate_params:&aggregate_params,raw_returns:&raw_returns,raw_params:&raw_params,reference_returns:&reference_returns,record_params:&record_params,record_returns:&record_returns,return_pointer,return_shapes:&return_shapes,inferred:infer_locals(f,&inference_signatures,records,&inference_shapes,&inference_records)?,records,record_declarations,record_bytes,aggregates,signatures:&signatures,parameter_shapes:&parameter_shapes,name:&f.name,result,variables:scope,references,mutable_reference_bindings:HashSet::new(),branch_reference_state:None,join_loan_identities:JoinLoanIdentities::default(),reborrows:HashMap::new(),heap_field_loans:HashMap::new(),aggregate_refs,reference_params:&reference_params,borrowing,heap_allocation_slots:std::rc::Rc::new(heap_allocation_slots),local_slots:std::rc::Rc::new(local_slots),aggregate_local_slots:std::rc::Rc::new(aggregate_local_slots),conditional_arm_slots:std::rc::Rc::new(conditional_arm_slots),aggregate_borrow_slots:std::rc::Rc::new(aggregate_borrow_slots),active_aggregate_borrow:None,reference_assignment_slots:std::rc::Rc::new(reference_assignment_slots),call_argument_slots:std::rc::Rc::new(call_argument_slots),call_aggregate_leaf_slots:std::rc::Rc::new(call_aggregate_leaf_slots),dynamic_projection_slots:std::rc::Rc::new(dynamic_projection_slots),active_dynamic_projection:None,diagnostic_totals:std::rc::Rc::new(std::cell::RefCell::new(ProvenanceDiagnosticTotals::default())),diagnostics_enabled:std::env::var_os("BLITZ_PROVENANCE_DIAGNOSTICS").is_some(),next_id,next_label:0,loops:Vec::new(),loop_reference_exits:Vec::new(),operations};
+        let mut l=Lowerer{statics,static_aggregate_bindings,static_aggregate_returns:&static_aggregate_returns,static_returns:&static_returns,static_params:&static_params,region_origins:&region_origins,scalar_return_origin,projection_return_origin,direct_return_fields:&direct_return_fields,tail_loan_uses,box_layouts,box_slots,boxes,box_param_layouts:&box_param_layouts,box_return_layouts:&box_return_layouts,box_params:&box_params,box_returns:&box_returns,protected_boxes:HashSet::new(),box_drop_flags:HashMap::new(),conditional_box_owners:HashSet::new(),aggregate_returns:&aggregate_returns,aggregate_origin:aggregate_returns.get(&f.name).map(|v|region_origins.get(&f.name).cloned().unwrap_or_else(||vec![v.2])).unwrap_or_default().into_iter().map(|i|f.params[i].0.clone()).collect(),aggregate_params:&aggregate_params,raw_returns:&raw_returns,raw_params:&raw_params,reference_returns:&reference_returns,record_params:&record_params,record_returns:&record_returns,return_pointer,return_shapes:&return_shapes,inferred:infer_locals(f,&inference_signatures,records,&inference_shapes,&inference_records)?,records,record_declarations,record_bytes,aggregates,signatures:&signatures,parameter_shapes:&parameter_shapes,name:&f.name,result,variables:scope,references,mutable_reference_bindings:HashSet::new(),branch_reference_state:None,join_loan_identities:JoinLoanIdentities::default(),reborrows:HashMap::new(),heap_field_loans:HashMap::new(),aggregate_refs,reference_params:&reference_params,borrowing,heap_allocation_slots:std::rc::Rc::new(heap_allocation_slots),local_slots:std::rc::Rc::new(local_slots),aggregate_local_slots:std::rc::Rc::new(aggregate_local_slots),conditional_arm_slots:std::rc::Rc::new(conditional_arm_slots),aggregate_borrow_slots:std::rc::Rc::new(aggregate_borrow_slots),active_aggregate_borrow:None,reference_assignment_slots:std::rc::Rc::new(reference_assignment_slots),call_argument_slots:std::rc::Rc::new(call_argument_slots),call_aggregate_leaf_slots:std::rc::Rc::new(call_aggregate_leaf_slots),dynamic_projection_slots:std::rc::Rc::new(dynamic_projection_slots),active_dynamic_projection:None,diagnostic_totals:std::rc::Rc::new(std::cell::RefCell::new(ProvenanceDiagnosticTotals::default())),diagnostics_enabled:std::env::var_os("BLITZ_PROVENANCE_DIAGNOSTICS").is_some(),next_id,next_label:0,loops:Vec::new(),loop_reference_exits:Vec::new(),operations};
         let initial_continuation=l.tail_loan_uses.clone();let (terminated,_)=l.statements(&f.statements,false,false,&initial_continuation)?;
         if terminated {
             if f.tail.is_some() {return Err(format!("function '{}': unreachable tail expression",f.name));}
@@ -4143,6 +4237,82 @@ mod loop_loan_edge_tests {
                 }
             }
         }}
+    }
+
+    #[test]
+    fn conditional_box_drop_exactly_once_ir_trace() {
+        use super::Op;
+        use std::collections::{HashMap,HashSet};
+        // Execute the actual lowered ownership operations with instrumented
+        // allocation identities. Unlike a process exit code, this verifies
+        // that every executed allocation is freed exactly once on each path.
+        fn trace(source:&str,parameters:&[i64])->(usize,usize) {
+            let module=super::compile_source(source).unwrap();
+            let code=&module.procedures.iter().find(|p|p.name=="run").unwrap().operations;
+            let labels:HashMap<_,_>=code.iter().enumerate().filter_map(|(i,op)|
+                if let Op::Label{label}=op{Some((*label,i))}else{None}).collect();
+            let mut slots=HashMap::<usize,i64>::new();
+            let mut live=HashSet::<i64>::new();
+            let (mut allocations,mut frees,mut pc)=(0,0,0);
+            let mut ticks=0;
+            while pc<code.len(){
+                ticks+=1;assert!(ticks<5000,"nonterminating instrumented trace");
+                match &code[pc] {
+                    Op::Parameter{id,index}=>{slots.insert(*id,parameters[*index]);},
+                    Op::Constant{id,value}=>{slots.insert(*id,i64::from(*value));},
+                    Op::Copy{id,value}=>{let n=slots[value];slots.insert(*id,n);},
+                    Op::HeapAlloc{id,..}=>{
+                        allocations+=1;
+                        let pointer=1000+allocations as i64;
+                        assert!(live.insert(pointer));slots.insert(*id,pointer);
+                    },
+                    Op::HeapFree{pointer,..}=>{
+                        let address=slots[pointer];
+                        assert!(live.remove(&address),"double free or unknown heap owner {address}");
+                        frees+=1;
+                    },
+                    Op::BranchFalse{value,label} if slots[value]==0=>{pc=labels[label];},
+                    Op::Jump{label}=>{pc=labels[label];},
+                    Op::Return{..}=>break,
+                    Op::HeapStore{..}|Op::BranchFalse{..}|Op::Label{..}=>{},
+                    other=>panic!("unexpected instruction in Box accounting test: {other:?}"),
+                }
+                pc+=1;
+            }
+            assert!(live.is_empty(),"leaked heap allocations: {live:?}");
+            (allocations,frees)
+        }
+        let single="fn run(flag:bool)->i32{let a=Box::new(19i32);let b=Box::new(23i32);if flag{drop(a);}else{}42}";
+        for flag in [0,1]{assert_eq!(trace(single,&[flag]),(2,2));}
+        let nested="fn run(a:bool,b:bool)->i32{let x=Box::new(19i32);let y=Box::new(23i32);if a{if b{drop(x);}else{}}else{}42}";
+        for a in [0,1]{for b in [0,1]{assert_eq!(trace(nested,&[a,b]),(2,2));}}
+        let independent="fn run(a:bool,b:bool)->i32{let x=Box::new(19i32);let y=Box::new(23i32);if a{drop(x);}else{}if b{drop(y);}else{}42}";
+        for a in [0,1]{for b in [0,1]{assert_eq!(trace(independent,&[a,b]),(2,2));}}
+        let reassigned="fn run(flag:bool)->i32{let mut x=Box::new(19i32);if flag{drop(x);}else{}x=Box::new(42i32);42}";
+        for flag in [0,1]{assert_eq!(trace(reassigned,&[flag]),(2,2));}
+        let replaced_in_branch="fn run(flag:bool)->i32{let mut x=Box::new(19i32);if flag{drop(x);}else{x=Box::new(42i32);}42}";
+        assert_eq!(trace(replaced_in_branch,&[0]),(2,2));
+        assert_eq!(trace(replaced_in_branch,&[1]),(1,1));
+        let both="fn run(flag:bool)->i32{let x=Box::new(42i32);if flag{drop(x);}else{drop(x);}42}";
+        for flag in [0,1]{assert_eq!(trace(both,&[flag]),(1,1));}
+        let early="fn run(flag:bool)->i32{let x=Box::new(19i32);let y=Box::new(23i32);if flag{drop(x);return 42;}else{}42}";
+        for flag in [0,1]{assert_eq!(trace(early,&[flag]),(2,2));}
+
+    }
+
+    #[test]
+    fn conditional_box_ownership_in_loop_requires_path_join() {
+        let invalid="fn main()->i32{let mut n=0;while n<1{let b=Box::new(19i32);if n==0{drop(b);}else{}n+=1;let value=*b;}42}";
+        let error=super::compile_source(invalid).unwrap_err();
+        assert!(error.contains("conditional Box destruction across loop unsupported"),"{error}");
+    }
+
+    #[test]
+    fn conditional_box_drop_preserves_path_specific_ownership() {
+        let valid = "fn run(flag:bool)->i32{let b=Box::new(42i32);if flag {drop(b);}else{}42} fn main()->i32{run(true)}";
+        assert!(super::compile_source(valid).is_ok(), "valid single-arm Box consumption should compile");
+        let invalid = "fn run(flag:bool)->i32{let b=Box::new(42i32);if flag {drop(b);}else{}*b} fn main()->i32{run(true)}";
+        assert!(super::compile_source(invalid).is_err(), "possibly consumed Box cannot be dereferenced");
     }
 
     #[test]

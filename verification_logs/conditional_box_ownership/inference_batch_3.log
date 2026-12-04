@@ -1,0 +1,119 @@
+
+running 1 test
+test conditional_projected_region_keys_expire_at_last_use_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 159 filtered out; finished in 0.18s
+
+
+running 1 test
+test conditional_projected_return_cross_backend ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 159 filtered out; finished in 0.19s
+
+
+running 1 test
+test conditional_reborrow_of_named_scalar_references_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 159 filtered out; finished in 0.18s
+
+
+running 1 test
+test conditional_reference_return_regions_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 159 filtered out; finished in 0.22s
+
+
+running 1 test
+test conditional_same_storage_aggregate_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 159 filtered out; finished in 0.10s
+
+
+running 1 test
+test conditional_scalar_reference_identity_native_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 159 filtered out; finished in 0.09s
+
+
+running 1 test
+test conditional_static_scalar_returns_cross_backend ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 159 filtered out; finished in 0.00s
+
+
+running 1 test
+test contextual_inference_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 159 filtered out; finished in 0.42s
+
+
+running 1 test
+test contextual_ranges_and_conflicts ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 159 filtered out; finished in 0.00s
+
+
+running 1 test
+test direct_borrowed_reference_call_dereference_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 159 filtered out; finished in 0.26s
+
+
+running 1 test
+test direct_return_leaf_preserves_signature_borrow ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 159 filtered out; finished in 0.10s
+
+
+running 1 test
+test direct_static_reference_call_dereference_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 159 filtered out; finished in 0.08s
+
+
+running 1 test
+test dynamic_aggregate_reference_index_native_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 159 filtered out; finished in 0.58s
+
+
+running 1 test
+test explicit_and_repeated_arrays ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 159 filtered out; finished in 0.41s
+
+
+running 1 test
+test explicit_lifetimes_and_projected_return_provenance ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 159 filtered out; finished in 1.43s
+
+
+running 1 test
+test finite_ownership_join_native_and_rustc ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 159 filtered out; finished in 0.16s
+
+
+running 1 test
+test float_constant_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 159 filtered out; finished in 0.09s
+
+
+running 1 test
+test heap_allocation_foundations ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 159 filtered out; finished in 0.09s
+
+
+running 1 test
+test heap_allocation_site_repeats_distinct_dynamic_instances_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 159 filtered out; finished in 0.08s
+
+
+running 1 test
+test heap_return_site_multiple_live_owner_scaling_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 159 filtered out; finished in 0.25s

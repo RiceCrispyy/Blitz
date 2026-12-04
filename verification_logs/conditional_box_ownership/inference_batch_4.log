@@ -1,0 +1,132 @@
+
+running 1 test
+test heap_return_site_two_live_owners_cross_backend_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 159 filtered out; finished in 0.10s
+
+
+running 1 test
+test isize_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 159 filtered out; finished in 0.09s
+
+
+running 1 test
+test later_scalar_constraints ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 159 filtered out; finished in 0.44s
+
+
+running 1 test
+test lexical_scalar_reborrowing_and_disjoint_fields ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 159 filtered out; finished in 0.09s
+
+
+running 1 test
+test local_raw_pointers ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 159 filtered out; finished in 0.08s
+
+
+running 1 test
+test local_scalar_references ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 159 filtered out; finished in 0.08s
+
+
+running 1 test
+error[E0506]: cannot assign to `x` because it is borrowed
+ --> /tmp/blitz-loop-origin-union-453220-0/invalid.rs:3:9
+  |
+1 | fn run()->i32 {let mut x=19;let y=23;let a=&x;let b=&y;
+  |                                            -- `x` is borrowed here
+2 |         let mut i=0;while i<2 {let selected=if i==0 {a}else{b};
+  |                                                      - borrow later used here
+3 |         x+=1;let seen=*selected;i+=1;}x}
+  |         ^^^^ `x` is assigned to here but it was already borrowed
+
+error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0506`.
+test loop_carried_conditional_reference_origins_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 159 filtered out; finished in 0.12s
+
+
+running 1 test
+test loop_carried_reference_reassignment_frontend_boundary_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 159 filtered out; finished in 0.09s
+
+
+running 1 test
+test loop_distinct_signature_parents_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 159 filtered out; finished in 0.13s
+
+
+running 1 test
+test loop_header_signature_conflicts_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 159 filtered out; finished in 0.12s
+
+
+running 1 test
+test loop_iteration_local_reference_escape_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 159 filtered out; finished in 0.07s
+
+
+running 1 test
+test loop_join_deref_reborrow_assignment_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 159 filtered out; finished in 0.11s
+
+
+running 1 test
+test loop_join_deref_reborrow_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 159 filtered out; finished in 0.11s
+
+
+running 1 test
+test loop_join_direct_deref_return_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 159 filtered out; finished in 0.11s
+
+
+running 1 test
+test loop_join_multi_direct_deref_return_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 159 filtered out; finished in 0.11s
+
+
+running 1 test
+test loop_join_multi_returned_reference_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 159 filtered out; finished in 0.11s
+
+
+running 1 test
+test loop_join_returned_reference_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 159 filtered out; finished in 0.11s
+
+
+running 1 test
+test loop_local_projected_borrow_expires_before_next_iteration_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 159 filtered out; finished in 0.09s
+
+
+running 1 test
+test loop_mutable_reference_rebinding_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 159 filtered out; finished in 0.17s
+
+
+running 1 test
+test loop_path_reference_origin_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 159 filtered out; finished in 0.08s
