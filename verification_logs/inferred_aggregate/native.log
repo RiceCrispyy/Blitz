@@ -1,0 +1,30 @@
+   Compiling blitz v0.4.47 (/mnt/data/recovery/repo)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.61s
+     Running tests/native.rs (target/debug/deps/native-2014db09fb787394)
+
+running 22 tests
+test ascending_array_layout ... ok
+test compact_stack_slots_and_indexed_access ... ok
+test conditional_execution_and_boolean_calls ... ok
+test aggregate_errors ... ok
+test conditional_type_errors ... ok
+test conditional_static_reference_provenance ... ok
+test conditional_statement_blocks ... ok
+test independent_machine_code_execution ... ok
+test indexed_bounds_and_field_errors ... ok
+test invalid_source_is_rejected ... ok
+test indexed_write_errors ... ok
+test loop_transfers ... ok
+test memory_backed_arrays_and_mutable_fields ... ok
+test mutable_array_writes ... ok
+test no_main_rejected_for_executable ... ok
+test native_real_elf_and_relocation ... ok
+test mutable_loop_errors ... ok
+test register_allocation_pressure_and_abi ... ok
+test scalarized_aggregates ... ok
+test mutable_loops_and_scope ... ok
+test static_executable_without_external_tools ... ok
+test short_circuit_logic ... ok
+
+test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+

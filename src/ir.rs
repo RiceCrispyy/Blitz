@@ -285,6 +285,49 @@ fn visit_local_declarations(stmts: &[Stmt], visit: &mut impl FnMut(&Stmt)) {
     }
 }
 
+// Determine unannotated aggregate borrow widths from preceding lexical
+// declarations. Branches and loops get independent shadowing environments;
+// this pass records only a width, never a physical or semantic loan identity.
+fn inferred_aggregate_borrow_widths(
+    stmts: &[Stmt],
+    records: &HashMap<String,HashMap<String,Type>>,
+    widths: &mut HashMap<usize,usize>,
+    visible: &mut HashMap<String,usize>,
+) {
+    for stmt in stmts {
+        match stmt {
+            Stmt::Let(name, annotation, expr) | Stmt::LetMut(name, annotation, expr) => {
+                if annotation.is_none() {
+                    if let Expr::Borrow(target, _) = expr {
+                        if let Some(count) = visible.get(target) {
+                            widths.insert(stmt as *const Stmt as usize, *count);
+                        }
+                    }
+                }
+                let count = match expr {
+                    Expr::Record(record, _) => records.get(record).map(|f|f.len()),
+                    Expr::Array(..) | Expr::Repeat(..) => array_shape(expr).ok().and_then(|shape|
+                        shape.iter().try_fold(1usize, |a,b|a.checked_mul(*b))),
+                    Expr::Name(other) => visible.get(other).copied(),
+                    _ => annotation.as_deref().and_then(|ty|
+                        records.get(ty).map(|f|f.len()).or_else(||
+                            array_annotation(ty).ok().and_then(|(_,shape)|
+                                shape.iter().try_fold(1usize, |a,b|a.checked_mul(*b))))),
+                };
+                if let Some(count)=count { visible.insert(name.clone(),count); }
+                else { visible.remove(name); }
+            }
+            Stmt::If(_, yes, no) => {
+                inferred_aggregate_borrow_widths(yes,records,widths,&mut visible.clone());
+                inferred_aggregate_borrow_widths(no,records,widths,&mut visible.clone());
+            }
+            Stmt::While(_, body) =>
+                inferred_aggregate_borrow_widths(body,records,widths,&mut visible.clone()),
+            _ => {}
+        }
+    }
+}
+
 fn has_borrows(stmts:&[Stmt])->bool {
     // Conditional reference arms create loans even though the outer
     // initializer is Expr::If rather than Expr::Borrow. Reserve the lexical
@@ -2954,6 +2997,8 @@ fn lower_records(functions:&[Function],records:&HashMap<String,HashMap<String,Ty
         let return_pointer=if return_shapes[&f.name].is_empty()&&!record_returns.contains_key(&f.name)&&!aggregate_returns.contains_key(&f.name){None}else{let id=physical.len();physical.push(Type::Usize);operations.push(Op::Parameter{id,index:id});Some(id)};
         let static_aggregate_bindings:HashSet<String>=f.params.iter().enumerate().filter(|(i,_)|static_params.contains(&(f.name.clone(),*i))&&aggregate_params[&f.name][*i].is_some()).map(|(_,p)|p.0.clone()).collect();
         let projection_return_origin=reference_returns.get(&f.name).map(|v|region_origins.get(&f.name).cloned().unwrap_or_else(||vec![v.2])).unwrap_or_default().into_iter().filter(|i|aggregate_params[&f.name][*i].is_some()).map(|i|f.params[i].0.clone()).collect();let scalar_return_origin=reference_returns.get(&f.name).map(|v|region_origins.get(&f.name).cloned().unwrap_or_else(||vec![v.2])).unwrap_or_default().into_iter().filter_map(|i|references.get(&if raw_returns.contains(&f.name){format!("$raw${}",f.params[i].0)}else{f.params[i].0.clone()}).map(|r|r.0)).collect();let box_slots=boxes.iter().filter_map(|(n,v)|v.map(|b|(n.clone(),b))).collect();let mut tail_loan_uses=HashSet::new();if let Some(e)=&f.tail{loan_expr(e,&mut tail_loan_uses);}let borrowing=aggregate_params.values().any(|v|v.iter().any(Option::is_some))||reference_params.values().any(|v|v.iter().any(Option::is_some))||has_borrows(&f.statements);
+        let mut inferred_borrow_widths=HashMap::new();
+        inferred_aggregate_borrow_widths(&f.statements,records,&mut inferred_borrow_widths,&mut HashMap::new());
         let mut local_slots=HashMap::new();let mut aggregate_local_slots=HashMap::new();
         let mut conditional_arm_slots=HashMap::new();let mut aggregate_borrow_slots=HashMap::new();let mut next_id=physical.len();
         if borrowing {visit_local_declarations(&f.statements,&mut |stmt| {
@@ -2965,20 +3010,18 @@ fn lower_records(functions:&[Function],records:&HashMap<String,HashMap<String,Ty
                     conditional_arm_slots.insert(key,(next_id,next_id+1));next_id+=2;
                 }
             }
-            // Reserve pointer identities for annotated record/array reference
-            // declarations before unrelated initializer temporaries are emitted.
-            // Unannotated and dynamically shaped references retain the existing
-            // conservative lowering path until their lexical shapes are known.
+            // Reserve one pointer per leaf for both annotated and inferable
+            // unannotated aggregate borrows. Only declaration shape determines
+            // lexical reservation; evaluated temporary IDs cannot affect it.
             if matches!(expr,Expr::Borrow(..)) {
-                if let Some(t)=annotation {
-                    if let Ok(Some((inner,_)))=aggregate_reference(t,records) {
-                        let count=if let Some(fields)=records.get(&inner){Some(fields.len())}
-                            else{array_annotation(&inner).ok().and_then(|(_,shape)|shape.iter().try_fold(1usize,|a,b|a.checked_mul(*b)))};
-                        if let Some(count)=count.filter(|n|*n>0 && *n<=256){
-                            aggregate_borrow_slots.insert(key,(next_id..next_id+count).collect());
-                            next_id+=count;
-                        }
-                    }
+                let annotated=annotation.and_then(|t|aggregate_reference(t,records).ok().flatten())
+                    .and_then(|(inner,_)|if let Some(fields)=records.get(&inner){Some(fields.len())}
+                        else{array_annotation(&inner).ok().and_then(|(_,shape)|
+                            shape.iter().try_fold(1usize,|a,b|a.checked_mul(*b)))});
+                let count=annotated.or_else(||inferred_borrow_widths.get(&key).copied());
+                if let Some(count)=count.filter(|n|*n>0 && *n<=256) {
+                    aggregate_borrow_slots.insert(key,(next_id..next_id+count).collect());
+                    next_id+=count;
                 }
             }
             // Preallocate known aggregate leaves without changing their physical layout.
@@ -4131,6 +4174,39 @@ mod replay_storage_identity_regression {
         let b=sites("let padding=1+2+3;");
         assert!(!a.is_empty(),"expected reference-producing addresses");
         assert_eq!(a,b,"projected reborrow ancestry changed under unrelated temporary allocation");
+    }
+
+    #[test]
+    fn inferred_aggregate_borrow_sites_ignore_temporary_order() {
+        fn addresses(prefix:&str)->Vec<(usize,usize)> {
+            let source=format!("struct Pair{{a:i32,b:i32}} fn main()->i32{{{prefix}let p=Pair{{a:19,b:23}};let q=Pair{{a:1,b:2}};let a=&p;let b=&q;a.a+b.b}}");
+            let module=super::compile_source(&source).expect("inferred record borrow should compile");
+            module.procedures[0].operations.iter().filter_map(|op|match op {
+                super::Op::Address{id,base}=>Some((*id,*base)),_=>None
+            }).collect()
+        }
+        let first=addresses("let padding=1;");
+        let second=addresses("let padding=1+2+3;");
+        assert_eq!(first.len(),4,"two inferred record loans create four leaves");
+        assert_eq!(first,second,"inferred aggregate leaf pointer identities depend on unrelated temporaries");
+        assert_eq!(first.iter().map(|(id,_)|*id).collect::<std::collections::HashSet<_>>().len(),4);
+    }
+
+    #[test]
+    fn inferred_array_and_shadowed_aggregate_borrows_keep_lexical_ids() {
+        fn addresses(prefix:&str)->Vec<(usize,usize)> {
+            let source=format!("struct Pair{{a:i32,b:i32}} fn main()->i32{{{prefix}let a=[19i32,23];let root=&a;if true {{let a=[2i32,3];let inner=&a;let v=inner[0];}}let p=Pair{{a:1,b:2}};let borrowed=&p;root[0]+borrowed.b}}");
+            let module=super::compile_source(&source).expect("inferred array and shadowed aggregate loans");
+            module.procedures[0].operations.iter().filter_map(|op|match op {
+                super::Op::Address{id,base}=>Some((*id,*base)),_=>None
+            }).collect()
+        }
+        let a=addresses("let padding=1;");
+        let b=addresses("let padding=1+2+3;");
+        assert_eq!(a.len(),6,"three independent two-leaf borrows");
+        assert_eq!(a,b,"inferred array and shadowed aggregate borrow IDs changed");
+        assert_eq!(a.iter().map(|(id,_)|*id).collect::<std::collections::HashSet<_>>().len(),6);
+        assert_eq!(a.iter().map(|(_,base)|*base).collect::<std::collections::HashSet<_>>().len(),6);
     }
 
     #[test]

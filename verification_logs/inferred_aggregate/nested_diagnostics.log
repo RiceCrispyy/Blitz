@@ -1,0 +1,50 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+running 1 test
+blitz provenance loop=2 pass=1 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=2
+blitz provenance loop=2 pass=2 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=1
+blitz provenance loop=2 pass=3 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=0
+blitz provenance loop=0 pass=1 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=3
+blitz provenance loop=2 pass=1 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=0
+blitz provenance loop=0 pass=2 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=0
+nested projected loop "j+=1;", valid=true: 4.349546ms
+blitz provenance loop=2 pass=1 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=2
+blitz provenance loop=2 pass=2 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=1
+blitz provenance loop=2 pass=3 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=0
+blitz provenance loop=0 pass=1 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=3
+blitz provenance loop=2 pass=1 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=0
+blitz provenance loop=0 pass=2 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=0
+nested projected loop "j+=1;", valid=false: 3.370296ms
+blitz provenance loop=2 pass=1 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=2
+blitz provenance loop=2 pass=2 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=1
+blitz provenance loop=2 pass=3 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=0
+blitz provenance loop=0 pass=1 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=3
+blitz provenance loop=2 pass=1 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=0
+blitz provenance loop=0 pass=2 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=0
+nested projected loop "j+=1;continue;", valid=true: 3.410937ms
+blitz provenance loop=2 pass=1 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=2
+blitz provenance loop=2 pass=2 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=1
+blitz provenance loop=2 pass=3 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=0
+blitz provenance loop=0 pass=1 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=3
+blitz provenance loop=2 pass=1 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=0
+blitz provenance loop=0 pass=2 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=0
+nested projected loop "j+=1;continue;", valid=false: 4.466382ms
+blitz provenance loop=2 pass=1 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=0
+blitz provenance loop=0 pass=1 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=2
+blitz provenance loop=2 pass=1 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=0
+blitz provenance loop=0 pass=2 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=1
+blitz provenance loop=2 pass=1 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=0
+blitz provenance loop=0 pass=3 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=0
+nested projected loop "break;", valid=true: 3.854917ms
+blitz provenance loop=2 pass=1 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=0
+blitz provenance loop=0 pass=1 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=2
+blitz provenance loop=2 pass=1 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=0
+blitz provenance loop=0 pass=2 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=1
+blitz provenance loop=2 pass=1 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=0
+blitz provenance loop=0 pass=3 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=0
+nested projected loop "break;", valid=false: 3.316494ms
+test canonical_nested_projected_loop_edges_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 144 filtered out; finished in 0.51s
+
