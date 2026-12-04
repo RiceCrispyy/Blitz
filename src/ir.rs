@@ -674,6 +674,9 @@ fn loop_predecessor_origins(
     }
     let mut seen=HashSet::new();
     origins.retain(|origin|seen.insert(origin.clone()));
+    // Keep the primary origin first (assignment forwarding relies on it),
+    // but canonicalize the remaining complete tuples, not synthetic key names.
+    origins[1..].sort_unstable();
     Ok(origins)
 }
 
@@ -745,6 +748,8 @@ fn loop_reference_origin_edges(
     for (is_break,state) in edges {
         if *is_break{add(&mut result.exit,name,slot,ty,writable,state)?;}
     }
+    result.header[1..].sort_unstable();
+    result.exit[1..].sort_unstable();
     Ok(result)
 }
 
@@ -3061,7 +3066,7 @@ mod loop_loan_edge_tests {
         for reverse in [false,true] {
             let mut refs=HashMap::new();
             refs.insert("carried".to_owned(),(5,Type::I32,false,11));
-            let mut variants=vec![("z",31,24),("a",13,8),("m",19,16)];
+            let mut variants=vec![("a",31,24),("z",13,8),("m",19,16)];
             if reverse {variants.reverse();}
             let mut offsets=HashMap::new();
             for (suffix,origin,offset) in variants {

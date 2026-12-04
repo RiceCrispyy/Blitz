@@ -1,8 +1,11 @@
 //! Compare the independent backend with rustc on shared scalar Rust syntax.
 #![cfg(all(target_os="linux",target_arch="x86_64"))]
 use std::{fs,process::Command};
+// Serialize executable writes and launches to avoid inherited writable descriptors.
+static EXECUTION: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[test]
 fn shared_rust_semantics() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let dir=std::env::temp_dir().join(format!("blitz-differential-{}",std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let rustc=std::env::var_os("RUSTC").unwrap_or_else(||"rustc".into());
@@ -38,6 +41,7 @@ fn shared_rust_semantics() {
 /// Link a test-only C harness to Blitz's independently emitted ELF object.
 #[test]
 fn full_width_rust_semantics() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let dir=std::env::temp_dir().join(format!("blitz-full-width-{}",std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let rustc=std::env::var_os("RUSTC").unwrap_or_else(||"rustc".into());
@@ -89,6 +93,7 @@ fn full_width_rust_semantics() {
 
 #[test]
 fn signed_wide_x86_matches_rustc() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let dir=std::env::temp_dir().join(format!("blitz-i64-{}",std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let source="fn helper(a:i64,b:i32,c:i64,d:i32,e:i64,f:i64)->i64{a+c+e+f} fn answer(x:i64)->i64{let mut y=x*4294967296i64; if x<0i64 {y=y/3i64;} else {y=y%99999999999i64;} helper(y,1,-7i64,2,4294967296i64,3i64)}";
@@ -105,6 +110,7 @@ fn signed_wide_x86_matches_rustc() {
 
 #[test]
 fn unsigned_x86_matches_rustc() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let dir=std::env::temp_dir().join(format!("blitz-unsigned-{}",std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     for (ty,cty,max) in [("u32","uint32_t",u32::MAX as u64),("u64","uint64_t",u64::MAX),("usize","size_t",u64::MAX)] {
@@ -123,6 +129,7 @@ fn unsigned_x86_matches_rustc() {
 
 #[test]
 fn dynamic_usize_arrays_match_rustc() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let dir=std::env::temp_dir().join(format!("blitz-index-{}",std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let src=dir.join("case.rs");let native=dir.join("native");let reference=dir.join("reference");
@@ -159,6 +166,7 @@ fn dynamic_usize_arrays_match_rustc() {
 
 #[test]
 fn bitwise_matches_rustc() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let dir=std::env::temp_dir().join(format!("blitz-bitwise-{}",std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let src=dir.join("case.rs");let native=dir.join("native");let reference=dir.join("reference");
@@ -184,6 +192,7 @@ fn bitwise_matches_rustc() {
 
 #[test]
 fn shifts_match_rustc_and_trap_invalid_counts() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let dir=std::env::temp_dir().join(format!("blitz-shifts-{}",std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let src=dir.join("case.rs");let native=dir.join("native");let reference=dir.join("reference");

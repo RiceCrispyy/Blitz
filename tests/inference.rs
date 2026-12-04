@@ -2769,7 +2769,7 @@ fn nested_loop_projected_forwarding_x86() {
 fn loop_iteration_local_reference_escape_x86() {
     let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let dir=isolated_dir("blitz-loop-local-escape");
-    for body in ["let local=42i32;r=&local;i+=1;", "let local=42i32;r=&local;break;"] {
+    for body in ["let local=42i32;r=&local;i+=1;", "let local=42i32;r=&local;break;", "let local=42i32;r=&local;i+=1;continue;", "let local=42i32;let mut j=0i32;while j<1 {r=&local;j+=1;}i+=1;"] {
         let source=format!("fn run()->i32 {{let outer=7i32;let mut r=&outer;let mut i=0i32;while i<1 {{{body}}} *r}}");
         assert!(ir::compile_source(&format!("{source} fn main()->i32 {{run()}}")).is_err());
         let reference=dir.join("reference.rs");
