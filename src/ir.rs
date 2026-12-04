@@ -1827,7 +1827,7 @@ impl Lowerer<'_> {
                             if self.static_returns.contains_key(callee){let inputs=self.call_inputs(callee,args)?;let pointer=self.assign();self.operations.push(Op::Call{id:Some(pointer),name:callee.clone(),args:inputs});self.references.insert(name.clone(),(pointer,t,false,STATIC_ORIGIN));continue;}
                             if let Some(origins)=self.region_origins.get(callee).cloned(){
                                 // Keep every possible origin borrowed for the lifetime of the result.
-                                let mut bases=Vec::new();let mut parents=Vec::new();
+                                let mut bases=Vec::new();let mut parents=Vec::new();let mut alternatives=Vec::new();
                                 for i in origins {
                                     if self.aggregate_params[callee][i].is_some(){
                                         match args.get(i).ok_or("missing aggregate region argument")? {
@@ -1846,21 +1846,33 @@ impl Lowerer<'_> {
                                     match args.get(i).ok_or("missing region argument")? {
                                         Expr::Borrow(target,writable)=>{
                                             if *writable!=m{return Err("region union argument mismatch".into());}
-                                            let (base,actual)=if let Some((_,actual,base,_))=self.heap_field_borrow(target,*writable)?{(base,actual)}
-                                            else if let Some((parent,_,actual,base))=self.projected_reborrow(target,*writable)?{parents.push(parent);(base,actual)}
+                                            let mut offset=None;
+                                            let (base,actual)=if let Some((_,actual,base,field_offset))=self.heap_field_borrow(target,*writable)?{offset=Some(field_offset);(base,actual)}
+                                            else if let Some((parent,_,actual,base))=self.projected_reborrow(target,*writable)?{parents.push(parent.clone());(base,actual)}
                                             else{let (base,actual,_,_)=self.scalar_borrow_place(target)?;(base,actual)};
-                                            if actual!=t{return Err("region union argument mismatch".into());}bases.push(base);
+                                            if actual!=t{return Err("region union argument mismatch".into());}alternatives.push((base,None,offset));
                                         },
                                         Expr::Name(parent)=>{
-                                            let (_,actual,writable,base)=self.references.get(parent).copied().ok_or("expected named reference argument")?;
+                                            let (slot,actual,writable,_base)=self.references.get(parent).copied().ok_or("expected named reference argument")?;
                                             if actual!=t||(m&&!writable){return Err("region union argument mismatch".into());}
-                                            bases.push(base);parents.push(parent.clone());
+                                            for (origin,_,offset) in loop_predecessor_origins(parent,slot,actual,writable,&self.references,&self.reborrows,&self.heap_field_loans)? {alternatives.push((origin,Some((parent.clone(),m)),offset));}
                                         },
                                         _=>return Err("unsupported region union argument".into()),
                                     }
                                 }
                                 let inputs=self.call_inputs(callee,args)?;let pointer=self.assign();self.operations.push(Op::Call{id:Some(pointer),name:callee.clone(),args:inputs});
-                                self.references.insert(name.clone(),(pointer,t,m,bases.first().copied().unwrap_or(pointer)));for base in bases{self.references.insert(format!("$aggregate${name}${base}"),(pointer,t,m,base));}
+                                alternatives.extend(bases.into_iter().map(|base|(base,None,None)));
+                                if alternatives.is_empty(){alternatives.push((pointer,None,None));}
+                                let (base,parent,offset)=alternatives[0].clone();
+                                self.references.insert(name.clone(),(pointer,t,m,base));
+                                if let Some(parent)=parent{self.reborrows.insert(name.clone(),parent);}
+                                if let Some(offset)=offset{self.heap_field_loans.insert(name.clone(),offset);}
+                                for (i,(base,parent,offset)) in alternatives.into_iter().enumerate(){
+                                    let key=format!("$aggregate${name}$union{i}");let region=format!("$region${name}$union{i}");
+                                    self.references.insert(key.clone(),(pointer,t,m,base));
+                                    if let Some(parent)=parent{self.reborrows.insert(region.clone(),parent);}
+                                    if let Some(offset)=offset{self.heap_field_loans.insert(key,offset);self.heap_field_loans.insert(region,offset);}
+                                }
                                 for (i,parent) in parents.into_iter().enumerate(){self.reborrows.insert(format!("$region${name}${i}"),(parent,m));}continue;
                             }
                             let source=args.get(index).ok_or("missing reference argument")?;
