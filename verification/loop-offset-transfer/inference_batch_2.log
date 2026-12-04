@@ -1,0 +1,140 @@
+RUN loop_mutable_reference_rebinding_x86
+
+running 1 test
+test loop_mutable_reference_rebinding_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.16s
+
+RUN loop_path_reference_origin_x86
+
+running 1 test
+test loop_path_reference_origin_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.08s
+
+RUN loop_reassignment_preserves_conditional_source_origins_x86
+
+running 1 test
+test loop_reassignment_preserves_conditional_source_origins_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.10s
+
+RUN loop_terminal_reference_rebinding_edges_x86
+
+running 1 test
+test loop_terminal_reference_rebinding_edges_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.12s
+
+RUN mixed_region_origins
+
+running 1 test
+test mixed_region_origins ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.62s
+
+RUN module_constants_execution
+
+running 1 test
+test module_constants_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.36s
+
+RUN module_float_constants_execution
+
+running 1 test
+test module_float_constants_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.08s
+
+RUN module_static_parameter_provenance
+
+running 1 test
+test module_static_parameter_provenance ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.67s
+
+RUN module_static_storage_execution
+
+running 1 test
+test module_static_storage_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.48s
+
+RUN module_wide_constants_execution
+
+running 1 test
+test module_wide_constants_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.08s
+
+RUN multidimensional_arrays
+
+running 1 test
+test multidimensional_arrays ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.46s
+
+RUN mutable_shared_reference_binding_reassignment_x86
+
+running 1 test
+test mutable_shared_reference_binding_reassignment_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.08s
+
+RUN narrow_integer_edges
+
+running 1 test
+test narrow_integer_edges ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.00s
+
+RUN narrow_integer_execution
+
+running 1 test
+test narrow_integer_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.33s
+
+RUN nested_conditional_named_projected_borrow_x86
+
+running 1 test
+test nested_conditional_named_projected_borrow_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.32s
+
+RUN nested_local_record_assignment_x86
+
+running 1 test
+test nested_local_record_assignment_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.08s
+
+RUN nested_local_record_literal_x86
+
+running 1 test
+test nested_local_record_literal_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.08s
+
+RUN nested_projected_conditional_alias_expires_after_last_use_x86
+
+running 1 test
+test nested_projected_conditional_alias_expires_after_last_use_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.26s
+
+RUN nested_static_record_projection_x86
+
+running 1 test
+test nested_static_record_projection_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.08s
+
+RUN nested_terminating_aggregate_borrow_paths_x86
+
+running 1 test
+test nested_terminating_aggregate_borrow_paths_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.25s
+

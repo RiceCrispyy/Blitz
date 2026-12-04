@@ -224,3 +224,7 @@ Replace conservative loop-header summary with explicit fixed-point transfer func
 
 ### 2026-12-03 — missing loop-edge binding guard (unverified)
 Production `src/ir.rs` now rejects a reachable loop predecessor that lacks an expected header-visible mutable reference binding rather than dropping that predecessor's loan origins. A unit regression covers preheader, fallthrough, continue and break states. `git diff --check` passed. The attempt to run `cargo test --locked --offline --lib loop_join_rejects_missing_carried_binding_on_each_reachable_edge` failed with `cargo: command not found` (exit 127). Full regressions and release compilation are pending; do not promote the compiler version or call this release verified.
+
+## After verified loop projection transfer
+
+Complete reference-value dataflow fixed-point transfer for multiple loop backedges with branch-specific origin replacement/expiration and nested projected aggregate aliases. Retain the loop-terminal-edge snapshot protection and per-alternative offset metadata. Add positive and negative native x86-64 comparisons against rustc and only promote release metadata after the full release gate.

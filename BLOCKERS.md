@@ -207,3 +207,7 @@ Storage-slot consistency and projected alternative offsets are verified at joins
 
 ### 2026-12-03 — missing loop-edge binding guard (unverified)
 Production `src/ir.rs` now rejects a reachable loop predecessor that lacks an expected header-visible mutable reference binding rather than dropping that predecessor's loan origins. A unit regression covers preheader, fallthrough, continue and break states. `git diff --check` passed. The attempt to run `cargo test --locked --offline --lib loop_join_rejects_missing_carried_binding_on_each_reachable_edge` failed with `cargo: command not found` (exit 127). Full regressions and release compilation are pending; do not promote the compiler version or call this release verified.
+
+## Loop reference analysis (latest checkpoint)
+
+The previously unverified `fe0f9cb` missing-predecessor guard caused a valid terminal `break`/`continue` reference-rebinding test to fail. This is now repaired without weakening that guard, and the full regression suite passes. The locally archived toolchain can be restored from Rust/Cargo 1.85.1 installer tarballs; toolchain absence is no longer a blocker in this environment. Exact path-sensitive fixed-point loan expiration and Windows native execution are still unverified.

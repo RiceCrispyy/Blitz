@@ -1,0 +1,140 @@
+RUN region_union_mutable_reborrow_forwarding
+
+running 1 test
+test region_union_mutable_reborrow_forwarding ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.27s
+
+RUN repeatedly_joined_projected_aliases_keep_unique_origins_x86
+
+running 1 test
+test repeatedly_joined_projected_aliases_keep_unique_origins_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.18s
+
+RUN repr_c_boxed_record_byte_addressed_x86
+
+running 1 test
+test repr_c_boxed_record_byte_addressed_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.09s
+
+RUN repr_c_boxed_whole_record_reference_bundle_x86
+
+running 1 test
+test repr_c_boxed_whole_record_reference_bundle_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.19s
+
+RUN repr_c_nested_record_x86_regression
+
+running 1 test
+test repr_c_nested_record_x86_regression ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.13s
+
+RUN repr_c_nested_returned_field_region_x86
+
+running 1 test
+test repr_c_nested_returned_field_region_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.10s
+
+RUN repr_c_packed_scalar_mutable_call_stores_x86
+
+running 1 test
+test repr_c_packed_scalar_mutable_call_stores_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.10s
+
+RUN runtime_float_casts
+
+running 1 test
+test runtime_float_casts ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.10s
+
+RUN runtime_float_execution
+
+running 1 test
+test runtime_float_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.10s
+
+RUN runtime_float_remainder_and_inference
+
+running 1 test
+test runtime_float_remainder_and_inference ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.11s
+
+RUN runtime_wide_execution
+
+running 1 test
+test runtime_wide_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.14s
+
+RUN scalar_last_use_loan_expiration
+
+running 1 test
+test scalar_last_use_loan_expiration ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.73s
+
+RUN shared_regions_and_outlives_constraints
+
+running 1 test
+test shared_regions_and_outlives_constraints ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 1.68s
+
+RUN sized_heap_and_packed_scalar_storage
+
+running 1 test
+test sized_heap_and_packed_scalar_storage ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.11s
+
+RUN stack_arguments_execution
+
+running 1 test
+test stack_arguments_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 1.03s
+
+RUN static_aggregate_parameters_execution
+
+running 1 test
+test static_aggregate_parameters_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.45s
+
+RUN static_aggregate_return_execution
+
+running 1 test
+test static_aggregate_return_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.54s
+
+RUN static_aggregate_storage_execution
+
+running 1 test
+test static_aggregate_storage_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.57s
+
+RUN static_direct_reads_use_persistent_storage
+
+running 1 test
+test static_direct_reads_use_persistent_storage ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.00s
+
+RUN static_pages_are_read_only_in_arm_guest
+
+running 1 test
+test static_pages_are_read_only_in_arm_guest ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 105 filtered out; finished in 0.00s
+

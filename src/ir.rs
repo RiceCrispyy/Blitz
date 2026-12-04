@@ -649,6 +649,30 @@ fn loop_reference_origin_edges(
     Ok(result)
 }
 
+
+// Reify a loop-join alternative without losing a projected field's byte
+// offset. These alternatives become predecessors of enclosing loop joins;
+// recording the offset on the synthetic key is necessary for later range-
+// aware conflict checks and for nested joins to retain the same provenance.
+fn retain_loop_join_alternatives(
+    name:&str, start:usize, slot:usize, ty:Type, writable:bool,
+    origins:Vec<(usize,Option<(String,bool)>,Option<usize>)>,
+    refs:&mut HashMap<String,(usize,Type,bool,usize)>,
+    parents:&mut HashMap<String,(String,bool)>,
+    offsets:&mut HashMap<String,usize>,
+) {
+    for (index,(origin,parent,offset)) in origins.into_iter().enumerate() {
+        let alternative=format!("$aggregate${name}$loop{start}_{index}");
+        let region=format!("$region${name}$loop{start}_{index}");
+        refs.insert(alternative.clone(),(slot,ty,writable,origin));
+        if let Some(parent)=parent {parents.insert(region.clone(),parent);}
+        if let Some(offset)=offset {
+            offsets.insert(alternative,offset);
+            offsets.insert(region,offset);
+        }
+    }
+}
+
 impl Lowerer<'_> {
     // Expire ordinary reference loans at statement boundaries. Outer loans remain
     // live inside nested control flow; raw aliases stay lexical. Aggregate loans follow their owning binding.
@@ -1955,14 +1979,19 @@ impl Lowerer<'_> {
                     let mut after=continuation.clone();
                     for (name,&last) in &last_use {if last>index {after.insert(name.clone());}}
                     let yes_effects=loan_branch_effects(yes);
-                    let yes_after=if yes_effects.reaches_continuation {after.clone()} else {HashSet::new()};
+                    // A terminating branch inside a loop may reach `break` or
+                    // `continue`. Its edge snapshot must retain outer
+                    // reference bindings used by the loop header or exit.
+                    // Only an ordinary non-loop terminal arm may discard the
+                    // enclosing continuation at this point.
+                    let yes_after=if yes_effects.reaches_continuation || !self.loops.is_empty() {after.clone()} else {HashSet::new()};
                     let (yes_ends,yes_boxes)=self.statements(yes,true,allow_merge,&yes_after)?;
                     let yes_references=self.branch_reference_state.take();
                     self.variables=scope.clone();self.aggregates=aggregates.clone();
                     if !yes_ends{self.operations.push(Op::Jump{label:end});}
                     self.operations.push(Op::Label{label:otherwise});
                     let no_effects=loan_branch_effects(no);
-                    let no_after=if no_effects.reaches_continuation {after.clone()} else {HashSet::new()};
+                    let no_after=if no_effects.reaches_continuation || !self.loops.is_empty() {after.clone()} else {HashSet::new()};
                     let (no_ends,no_boxes)=self.statements(no,true,allow_merge,&no_after)?;
                     let no_references=self.branch_reference_state.take();
                     {
@@ -2068,12 +2097,10 @@ impl Lowerer<'_> {
                             if shared_offset.is_some()&&origins.iter().all(|o|o.2==shared_offset){
                                 self.heap_field_loans.insert(name.clone(),shared_offset.unwrap());
                             }
-                            for (i,(origin,parent,_)) in origins.into_iter().enumerate(){
-                                self.references.insert(format!("$aggregate${name}$loop{start}_{i}"),(slot,ty,writable,origin));
-                                if let Some((parent,m))=parent{
-                                    self.reborrows.insert(format!("$region${name}$loop{start}_{i}"),(parent,m));
-                                }
-                            }
+                            retain_loop_join_alternatives(
+                                &name,start,slot,ty,writable,origins,
+                                &mut self.references,&mut self.reborrows,&mut self.heap_field_loans,
+                            );
                         }
                     }
                     self.variables=scope;self.aggregates=aggregates;
@@ -2748,6 +2775,40 @@ mod loop_loan_edge_tests {
         assert!(joined.header.contains(&(17,Some(("owner".into(),false)),Some(8))));
         assert!(joined.exit.contains(&(17,Some(("owner".into(),false)),Some(8))));
         assert!(loop_reference_origin_edges("carried",5,Type::I32,false,&incoming,Some(&state(6,19)),&[]).is_err());
+    }
+
+    #[test]
+    fn nested_loop_join_keeps_each_projected_origin_offset() {
+        use super::{loop_predecessor_origins,retain_loop_join_alternatives,Type};
+        let mut refs=HashMap::new();
+        let mut parents=HashMap::new();
+        let mut offsets=HashMap::new();
+        refs.insert("carried".into(),(5,Type::I32,false,11));
+        let alternatives=vec![
+            (11,None,Some(0)),
+            (13,Some(("parent".into(),false)),Some(8)),
+            (17,Some(("other".into(),false)),None),
+        ];
+        retain_loop_join_alternatives(
+            "carried",42,5,Type::I32,false,alternatives,
+            &mut refs,&mut parents,&mut offsets,
+        );
+        assert_eq!(offsets.get("$aggregate$carried$loop42_1"),Some(&8));
+        assert_eq!(offsets.get("$region$carried$loop42_1"),Some(&8));
+        assert!(!offsets.contains_key("$aggregate$carried$loop42_2"));
+        let next=loop_predecessor_origins("carried",5,Type::I32,false,&refs,&parents,&offsets).unwrap();
+        assert!(next.contains(&(13,Some(("parent".into(),false)),Some(8))));
+        assert!(next.contains(&(17,Some(("other".into(),false)),None)));
+        // An enclosing join must preserve the same offsets once more.
+        let mut outer_refs=HashMap::new();
+        outer_refs.insert("carried".into(),(5,Type::I32,false,11));
+        let mut outer_parents=HashMap::new();
+        let mut outer_offsets=HashMap::new();
+        retain_loop_join_alternatives("carried",43,5,Type::I32,false,next,
+            &mut outer_refs,&mut outer_parents,&mut outer_offsets);
+        let nested=loop_predecessor_origins("carried",5,Type::I32,false,
+            &outer_refs,&outer_parents,&outer_offsets).unwrap();
+        assert!(nested.contains(&(13,Some(("parent".into(),false)),Some(8))));
     }
 
     #[test]

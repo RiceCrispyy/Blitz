@@ -321,3 +321,7 @@ Verified production `src/ir.rs` changes ensure loop predecessor reference altern
 
 ### 2026-12-03 — missing loop-edge binding guard (unverified)
 Production `src/ir.rs` now rejects a reachable loop predecessor that lacks an expected header-visible mutable reference binding rather than dropping that predecessor's loan origins. A unit regression covers preheader, fallthrough, continue and break states. `git diff --check` passed. The attempt to run `cargo test --locked --offline --lib loop_join_rejects_missing_carried_binding_on_each_reachable_edge` failed with `cargo: command not found` (exit 127). Full regressions and release compilation are pending; do not promote the compiler version or call this release verified.
+
+## Latest verified incremental compiler work — loop projected offset and terminal snapshots
+
+`src/ir.rs` now retains byte-range projection offsets when materializing synthetic loop-join alternatives, allowing nested joins to retain per-origin field-offset metadata. Repaired a previously unverified terminal loop-edge regression by preserving loop-carried bindings at `break`/`continue` branch snapshots. A new unit test validates repeated alternative transfer. Restored local Rust 1.85.1; offline Cargo check, 222/222 tests across nine suites, optimized build, and `blitz 0.4.47` passed. See `verification/loop-offset-transfer/summary.md`. General Rust NLL and Windows-native testing remain incomplete.
