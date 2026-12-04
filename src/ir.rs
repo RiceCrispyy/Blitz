@@ -627,7 +627,11 @@ fn loop_predecessor_origins(
         .ok_or("loop-carried reference binding missing from predecessor")?;
     if pointer!=slot {return Err("loop-carried reference storage slot mismatch".into());}
     if t!=ty||m!=writable {return Err("loop-carried reference type mismatch".into());}
-    let mut origins=vec![(o,parents.get(name).cloned(),offsets.get(name).copied())];
+    let primary_parent=parents.get(name).cloned();
+    if writable && primary_parent.as_ref().is_some_and(|(_,mutable)| !mutable) {
+        return Err("mutable loop reference has shared parent loan".into());
+    }
+    let mut origins=vec![(o,primary_parent,offsets.get(name).copied())];
     let prefix=format!("$aggregate${name}$");
     // HashMap iteration order must not select an arbitrary projected origin
     // as the representative at a later loop join. Keep predecessor ordering
@@ -648,7 +652,11 @@ fn loop_predecessor_origins(
                     return Err("loop-carried projected reference offset mismatch".into());
                 }
             }
-            origins.push((o,parents.get(&region).cloned(),offsets.get(key).or_else(||offsets.get(&region)).copied()));
+            let parent=parents.get(&region).cloned();
+            if writable && parent.as_ref().is_some_and(|(_,mutable)| !mutable) {
+                return Err("mutable loop reference alternative has shared parent loan".into());
+            }
+            origins.push((o,parent,offsets.get(key).or_else(||offsets.get(&region)).copied()));
     }
     let mut seen=HashSet::new();
     origins.retain(|origin|seen.insert(origin.clone()));
@@ -2776,6 +2784,29 @@ mod synthetic_loan_owner_tests {
 mod loop_loan_edge_tests {
     use super::{loan_loop_edges,loop_carried_origin_closure, Expr, Stmt};
     use std::collections::{HashMap,HashSet};
+
+    #[test]
+    fn loop_projected_predecessors_validate_parent_mutability() {
+        use super::{loop_predecessor_origins,Type};
+        let mut refs=HashMap::new();
+        refs.insert("selected".to_owned(),(4,Type::I32,true,17));
+        refs.insert("$aggregate$selected$loop9_0".to_owned(),(4,Type::I32,true,23));
+        let mut parents=HashMap::new();
+        parents.insert("selected".to_owned(),("outer".to_owned(),false));
+        assert!(loop_predecessor_origins("selected",4,Type::I32,true,&refs,&parents,&HashMap::new()).is_err());
+        parents.insert("selected".to_owned(),("outer".to_owned(),true));
+        parents.insert("$region$selected$loop9_0".to_owned(),("inner".to_owned(),false));
+        assert!(loop_predecessor_origins("selected",4,Type::I32,true,&refs,&parents,&HashMap::new()).is_err());
+        parents.insert("$region$selected$loop9_0".to_owned(),("inner".to_owned(),true));
+        let valid=loop_predecessor_origins("selected",4,Type::I32,true,&refs,&parents,&HashMap::new()).unwrap();
+        assert_eq!(valid.len(),2);
+        assert_eq!(valid[1].1,Some(("inner".into(),true)));
+        // Shared children can be derived from either a shared or mutable parent.
+        refs.get_mut("selected").unwrap().2=false;
+        refs.get_mut("$aggregate$selected$loop9_0").unwrap().2=false;
+        parents.insert("$region$selected$loop9_0".to_owned(),("inner".to_owned(),false));
+        assert_eq!(loop_predecessor_origins("selected",4,Type::I32,false,&refs,&parents,&HashMap::new()).unwrap().len(),2);
+    }
 
     #[test]
     fn loop_break_origins_do_not_flow_back_to_header() {
