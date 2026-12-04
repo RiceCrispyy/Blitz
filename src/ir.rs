@@ -634,6 +634,24 @@ fn loop_predecessor_origins(
 }
 
 
+// Merge the provenance of branches that actually reach a conditional join.
+// Reuse the predecessor validator so a nested projected alternative retains
+// its own parent reborrow and byte offset rather than being flattened.
+fn conditional_reference_join_origins(
+    name:&str, slot:usize, ty:Type, writable:bool,
+    arms:&[(bool,Option<ReferenceState>)],
+)->Result<Vec<(usize,Option<(String,bool)>,Option<usize>)>,String>{
+    let mut joined=Vec::new();
+    for (terminated,state) in arms {
+        if *terminated {continue;}
+        let Some((refs,parents,offsets))=state else {continue};
+        for origin in loop_predecessor_origins(name,slot,ty,writable,refs,parents,offsets)? {
+            if !joined.contains(&origin) {joined.push(origin);}
+        }
+    }
+    Ok(joined)
+}
+
 // Distinguish the fixed-point loop-header inputs from values reaching the
 // post-loop exit. A continue edge feeds the header, while a break edge feeds
 // only the exit; values from the header can also exit through a false loop
@@ -2037,25 +2055,10 @@ impl Lowerer<'_> {
                         // reborrows, under keys owned by the joined binding.
                         for name in self.mutable_reference_bindings.clone(){
                             let Some(&(slot,element,writable,_))=self.references.get(&name) else {continue};
-                            let mut variants=Vec::new();
-                            for (ends,state) in [(yes_ends,&yes_references),(no_ends,&no_references)] {
-                                if ends {continue;}
-                                let Some((refs,parents,offsets))=state else {continue};
-                                if let Some(&(pointer,ty,m,origin))=refs.get(&name){
-                                    if pointer!=slot || ty!=element || m!=writable {return Err("conditional reference binding mismatch".into());}
-                                    variants.push((origin,parents.get(&name).cloned(),offsets.get(&name).copied()));
-                                }
-                                for (key,&(_,ty,m,origin)) in refs {
-                                    if key.starts_with(&format!("$aggregate${name}$")) && ty==element && m==writable {
-                                        variants.push((origin,None,None));
-                                    }
-                                }
-                                for (key,(parent,m)) in parents {
-                                    if key.starts_with(&format!("$region${name}$")) {
-                                        variants.push((refs.get(&name).map(|v|v.3).unwrap_or(0),Some((parent.clone(),*m)),None));
-                                    }
-                                }
-                            }
+                            let mut variants=conditional_reference_join_origins(
+                                &name,slot,element,writable,
+                                &[(yes_ends,yes_references.clone()),(no_ends,no_references.clone())],
+                            )?;
                             if let Some(&(pointer,ty,m,origin))=self.references.get(&name){
                                 if pointer!=slot || ty!=element || m!=writable {return Err("conditional reference slot mismatch".into());}
                                 // The pre-join origin is relevant only for arms
@@ -2073,10 +2076,16 @@ impl Lowerer<'_> {
                             if common_offset.is_some() && variants.iter().all(|v|v.2==common_offset){
                                 self.heap_field_loans.insert(name.clone(),common_offset.unwrap());
                             }
-                            for (index,(origin,parent,_offset)) in variants.into_iter().enumerate(){
-                                self.references.insert(format!("$aggregate${name}$join{otherwise}_{index}"),(slot,element,writable,origin));
+                            for (index,(origin,parent,offset)) in variants.into_iter().enumerate(){
+                                let alternative=format!("$aggregate${name}$join{otherwise}_{index}");
+                                let region=format!("$region${name}$join{otherwise}_{index}");
+                                self.references.insert(alternative.clone(),(slot,element,writable,origin));
                                 if let Some((parent,m))=parent {
-                                    self.reborrows.insert(format!("$region${name}$join{otherwise}_{index}"),(parent,m));
+                                    self.reborrows.insert(region.clone(),(parent,m));
+                                }
+                                if let Some(offset)=offset {
+                                    self.heap_field_loans.insert(alternative,offset);
+                                    self.heap_field_loans.insert(region,offset);
                                 }
                             }
                         }
@@ -2904,6 +2913,35 @@ mod loop_loan_edge_tests {
             if let Some(previous)=&expected {assert_eq!(&actual,previous);}
             expected=Some(actual);
         }
+    }
+
+    #[test]
+    fn conditional_join_preserves_nested_projection_parent_and_offset() {
+        use super::{conditional_reference_join_origins,Type};
+        let mut first_refs=HashMap::new();
+        let mut first_parents=HashMap::new();
+        let mut first_offsets=HashMap::new();
+        first_refs.insert("carried".into(),(5,Type::I32,false,11));
+        first_refs.insert("$aggregate$carried$loop8_0".into(),(5,Type::I32,false,23));
+        first_parents.insert("$region$carried$loop8_0".into(),("field_parent".into(),false));
+        first_offsets.insert("$aggregate$carried$loop8_0".into(),16);
+        first_offsets.insert("$region$carried$loop8_0".into(),16);
+        let first=(first_refs,first_parents,first_offsets);
+        let mut second_refs=HashMap::new();
+        second_refs.insert("carried".into(),(5,Type::I32,false,37));
+        let second=(second_refs,HashMap::new(),HashMap::new());
+        let joined=conditional_reference_join_origins("carried",5,Type::I32,false,
+            &[(false,Some(first.clone())),(false,Some(second.clone()))]).unwrap();
+        assert_eq!(joined,vec![(11,None,None),(23,Some(("field_parent".into(),false)),Some(16)),(37,None,None)]);
+        let only_first=conditional_reference_join_origins("carried",5,Type::I32,false,
+            &[(false,Some(first)),(true,Some(second))]).unwrap();
+        assert_eq!(only_first.len(),2);
+        assert!(!only_first.iter().any(|origin|origin.0==37));
+        let mut invalid_refs=HashMap::new();
+        invalid_refs.insert("carried".into(),(99,Type::I32,false,1));
+        assert!(conditional_reference_join_origins("carried",5,Type::I32,false,
+            &[(false,Some((invalid_refs,HashMap::new(),HashMap::new())))])
+            .unwrap_err().contains("storage slot mismatch"));
     }
 
     #[test]

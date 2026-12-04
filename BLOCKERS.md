@@ -251,3 +251,7 @@ sound replacement of synthetic metadata on an individual loop-join rebuild;
 it is **not** yet a complete path-sensitive fixed-point reference solver.
 Next: implement sound transfer-state convergence and removal of unreachable
 reference origins across nested backedges, with rustc positive/negative cases.
+
+## Verified conditional projected-origin join increment (2026-12-03)
+
+Starting from `2fca338`, conditional mutable-reference joins now collect each reachable arm using the validated `loop_predecessor_origins` routine and preserve per-alternative parent reborrow and projected byte offsets when materializing `$aggregate$`/`$region$` entries. Previously, this lowering flattened nested synthetic alternatives to `(origin, None, None)`, losing critical metadata across nested conditional-to-loop joins. A new library regression checks projection parent/offset preservation, terminated-arm exclusion and slot mismatch rejection. All nine suites pass (227/227: library 68, casts 2, CLI 16, compound 2, differential 7, graph 2, inference 106, IR 2, native 22); offline Cargo check and optimized release pass, executable remains 0.4.47. Logs: `verification_logs/conditional_projection_join/`. This does not implement general fixed-point reference replacement or full NLL. Next: analyze conditional arm joins after reference reassignment when terminating paths carry different loan histories; extend path-sensitive joins and rustc negative cross-backend coverage.

@@ -1,0 +1,7 @@
+Commit baseline: 2fca338
+Feature: conditional projected-reference provenance join
+Tests: library 68, casts 2, cli 16, compound 2, differential 7, graph 2, inference 106, ir 2, native 22 = 227 passed, 0 failed
+Cargo check: passed
+Release build: passed
+Executable: blitz 0.4.47
+Limitations: no general NLL / path-sensitive fixed-point reference transfer.
