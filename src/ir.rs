@@ -596,8 +596,14 @@ fn loop_predecessor_origins(
     if t!=ty||m!=writable {return Err("loop-carried reference type mismatch".into());}
     let mut origins=vec![(o,parents.get(name).cloned(),offsets.get(name).copied())];
     let prefix=format!("$aggregate${name}$");
-    for (key,&(pointer,t,m,o)) in refs {
-        if let Some(suffix)=key.strip_prefix(&prefix) {
+    // HashMap iteration order must not select an arbitrary projected origin
+    // as the representative at a later loop join. Keep predecessor ordering
+    // stable across builds and across nested fixed-point iterations.
+    let mut alternatives:Vec<_>=refs.iter()
+        .filter_map(|(key,entry)|key.strip_prefix(&prefix).map(|suffix|(suffix,key,entry)))
+        .collect();
+    alternatives.sort_unstable_by(|a,b|a.0.cmp(b.0));
+    for (suffix,key,&(pointer,t,m,o)) in alternatives {
             if pointer!=slot {return Err("loop-carried aggregate alternative storage slot mismatch".into());}
             if t!=ty||m!=writable {return Err("loop-carried aggregate alternative type mismatch".into());}
             let region=format!("$region${name}${suffix}");
@@ -610,7 +616,6 @@ fn loop_predecessor_origins(
                 }
             }
             origins.push((o,parents.get(&region).cloned(),offsets.get(key).or_else(||offsets.get(&region)).copied()));
-        }
     }
     let mut seen=HashSet::new();
     origins.retain(|origin|seen.insert(origin.clone()));
@@ -2817,6 +2822,32 @@ mod loop_loan_edge_tests {
         let nested=loop_predecessor_origins("carried",5,Type::I32,false,
             &outer_refs,&outer_parents,&outer_offsets).unwrap();
         assert!(nested.contains(&(13,Some(("parent".into(),false)),Some(8))));
+    }
+
+    #[test]
+    fn loop_predecessor_origins_have_stable_canonical_order() {
+        use super::{loop_predecessor_origins,Type};
+        // Insertion order varies between predecessor states, but an outer
+        // join must always see identical ordered alternatives and offsets.
+        let mut expected=None;
+        for reverse in [false,true] {
+            let mut refs=HashMap::new();
+            refs.insert("carried".to_owned(),(5,Type::I32,false,11));
+            let mut variants=vec![("z",31,24),("a",13,8),("m",19,16)];
+            if reverse {variants.reverse();}
+            let mut offsets=HashMap::new();
+            for (suffix,origin,offset) in variants {
+                let key=format!("$aggregate$carried${suffix}");
+                refs.insert(key.clone(),(5,Type::I32,false,origin));
+                offsets.insert(key,offset);
+            }
+            let actual=loop_predecessor_origins("carried",5,Type::I32,false,
+                &refs,&HashMap::new(),&offsets).unwrap();
+            assert_eq!(actual,vec![(11,None,None),(13,None,Some(8)),
+                (19,None,Some(16)),(31,None,Some(24))]);
+            if let Some(previous)=&expected {assert_eq!(&actual,previous);}
+            expected=Some(actual);
+        }
     }
 
     #[test]
