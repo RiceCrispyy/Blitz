@@ -1,0 +1,9 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.01s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+running 1 test
+blitz provenance loop=0 pass=1 storage=2 reference=1 parent=0 join=2 facts=2 new_facts=1 cumulative_storage=2 cumulative_reference=1 cumulative_parent=0 cumulative_join=2 cumulative_facts=2 cumulative_ssa=11 allocation_events=11
+blitz provenance loop=0 pass=2 storage=2 reference=1 parent=0 join=2 facts=2 new_facts=0 cumulative_storage=2 cumulative_reference=1 cumulative_parent=0 cumulative_join=2 cumulative_facts=2 cumulative_ssa=11 allocation_events=19
+test reassignment_semantic_transfer_cross_backend_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 152 filtered out; finished in 0.12s

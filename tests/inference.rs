@@ -3762,3 +3762,30 @@ fn aggregate_call_loops_provenance_stress_x86() {
     assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn reassignment_semantic_transfer_cross_backend_x86() {
+    let _execution=EXECUTION.lock().unwrap_or_else(|e|e.into_inner());
+    let dir=isolated_dir("blitz-reassignment-semantic-transfer");
+    let source="fn answer()->i32{let x=19;let y=23;let mut r=&x;let mut i=0;while i<3{if i==1{r=&y;}else{r=&x;}i+=1;}if *r==19{42}else{1}}";
+    let module=ir::compile_source(&format!("{source} fn main()->i32{{answer()}}"))
+        .expect("loop-carried reassignment must compile");
+    for optimized in [false,true] {
+        let mut module=module.clone();if optimized{optimizer::optimize(&mut module);}
+        let exe=dir.join(format!("blitz-{optimized}"));
+        fs::write(&exe,native::executable(&module).unwrap()).unwrap();
+        fs::set_permissions(&exe,fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
+    }
+    let src=dir.join("reference.rs");let exe=dir.join("rustc");
+    fs::write(&src,format!("{source} fn main(){{std::process::exit(answer());}}")).unwrap();
+    let output=Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&src).arg("-o").arg(&exe).output().unwrap();
+    assert!(output.status.success(),"rustc: {}",String::from_utf8_lossy(&output.stderr));
+    assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
+    let invalid="fn answer()->i32{let mut x=42;let mut r=&mut x;let overlapping=&mut x;*r+*overlapping}";
+    assert!(ir::compile_source(&format!("{invalid} fn main()->i32{{answer()}}" )).is_err());
+    fs::write(&src,format!("{invalid} fn main(){{std::process::exit(answer());}}")).unwrap();
+    assert!(!Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&src)
+        .arg("--emit=metadata").arg("-o").arg(dir.join("invalid.rmeta")).output().unwrap().status.success());
+    fs::remove_dir_all(dir).unwrap();
+}

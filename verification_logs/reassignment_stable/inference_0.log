@@ -1,0 +1,27 @@
+COUNT 153 START 0 END 25
+PASS 1 aggregate_backward_constraints
+PASS 2 aggregate_call_leaf_identity_native_rustc
+PASS 3 aggregate_call_loops_provenance_stress_x86
+PASS 4 aggregate_reborrowing_and_last_use
+PASS 5 aggregate_reference_parameters
+PASS 6 aggregate_reference_returns
+PASS 7 aggregate_region_return_reborrow_x86
+PASS 8 aggregate_region_unions
+PASS 9 array_parameters_execution
+PASS 10 array_returns_execution
+PASS 11 array_value_copies
+PASS 12 borrowed_array_dynamic_bounds
+PASS 13 borrowed_array_dynamic_indexing
+PASS 14 bounded_raw_pointer_offsets
+PASS 15 boxed_aggregate_call_leaves_and_returned_projection_x86
+PASS 16 boxed_aggregate_reference_call_nested_loop_stress_x86
+PASS 17 branch_effects_nested_aggregate_continuation_x86
+PASS 18 break_only_projected_loan_remains_protected_x86
+PASS 19 byte_ranged_projected_field_loans_x86
+PASS 20 call_disjoint_aggregate_projections_x86
+PASS 21 call_disjoint_mutable_deref_spans_x86
+PASS 22 call_site_temporary_loans_x86_rustc
+PASS 23 call_whole_aggregate_reborrow_x86
+PASS 24 canonical_nested_projected_loop_edges_x86
+PASS 25 conditional_aggregate_all_origins_cross_backend
+PASSED 25 in 6.13s

@@ -1,0 +1,28 @@
+COUNT 153 START 76 END 102
+PASS 77 loop_terminal_reference_rebinding_edges_x86
+PASS 78 mixed_region_origins
+PASS 79 module_constants_execution
+PASS 80 module_float_constants_execution
+PASS 81 module_static_parameter_provenance
+PASS 82 module_static_storage_execution
+PASS 83 module_wide_constants_execution
+PASS 84 multi_direct_projected_return_cross_backend
+PASS 85 multidimensional_arrays
+PASS 86 mutable_shared_reference_binding_reassignment_x86
+PASS 87 narrow_integer_edges
+PASS 88 narrow_integer_execution
+PASS 89 nested_conditional_named_projected_borrow_x86
+PASS 90 nested_local_record_assignment_x86
+PASS 91 nested_local_record_literal_x86
+PASS 92 nested_loop_projected_forwarding_x86
+PASS 93 nested_projected_conditional_alias_expires_after_last_use_x86
+PASS 94 nested_static_record_projection_x86
+PASS 95 nested_terminating_aggregate_borrow_paths_x86
+PASS 96 ordinary_return_all_loop_origins_x86
+PASS 97 owned_aggregate_box_borrowing
+PASS 98 owned_aggregate_box_function_transfer
+PASS 99 owned_box_balanced_conditional_moves
+PASS 100 owned_box_function_transfer
+PASS 101 owned_box_lexical_scope_and_loop_cleanup
+PASS 102 owned_box_pointee_borrowing
+PASSED 26 in 10.48s

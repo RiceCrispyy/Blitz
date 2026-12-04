@@ -1,0 +1,27 @@
+COUNT 153 START 51 END 76
+PASS 52 explicit_and_repeated_arrays
+PASS 53 explicit_lifetimes_and_projected_return_provenance
+PASS 54 float_constant_execution
+PASS 55 heap_allocation_foundations
+PASS 56 isize_execution
+PASS 57 later_scalar_constraints
+PASS 58 lexical_scalar_reborrowing_and_disjoint_fields
+PASS 59 local_raw_pointers
+PASS 60 local_scalar_references
+PASS 61 loop_carried_conditional_reference_origins_x86
+PASS 62 loop_carried_reference_reassignment_frontend_boundary_x86
+PASS 63 loop_distinct_signature_parents_x86
+PASS 64 loop_header_signature_conflicts_x86
+PASS 65 loop_iteration_local_reference_escape_x86
+PASS 66 loop_join_deref_reborrow_assignment_x86
+PASS 67 loop_join_deref_reborrow_x86
+PASS 68 loop_join_direct_deref_return_x86
+PASS 69 loop_join_multi_direct_deref_return_x86
+PASS 70 loop_join_multi_returned_reference_x86
+PASS 71 loop_join_returned_reference_x86
+PASS 72 loop_local_projected_borrow_expires_before_next_iteration_x86
+PASS 73 loop_mutable_reference_rebinding_x86
+PASS 74 loop_path_reference_origin_x86
+PASS 75 loop_reassignment_preserves_conditional_source_origins_x86
+PASS 76 loop_static_origin_requires_all_predecessors
+PASSED 25 in 6.01s
