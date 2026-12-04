@@ -288,12 +288,12 @@ fn visit_local_declarations(stmts: &[Stmt], visit: &mut impl FnMut(&Stmt)) {
 // Walk source-level call arguments in a deterministic lexical order.  AST node
 // addresses only identify sites within this function's lifetime; reserved SSA
 // identifiers are independent of temporary expression evaluation and replay.
-fn visit_call_argument_sites(stmts:&[Stmt], tail:Option<&Expr>, visit:&mut impl FnMut(&Expr)) {
-    fn expression(e:&Expr, visit:&mut impl FnMut(&Expr)) {
+fn visit_call_argument_sites(stmts:&[Stmt], tail:Option<&Expr>, visit:&mut impl FnMut(&str,usize,&Expr)) {
+    fn expression(e:&Expr, visit:&mut impl FnMut(&str,usize,&Expr)) {
         match e {
-            Expr::Call(_,args)=>{
-                for arg in args {
-                    if matches!(arg,Expr::Borrow(..)|Expr::Name(..)){visit(arg);}
+            Expr::Call(callee,args)=>{
+                for (index,arg) in args.iter().enumerate() {
+                    if matches!(arg,Expr::Borrow(..)|Expr::Name(..)){visit(callee,index,arg);}
                     expression(arg,visit);
                 }
             }
@@ -305,7 +305,7 @@ fn visit_call_argument_sites(stmts:&[Stmt], tail:Option<&Expr>, visit:&mut impl 
             Expr::Bool(_)|Expr::Integer(_)|Expr::Name(_)|Expr::Deref(_)|Expr::Borrow(..)|Expr::Field(..)=>{},
         }
     }
-    fn statements(stmts:&[Stmt],visit:&mut impl FnMut(&Expr)){
+    fn statements(stmts:&[Stmt],visit:&mut impl FnMut(&str,usize,&Expr)){
         for stmt in stmts {
             match stmt {
                 Stmt::Let(_,_,e)|Stmt::LetMut(_,_,e)|Stmt::Assign(_,e)|Stmt::DerefAssign(_,e)|Stmt::FieldAssign(_,_,e)|Stmt::Expr(e)=>expression(e,visit),
@@ -465,6 +465,8 @@ struct Lowerer<'a> {
     // (pointer slot, loan token) for each direct/named call argument site.
     // Distinct lexical sites and argument positions are reserved separately.
     call_argument_slots: std::rc::Rc<HashMap<usize,(usize,usize)>>,
+    // Each directly borrowed aggregate ABI leaf has its own lexical pointer ID.
+    call_aggregate_leaf_slots: std::rc::Rc<HashMap<usize,Vec<usize>>>,
     // Lexical creation-site identity for runtime selection of an aggregate-reference leaf.
     dynamic_projection_slots: std::rc::Rc<HashMap<usize,usize>>,
     active_dynamic_projection: Option<usize>,
@@ -1861,7 +1863,7 @@ impl Lowerer<'_> {
                         }}}
                         let (a,direct)=match arg{Expr::Borrow(n,m)=>{if writable&&!*m{return Err("mutable aggregate argument required".into());}(self.aggregates.get(n).cloned().ok_or("expected aggregate storage")?,Some(*m))},Expr::Name(n)=>{self.check_reference_access(n,writable)?;let key=format!("$call_reborrow_{}",self.call_argument_identity(arg,false));self.reborrows.insert(key.clone(),(n.clone(),writable));temporary_reborrows.push(key);(self.aggregate_refs.get(n).cloned().ok_or("expected aggregate reference")?,None)},_=>return Err("expected aggregate reference argument".into())};
                         if !aggregate_matches(&a,&element,writable||direct==Some(true))?{return Err("aggregate reference argument mismatch".into());}
-                        let mut argument_loans=Vec::new();for (slot,t) in aggregate_slots(&a){let (pointer,origin)=if let Some(m)=direct{self.check_borrow_access(slot,m)?;let p=self.assign();self.operations.push(Op::Address{id:p,base:slot});let key=format!("$call_borrow_{p}");self.references.insert(key.clone(),(p,t,m,slot));temporary_borrows.push(key);(p,slot)}else{(slot,slot)};
+                        let mut argument_loans=Vec::new();for (leaf,(slot,t)) in aggregate_slots(&a).into_iter().enumerate(){let (pointer,origin)=if let Some(m)=direct{self.check_borrow_access(slot,m)?;let p=self.call_aggregate_leaf_slots.get(&(arg as *const Expr as usize)).and_then(|ids|ids.get(leaf)).copied().unwrap_or_else(||self.assign());self.operations.push(Op::Address{id:p,base:slot});let key=format!("$call_borrow_{p}");self.references.insert(key.clone(),(p,t,m,slot));temporary_borrows.push(key);(p,slot)}else{(slot,slot)};
                             let exclusive=writable||direct==Some(true);if let Expr::Name(n)=arg{argument_loans.extend(self.projected_call_loans(n,pointer,t,exclusive)?);}else{argument_loans.push((origin,None,exclusive));}inputs.push(pointer);
                         }argument_loans.sort_unstable();argument_loans.dedup();Self::reserve_call_loans(&mut used_refs,&argument_loans)?;continue;
                     }
@@ -3141,7 +3143,7 @@ fn lower_records(functions:&[Function],records:&HashMap<String,HashMap<String,Ty
         inferred_aggregate_borrow_widths(&f.statements,records,&mut inferred_borrow_widths,&mut HashMap::new());
         let mut local_slots=HashMap::new();let mut aggregate_local_slots=HashMap::new();
         let mut conditional_arm_slots=HashMap::new();let mut aggregate_borrow_slots=HashMap::new();let mut dynamic_projection_slots=HashMap::new();let mut next_id=physical.len();
-        let mut call_argument_slots=HashMap::new();
+        let mut call_argument_slots=HashMap::new();let mut call_aggregate_leaf_slots=HashMap::new();
         if borrowing {visit_local_declarations(&f.statements,&mut |stmt| {
             let key=stmt as *const Stmt as usize;
             local_slots.insert(key,next_id);next_id+=1;
@@ -3177,11 +3179,25 @@ fn lower_records(functions:&[Function],records:&HashMap<String,HashMap<String,Ty
             };
             if let Some(count)=count.filter(|n|*n>0 && *n<=256){aggregate_local_slots.insert(key,(next_id..next_id+count).collect());next_id+=count;}
         });}
-        visit_call_argument_sites(&f.statements,f.tail.as_ref(),&mut |arg| {
-            call_argument_slots.insert(arg as *const Expr as usize,(next_id,next_id+1));
+        visit_call_argument_sites(&f.statements,f.tail.as_ref(),&mut |callee,index,arg| {
+            let site=arg as *const Expr as usize;
+            call_argument_slots.insert(site,(next_id,next_id+1));
             next_id+=2;
+            // Reserve physical leaf pointer IDs in lexical call-argument order.
+            // A distinct leaf is not an assertion of disjoint backing storage.
+            if let Some((inner,_))=aggregate_params.get(callee)
+                .and_then(|params|params.get(index)).and_then(|p|p.as_ref()) {
+                if matches!(arg,Expr::Borrow(..)) {
+                    let count=records.get(inner).map(|record|record.len())
+                        .or_else(||array_annotation(inner).ok().map(|(_,shape)|shape.iter().product()));
+                    if let Some(count)=count.filter(|n|*n>0 && *n<=256) {
+                        call_aggregate_leaf_slots.insert(site,(next_id..next_id+count).collect());
+                        next_id+=count;
+                    }
+                }
+            }
         });
-        let mut l=Lowerer{statics,static_aggregate_bindings,static_aggregate_returns:&static_aggregate_returns,static_returns:&static_returns,static_params:&static_params,region_origins:&region_origins,scalar_return_origin,projection_return_origin,direct_return_fields:&direct_return_fields,tail_loan_uses,box_layouts,box_slots,boxes,box_param_layouts:&box_param_layouts,box_return_layouts:&box_return_layouts,box_params:&box_params,box_returns:&box_returns,protected_boxes:HashSet::new(),aggregate_returns:&aggregate_returns,aggregate_origin:aggregate_returns.get(&f.name).map(|v|region_origins.get(&f.name).cloned().unwrap_or_else(||vec![v.2])).unwrap_or_default().into_iter().map(|i|f.params[i].0.clone()).collect(),aggregate_params:&aggregate_params,raw_returns:&raw_returns,raw_params:&raw_params,reference_returns:&reference_returns,record_params:&record_params,record_returns:&record_returns,return_pointer,return_shapes:&return_shapes,inferred:infer_locals(f,&inference_signatures,records,&inference_shapes,&inference_records)?,records,record_declarations,record_bytes,aggregates,signatures:&signatures,parameter_shapes:&parameter_shapes,name:&f.name,result,variables:scope,references,mutable_reference_bindings:HashSet::new(),branch_reference_state:None,join_loan_identities:JoinLoanIdentities::default(),reborrows:HashMap::new(),heap_field_loans:HashMap::new(),aggregate_refs,reference_params:&reference_params,borrowing,local_slots:std::rc::Rc::new(local_slots),aggregate_local_slots:std::rc::Rc::new(aggregate_local_slots),conditional_arm_slots:std::rc::Rc::new(conditional_arm_slots),aggregate_borrow_slots:std::rc::Rc::new(aggregate_borrow_slots),active_aggregate_borrow:None,call_argument_slots:std::rc::Rc::new(call_argument_slots),dynamic_projection_slots:std::rc::Rc::new(dynamic_projection_slots),active_dynamic_projection:None,diagnostic_totals:std::rc::Rc::new(std::cell::RefCell::new(ProvenanceDiagnosticTotals::default())),diagnostics_enabled:std::env::var_os("BLITZ_PROVENANCE_DIAGNOSTICS").is_some(),next_id,next_label:0,loops:Vec::new(),loop_reference_exits:Vec::new(),operations};
+        let mut l=Lowerer{statics,static_aggregate_bindings,static_aggregate_returns:&static_aggregate_returns,static_returns:&static_returns,static_params:&static_params,region_origins:&region_origins,scalar_return_origin,projection_return_origin,direct_return_fields:&direct_return_fields,tail_loan_uses,box_layouts,box_slots,boxes,box_param_layouts:&box_param_layouts,box_return_layouts:&box_return_layouts,box_params:&box_params,box_returns:&box_returns,protected_boxes:HashSet::new(),aggregate_returns:&aggregate_returns,aggregate_origin:aggregate_returns.get(&f.name).map(|v|region_origins.get(&f.name).cloned().unwrap_or_else(||vec![v.2])).unwrap_or_default().into_iter().map(|i|f.params[i].0.clone()).collect(),aggregate_params:&aggregate_params,raw_returns:&raw_returns,raw_params:&raw_params,reference_returns:&reference_returns,record_params:&record_params,record_returns:&record_returns,return_pointer,return_shapes:&return_shapes,inferred:infer_locals(f,&inference_signatures,records,&inference_shapes,&inference_records)?,records,record_declarations,record_bytes,aggregates,signatures:&signatures,parameter_shapes:&parameter_shapes,name:&f.name,result,variables:scope,references,mutable_reference_bindings:HashSet::new(),branch_reference_state:None,join_loan_identities:JoinLoanIdentities::default(),reborrows:HashMap::new(),heap_field_loans:HashMap::new(),aggregate_refs,reference_params:&reference_params,borrowing,local_slots:std::rc::Rc::new(local_slots),aggregate_local_slots:std::rc::Rc::new(aggregate_local_slots),conditional_arm_slots:std::rc::Rc::new(conditional_arm_slots),aggregate_borrow_slots:std::rc::Rc::new(aggregate_borrow_slots),active_aggregate_borrow:None,call_argument_slots:std::rc::Rc::new(call_argument_slots),call_aggregate_leaf_slots:std::rc::Rc::new(call_aggregate_leaf_slots),dynamic_projection_slots:std::rc::Rc::new(dynamic_projection_slots),active_dynamic_projection:None,diagnostic_totals:std::rc::Rc::new(std::cell::RefCell::new(ProvenanceDiagnosticTotals::default())),diagnostics_enabled:std::env::var_os("BLITZ_PROVENANCE_DIAGNOSTICS").is_some(),next_id,next_label:0,loops:Vec::new(),loop_reference_exits:Vec::new(),operations};
         let initial_continuation=l.tail_loan_uses.clone();let (terminated,_)=l.statements(&f.statements,false,false,&initial_continuation)?;
         if terminated {
             if f.tail.is_some() {return Err(format!("function '{}': unreachable tail expression",f.name));}
@@ -4468,6 +4484,37 @@ mod replay_storage_identity_regression {
         assert_eq!(first.len(),3);
         assert_eq!(first.iter().map(|(id,_)|*id).collect::<std::collections::HashSet<_>>().len(),3,
             "each independent syntactic borrow site must have a different pointer ID");
+    }
+    #[test]
+    fn aggregate_call_leaves_are_distinct_across_sites_and_arrays() {
+        fn addresses(padding:&str)->Vec<(usize,usize)> {
+            let source=format!("struct Pair{{a:i32,b:i32}} fn sum(p:&Pair)->i32{{p.a+p.b}} fn arr(a:&[i32;2])->i32{{a[0]+a[1]}} fn main()->i32{{{padding}let p=Pair{{a:10,b:11}};let q=Pair{{a:9,b:10}};let a=[1i32,1];sum(&p)+sum(&q)+arr(&a)}}");
+            let m=super::compile_source(&source).expect("two record calls and an array call compile");
+            m.procedures.iter().find(|p|p.name=="main").unwrap().operations.iter()
+                .filter_map(|op|match op{super::Op::Address{id,base}=>Some((*id,*base)),_=>None}).collect()
+        }
+        let a=addresses("let padding=1;");
+        let b=addresses("let padding=1+2+3;");
+        assert_eq!(a,b,"aggregate ABI leaf addresses must be stable across temporary allocations");
+        assert_eq!(a.len(),6,"expected six aggregate leaf arguments");
+        assert_eq!(a.iter().map(|v|v.0).collect::<std::collections::HashSet<_>>().len(),6,
+            "different call sites and aggregate leaves require distinct pointer identities");
+        assert_eq!(a.iter().map(|v|v.1).collect::<std::collections::HashSet<_>>().len(),6,
+            "independent aggregate backing leaves must remain distinct");
+    }
+    #[test]
+    fn aggregate_call_leaf_identities_ignore_unrelated_temporaries() {
+        fn addresses(padding:&str)->Vec<(usize,usize)> {
+            let source=format!("struct Pair{{a:i32,b:i32}} fn sum(p:&Pair)->i32{{p.a+p.b}} fn main()->i32{{{padding}let p=Pair{{a:19,b:23}};sum(&p)}}");
+            let m=super::compile_source(&source).expect("aggregate direct call must compile");
+            m.procedures.iter().find(|p|p.name=="main").unwrap().operations.iter()
+                .filter_map(|op|match op{super::Op::Address{id,base}=>Some((*id,*base)),_=>None}).collect()
+        }
+        let a=addresses("let padding=1;");
+        let b=addresses("let padding=1+2+3;");
+        assert_eq!(a.len(),2,"expected one address per aggregate leaf");
+        assert_ne!(a[0].0,a[1].0,"independent aggregate leaf pointer IDs must differ");
+        assert_eq!(a,b,"unrelated temporaries changed aggregate call leaf pointer identities");
     }
     #[test]
     fn multiple_call_temporary_sites_remain_distinct_and_stable() {

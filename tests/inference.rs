@@ -3665,3 +3665,52 @@ fn call_site_temporary_loans_x86_rustc() {
     assert!(!Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&src).arg("-o").arg(&exe).output().unwrap().status.success());
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn aggregate_call_leaf_identity_native_rustc() {
+    let _execution=EXECUTION.lock().unwrap_or_else(|e|e.into_inner());
+    let dir=isolated_dir("blitz-aggregate-call-leaf");
+    let source="struct Pair{a:i32,b:i32} fn sum(p:&Pair)->i32{p.a+p.b} fn pick<'a>(p:&'a Pair)->&'a i32{&p.b} fn answer()->i32{let p=Pair{a:19,b:23};let q=Pair{a:20,b:22};let x=sum(&p);let y=*pick(&q);x+y-22}";
+    let m=ir::compile_source(&format!("{source} fn main()->i32{{answer()}}")).expect("aggregate call with returned field reference");
+    for optimized in [false,true] {
+        let mut m=m.clone();if optimized{optimizer::optimize(&mut m);}
+        let exe=dir.join(format!("blitz-{optimized}"));
+        fs::write(&exe,native::executable(&m).unwrap()).unwrap();
+        fs::set_permissions(&exe,fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
+    }
+    let src=dir.join("reference.rs");let exe=dir.join("rustc");
+    fs::write(&src,format!("{source} fn main(){{std::process::exit(answer());}}")).unwrap();
+    assert!(Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&src).arg("-o").arg(&exe).status().unwrap().success());
+    assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
+    let invalid="struct Pair{a:i32,b:i32} fn two(p:&mut Pair,q:&mut Pair){p.a+=1;q.b+=1;} fn answer()->i32{let mut p=Pair{a:19,b:23};two(&mut p,&mut p);p.a+p.b}";
+    assert!(ir::compile_source(&format!("{invalid} fn main()->i32{{answer()}}")).is_err(),"overlapping aggregate mutable arguments must be rejected");
+    fs::write(&src,format!("{invalid} fn main(){{std::process::exit(answer());}}")).unwrap();
+    assert!(!Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&src).arg("--emit=metadata").arg("-o").arg(dir.join("invalid.rmeta")).output().unwrap().status.success());
+    // A field returned through a whole-aggregate reference must retain the
+    // signature-wide loan until the returned reference is no longer live.
+    let escape="struct Pair{a:i32,b:i32} fn pick<'a>(p:&'a Pair)->&'a i32{&p.b} fn answer()->i32{let mut p=Pair{a:19,b:23};let r=pick(&p);p.a=7;*r}";
+    assert!(ir::compile_source(&format!("{escape} fn main()->i32{{answer()}}")).is_err(),"returned projected reference must not release the whole-aggregate call loan");
+    fs::write(&src,format!("{escape} fn main(){{std::process::exit(answer());}}")).unwrap();
+    assert!(!Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&src).arg("--emit=metadata").arg("-o").arg(dir.join("escape.rmeta")).output().unwrap().status.success());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn aggregate_call_loops_provenance_stress_x86() {
+    let _execution=EXECUTION.lock().unwrap_or_else(|e|e.into_inner());
+    let dir=isolated_dir("blitz-aggregate-call-loop-stress");
+    let source="struct Pair{a:i32,b:i32} fn sum(p:&Pair)->i32{p.a+p.b} fn pick<'a>(p:&'a Pair)->&'a i32{&p.b} fn answer()->i32{let p=Pair{a:19,b:23};let mut i=0;let mut total=0;while i<2{let mut j=0;while j<2{total+=sum(&p);let r=pick(&p);total+=*r;j+=1;}i+=1;}if total==260{42}else{1}}";
+    let m=ir::compile_source(&format!("{source} fn main()->i32{{answer()}}")).expect("nested loop aggregate calls compile");
+    for optimized in [false,true] {
+        let mut m=m.clone();if optimized{optimizer::optimize(&mut m);}
+        let exe=dir.join(format!("blitz-{optimized}"));fs::write(&exe,native::executable(&m).unwrap()).unwrap();
+        fs::set_permissions(&exe,fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
+    }
+    let src=dir.join("reference.rs");let exe=dir.join("rustc");
+    fs::write(&src,format!("{source} fn main(){{std::process::exit(answer());}}")).unwrap();
+    assert!(Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&src).arg("-o").arg(&exe).output().unwrap().status.success());
+    assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
+    fs::remove_dir_all(dir).unwrap();
+}
