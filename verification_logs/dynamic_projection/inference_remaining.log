@@ -1,0 +1,29 @@
+
+=== tuple_execution ===
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+running 1 test
+test tuple_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 145 filtered out; finished in 0.10s
+
+
+=== whole_local_aggregate_references_and_scoped_borrows ===
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+running 1 test
+test whole_local_aggregate_references_and_scoped_borrows ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 145 filtered out; finished in 0.11s
+
+
+=== wide_constant_execution ===
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+running 1 test
+test wide_constant_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 145 filtered out; finished in 0.09s

@@ -1,0 +1,3 @@
+tuple_execution
+whole_local_aggregate_references_and_scoped_borrows
+wide_constant_execution

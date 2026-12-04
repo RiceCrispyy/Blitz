@@ -1,0 +1,8 @@
+   Compiling blitz v0.4.47 (/mnt/data/recovery/repo)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.00s
+     Running unittests src/lib.rs (target/debug/deps/blitz-93c382f29f722e3e)
+
+running 1 test
+test ir::replay_storage_identity_regression::distinct_dynamic_projection_sites_keep_distinct_lexical_ids ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 95 filtered out; finished in 0.00s

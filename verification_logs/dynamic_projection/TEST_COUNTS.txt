@@ -1,0 +1,12 @@
+Latest verified final-source regression counts:
+lib=97
+inference=146 (37+37+37+35 disjoint batches; see inference_batch_*.log)
+native=22
+cli=16
+differential=7
+casts=2
+compound=2
+graph=2
+ir=2
+total=296
+version=blitz 0.4.47

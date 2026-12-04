@@ -352,6 +352,19 @@ type ReferenceState = (
     HashMap<String,usize>,
 );
 
+// Optional replay diagnostics: shared between cloned lowering passes, so
+// cumulative counts distinguish identifiers ever observed from the current
+// pass's active semantic state. This does not influence borrow decisions.
+#[derive(Default)]
+struct ProvenanceDiagnosticTotals {
+    storage: HashSet<usize>,
+    reference: HashSet<usize>,
+    parent: HashSet<(String,String,bool)>,
+    facts: BTreeSet<(usize,Option<(String,bool)>,Option<usize>,bool)>,
+    allocated_ssa: HashSet<usize>,
+    allocation_events: usize,
+}
+
 #[derive(Clone)]
 struct Lowerer<'a> {
     box_param_layouts: &'a HashMap<(String,usize),String>,
@@ -412,6 +425,11 @@ struct Lowerer<'a> {
     // lexical aggregate borrow; separate borrow sites never share slots.
     aggregate_borrow_slots: std::rc::Rc<HashMap<usize,Vec<usize>>>,
     active_aggregate_borrow: Option<(usize,usize)>,
+    // Lexical creation-site identity for runtime selection of an aggregate-reference leaf.
+    dynamic_projection_slots: std::rc::Rc<HashMap<usize,usize>>,
+    active_dynamic_projection: Option<usize>,
+    diagnostic_totals: std::rc::Rc<std::cell::RefCell<ProvenanceDiagnosticTotals>>,
+    diagnostics_enabled: bool,
     next_id: usize,
     next_label: usize,
     loops: Vec<(usize,usize,HashSet<String>)>,
@@ -1012,13 +1030,21 @@ impl Lowerer<'_> {
                 let mut flat=self.usize_constant(0);
                 for (expr,len) in indices.iter().zip(shape){
                     let index=if let Expr::Integer(k)=expr{let k=index_literal(k)?;if k>=len{return Err("array index out of bounds".into());}self.usize_constant(k)}else{
-                        let (index,t)=self.expression(expr)?;if !matches!(t,Type::I32|Type::Usize){return Err("invalid borrowed array index type".into());}
+                        // Nested runtime projections are temporary expression
+                        // sites, not the enclosing lexical projection site.
+                        // Restore the enclosing slot only after the index is
+                        // evaluated, so two live SSA pointers never share an ID.
+                        let lexical_site=self.active_dynamic_projection.take();
+                        let evaluated=self.expression(expr);
+                        self.active_dynamic_projection=lexical_site;
+                        let (index,t)=evaluated?;
+                        if !matches!(t,Type::I32|Type::Usize){return Err("invalid borrowed array index type".into());}
                         let check=self.assign();self.operations.push(Op::IndexedLoad{id:check,base:table,len,index});
                         if t==Type::Usize{index}else{let id=self.assign();self.operations.push(Op::Cast{id,value:index,from:t,to:Type::Usize,raw:false});id}
                     };
                     let width=self.usize_constant(len);let mul=self.assign();self.operations.push(Op::Binary{id:mul,operator:'*',lhs:flat,rhs:width});flat=self.assign();self.operations.push(Op::Binary{id:flat,operator:'+',lhs:mul,rhs:index});
                 }
-                let pointer=self.assign();self.operations.push(Op::IndexedLoad{id:pointer,base:table,len:values.len(),index:flat});Ok(Some((pointer,values[0].1)))
+                let pointer=self.active_dynamic_projection.and_then(|site|self.dynamic_projection_slots.get(&site).copied()).unwrap_or_else(||self.assign());self.operations.push(Op::IndexedLoad{id:pointer,base:table,len:values.len(),index:flat});Ok(Some((pointer,values[0].1)))
             },
             _=>Err("invalid aggregate reference projection".into())
         }
@@ -1585,7 +1611,16 @@ impl Lowerer<'_> {
             },
         }
     }
-    fn assign(&mut self) -> usize { let n=self.next_id; self.next_id+=1; n }
+    fn assign(&mut self) -> usize {
+        let n=self.next_id;
+        self.next_id+=1;
+        if self.diagnostics_enabled {
+            let mut tally=self.diagnostic_totals.borrow_mut();
+            tally.allocated_ssa.insert(n);
+            tally.allocation_events+=1;
+        }
+        n
+    }
     // Discover explicit type anchors without evaluating expressions or emitting IR.
     fn hint(&self, e: &Expr) -> Option<Type> {
         match e {
@@ -2421,7 +2456,14 @@ impl Lowerer<'_> {
                             Expr::Array(..)|Expr::Repeat(..)=>{let shape=array_shape(expr)?;let count=shape.iter().try_fold(1usize,|a,b|a.checked_mul(*b)).ok_or("array size overflow")?;if count>256{return Err("array exceeds 256 scalar elements".into());}let hint=self.inferred.get(&(expr as *const Expr as usize)).copied();if let Some(t)=ty{let (_,dims)=array_annotation(t)?;if dims!=shape{return Err("array length mismatch".into());}}let mut values=self.array_values(expr,hint)?;if values.iter().any(|v|v.1==Type::Unit||v.1!=values[0].1){return Err("array element type mismatch".into());}for v in values.iter_mut().rev(){let id=self.assign();self.operations.push(Op::Copy{id,value:v.0});v.0=id;}Aggregate::Array(values,mutable,shape)},_=>unreachable!()};
                         self.variables.remove(name);let aggregate=self.stabilize_aggregate_storage(stmt,aggregate);self.aggregates.insert(name.clone(),aggregate);continue;
                     }
-                    let (value,actual)=self.contextual(expr,ty.as_deref().map(Type::parse).transpose()?.or_else(||self.inferred.get(&(expr as *const Expr as usize)).copied()))?;
+                    // A runtime projection of an aggregate reference creates a
+                    // pointer-valued temporary. Give that pointer the lexical
+                    // use-site identity rather than a replay-dependent SSA ID.
+                    self.active_dynamic_projection=matches!(expr,Expr::Index(..))
+                        .then_some(stmt as *const Stmt as usize);
+                    let evaluated=self.contextual(expr,ty.as_deref().map(Type::parse).transpose()?.or_else(||self.inferred.get(&(expr as *const Expr as usize)).copied()));
+                    self.active_dynamic_projection=None;
+                    let (value,actual)=evaluated?;
                     self.aggregates.remove(name);
                     if actual==Type::Unit{return Err("unit values cannot be stored in a local".into());}
                     if let Some(t)=ty{if Type::parse(t)?!=actual{return Err(format!("type mismatch in let '{name}'"));}}
@@ -2654,7 +2696,7 @@ impl Lowerer<'_> {
                     let mut converged=false;
                     // Optional, bounded diagnostics of the semantic state.
                     // Instrumentation never affects the join or convergence test.
-                    let trace_provenance=std::env::var_os("BLITZ_PROVENANCE_DIAGNOSTICS").is_some();
+                    let trace_provenance=self.diagnostics_enabled;
                     // Replay lowering from the same allocation state. Only the
                     // final stable pass contributes runtime instructions.
                     for replay_pass in 0..128 {
@@ -2747,9 +2789,18 @@ impl Lowerer<'_> {
                             pointers.insert(*pointer);
                             facts.insert((*origin,self.reborrows.get(key).cloned(),self.heap_field_loans.get(key).copied(),*mutable));
                         }
-                        eprintln!("blitz provenance loop={start} pass={} storage={} reference={} parent={} join={} facts={} new_facts={newly_joined_facts}",
+                        let mut totals=self.diagnostic_totals.borrow_mut();
+                        totals.storage.extend(storage.iter().copied());
+                        totals.reference.extend(pointers.iter().copied());
+                        totals.parent.extend(self.reborrows.iter().map(|(child,(parent,mutable))|
+                            (child.clone(),parent.clone(),*mutable)));
+                        totals.facts.extend(facts.iter().cloned());
+                        eprintln!("blitz provenance loop={start} pass={} storage={} reference={} parent={} join={} facts={} new_facts={newly_joined_facts} cumulative_storage={} cumulative_reference={} cumulative_parent={} cumulative_join={} cumulative_facts={} cumulative_ssa={} allocation_events={}",
                             replay_pass+1,storage.len(),pointers.len(),self.reborrows.len(),
-                            self.join_loan_identities.0.borrow().len(),facts.len());
+                            self.join_loan_identities.0.borrow().len(),facts.len(),
+                            totals.storage.len(),totals.reference.len(),totals.parent.len(),
+                            self.join_loan_identities.0.borrow().len(),totals.facts.len(),
+                            totals.allocated_ssa.len(),totals.allocation_events);
                     }
                     if !changed {converged=true;break;}
                     header=next_header;
@@ -3000,10 +3051,13 @@ fn lower_records(functions:&[Function],records:&HashMap<String,HashMap<String,Ty
         let mut inferred_borrow_widths=HashMap::new();
         inferred_aggregate_borrow_widths(&f.statements,records,&mut inferred_borrow_widths,&mut HashMap::new());
         let mut local_slots=HashMap::new();let mut aggregate_local_slots=HashMap::new();
-        let mut conditional_arm_slots=HashMap::new();let mut aggregate_borrow_slots=HashMap::new();let mut next_id=physical.len();
+        let mut conditional_arm_slots=HashMap::new();let mut aggregate_borrow_slots=HashMap::new();let mut dynamic_projection_slots=HashMap::new();let mut next_id=physical.len();
         if borrowing {visit_local_declarations(&f.statements,&mut |stmt| {
             let key=stmt as *const Stmt as usize;
             local_slots.insert(key,next_id);next_id+=1;
+            if matches!(stmt,Stmt::Let(_,_,Expr::Index(..))|Stmt::LetMut(_,_,Expr::Index(..))) {
+                dynamic_projection_slots.insert(key,next_id);next_id+=1;
+            }
             let (annotation,expr)=match stmt {Stmt::Let(_,t,e)|Stmt::LetMut(_,t,e)=>(t.as_deref(),e),_=>unreachable!()};
             if let Expr::If(_,yes,no)=expr {
                 if matches!(yes.as_ref(),Expr::Borrow(..)) || matches!(no.as_ref(),Expr::Borrow(..)) {
@@ -3033,7 +3087,7 @@ fn lower_records(functions:&[Function],records:&HashMap<String,HashMap<String,Ty
             };
             if let Some(count)=count.filter(|n|*n>0 && *n<=256){aggregate_local_slots.insert(key,(next_id..next_id+count).collect());next_id+=count;}
         });}
-        let mut l=Lowerer{statics,static_aggregate_bindings,static_aggregate_returns:&static_aggregate_returns,static_returns:&static_returns,static_params:&static_params,region_origins:&region_origins,scalar_return_origin,projection_return_origin,direct_return_fields:&direct_return_fields,tail_loan_uses,box_layouts,box_slots,boxes,box_param_layouts:&box_param_layouts,box_return_layouts:&box_return_layouts,box_params:&box_params,box_returns:&box_returns,protected_boxes:HashSet::new(),aggregate_returns:&aggregate_returns,aggregate_origin:aggregate_returns.get(&f.name).map(|v|region_origins.get(&f.name).cloned().unwrap_or_else(||vec![v.2])).unwrap_or_default().into_iter().map(|i|f.params[i].0.clone()).collect(),aggregate_params:&aggregate_params,raw_returns:&raw_returns,raw_params:&raw_params,reference_returns:&reference_returns,record_params:&record_params,record_returns:&record_returns,return_pointer,return_shapes:&return_shapes,inferred:infer_locals(f,&inference_signatures,records,&inference_shapes,&inference_records)?,records,record_declarations,record_bytes,aggregates,signatures:&signatures,parameter_shapes:&parameter_shapes,name:&f.name,result,variables:scope,references,mutable_reference_bindings:HashSet::new(),branch_reference_state:None,join_loan_identities:JoinLoanIdentities::default(),reborrows:HashMap::new(),heap_field_loans:HashMap::new(),aggregate_refs,reference_params:&reference_params,borrowing,local_slots:std::rc::Rc::new(local_slots),aggregate_local_slots:std::rc::Rc::new(aggregate_local_slots),conditional_arm_slots:std::rc::Rc::new(conditional_arm_slots),aggregate_borrow_slots:std::rc::Rc::new(aggregate_borrow_slots),active_aggregate_borrow:None,next_id,next_label:0,loops:Vec::new(),loop_reference_exits:Vec::new(),operations};
+        let mut l=Lowerer{statics,static_aggregate_bindings,static_aggregate_returns:&static_aggregate_returns,static_returns:&static_returns,static_params:&static_params,region_origins:&region_origins,scalar_return_origin,projection_return_origin,direct_return_fields:&direct_return_fields,tail_loan_uses,box_layouts,box_slots,boxes,box_param_layouts:&box_param_layouts,box_return_layouts:&box_return_layouts,box_params:&box_params,box_returns:&box_returns,protected_boxes:HashSet::new(),aggregate_returns:&aggregate_returns,aggregate_origin:aggregate_returns.get(&f.name).map(|v|region_origins.get(&f.name).cloned().unwrap_or_else(||vec![v.2])).unwrap_or_default().into_iter().map(|i|f.params[i].0.clone()).collect(),aggregate_params:&aggregate_params,raw_returns:&raw_returns,raw_params:&raw_params,reference_returns:&reference_returns,record_params:&record_params,record_returns:&record_returns,return_pointer,return_shapes:&return_shapes,inferred:infer_locals(f,&inference_signatures,records,&inference_shapes,&inference_records)?,records,record_declarations,record_bytes,aggregates,signatures:&signatures,parameter_shapes:&parameter_shapes,name:&f.name,result,variables:scope,references,mutable_reference_bindings:HashSet::new(),branch_reference_state:None,join_loan_identities:JoinLoanIdentities::default(),reborrows:HashMap::new(),heap_field_loans:HashMap::new(),aggregate_refs,reference_params:&reference_params,borrowing,local_slots:std::rc::Rc::new(local_slots),aggregate_local_slots:std::rc::Rc::new(aggregate_local_slots),conditional_arm_slots:std::rc::Rc::new(conditional_arm_slots),aggregate_borrow_slots:std::rc::Rc::new(aggregate_borrow_slots),active_aggregate_borrow:None,dynamic_projection_slots:std::rc::Rc::new(dynamic_projection_slots),active_dynamic_projection:None,diagnostic_totals:std::rc::Rc::new(std::cell::RefCell::new(ProvenanceDiagnosticTotals::default())),diagnostics_enabled:std::env::var_os("BLITZ_PROVENANCE_DIAGNOSTICS").is_some(),next_id,next_label:0,loops:Vec::new(),loop_reference_exits:Vec::new(),operations};
         let initial_continuation=l.tail_loan_uses.clone();let (terminated,_)=l.statements(&f.statements,false,false,&initial_continuation)?;
         if terminated {
             if f.tail.is_some() {return Err(format!("function '{}': unreachable tail expression",f.name));}
@@ -4174,6 +4228,57 @@ mod replay_storage_identity_regression {
         let b=sites("let padding=1+2+3;");
         assert!(!a.is_empty(),"expected reference-producing addresses");
         assert_eq!(a,b,"projected reborrow ancestry changed under unrelated temporary allocation");
+    }
+
+    #[test]
+    fn dynamic_index_projection_site_ignores_temporary_allocation_order() {
+        // A runtime index of an aggregate REFERENCE is already supported.
+        // The distinct syntax &array[i] remains unsupported by the frontend.
+        fn ids(prefix:&str)->Vec<usize>{
+            let source=format!("fn main()->i32{{{prefix}let a=[19i32,23];let r=&a;let i=1usize;let x=r[i];x+19}}");
+            let module=super::compile_source(&source).expect("runtime aggregate-reference index");
+            module.procedures[0].operations.iter().filter_map(|op|match op {
+                super::Op::IndexedLoad{id,..}=>Some(*id),_=>None
+            }).collect()
+        }
+        let a=ids("let padding=1;");
+        let b=ids("let padding=1+2+3;");
+        assert_eq!(a.len(),2,"bounds-check and pointer-selection indexed loads");
+        assert_eq!(a.last(),b.last(),"runtime projected pointer identity moved with temporary allocation order");
+    }
+    #[test]
+    fn distinct_dynamic_projection_sites_keep_distinct_lexical_ids() {
+        fn pointers(prefix:&str)->Vec<usize>{
+            let source=format!("fn main()->i32{{{prefix}let a=[19i32,23];let r=&a;let i=1usize;let x=r[i];let y=r[i];x+y}}");
+            let module=super::compile_source(&source).expect("independent runtime projection sites");
+            module.procedures[0].operations.iter().filter_map(|op|match op {
+                super::Op::IndexedLoad{id,..}=>Some(*id),_=>None
+            }).collect()
+        }
+        let a=pointers("let padding=1;");
+        let b=pointers("let padding=1+2+3;");
+        assert_eq!(a.len(),4,"two dynamic selections each have a bound check and a pointer selection");
+        assert_eq!(vec![a[1],a[3]],vec![b[1],b[3]],"runtime pointer selection sites changed identity");
+        assert_ne!(a[1],a[3],"two separate dynamic projection sites must never share an identity");
+    }
+    #[test]
+    fn nested_dynamic_projection_uses_distinct_internal_pointer_slots() {
+        let source="fn main()->i32{let a=[19i32,23];let indices=[0usize,1usize];let r=&a;let s=&indices;let k=1usize;let selected=r[s[k]];selected+19}";
+        let module=super::compile_source(source).expect("nested runtime array projection");
+        let ids:Vec<_>=module.procedures[0].operations.iter().filter_map(|op|match op {
+            super::Op::IndexedLoad{id,..}=>Some(*id),_=>None
+        }).collect();
+        assert_eq!(ids.len(),4,"two bounds checks and two pointer selections");
+        assert_eq!(ids.iter().collect::<std::collections::HashSet<_>>().len(),ids.len(),
+            "two nested projection operations must not reuse the same SSA pointer identity");
+    }
+    #[test]
+    fn dynamic_indexed_scalar_borrow_is_explicitly_unsupported() {
+        let constant="fn main()->i32{let a=[19i32,23];let x=&a[1];*x+19}";
+        assert!(super::compile_source(constant).is_ok());
+        let dynamic="fn main()->i32{let a=[19i32,23];let i=1usize;let x=&a[i];*x+19}";
+        let err=super::compile_source(dynamic).unwrap_err();
+        assert!(err.contains("borrow index must be constant"),"unexpected limitation: {err}");
     }
 
     #[test]

@@ -1,0 +1,80 @@
+
+running 37 tests
+test aggregate_backward_constraints ... ok
+test aggregate_reborrowing_and_last_use ... ok
+test aggregate_reference_parameters ... warning: field `b` is never read
+ --> /tmp/blitz-aggregate-param-244221-2/ref.rs:1:19
+  |
+1 | struct Pair{a:i32,b:i32} fn update(p:&mut Pair,v:&mut [i32;2]){p.a+=2;v[1]+=4;} fn forward(p:&mut Pair,v:&mut [i32;2]){update(p,v);} fn r...
+  |        ----       ^
+  |        |
+  |        field in this struct
+  |
+  = note: `#[warn(dead_code)]` on by default
+
+warning: 1 warning emitted
+
+ok
+test aggregate_reference_returns ... warning: field `b` is never read
+ --> /tmp/blitz-aggregate-return-244221-3/ref.rs:1:19
+  |
+1 | struct Pair{a:i32,b:i32} fn update(p:&mut Pair)->&mut Pair{p.a+=2;p} fn array(v:&[i32;2])->&[i32;2]{return v;} fn answer()->i32{let mut p...
+  |        ----       ^
+  |        |
+  |        field in this struct
+  |
+  = note: `#[warn(dead_code)]` on by default
+
+warning: 1 warning emitted
+
+ok
+test aggregate_region_return_reborrow_x86 ... ok
+test aggregate_region_unions ... ok
+test array_parameters_execution ... ok
+test array_returns_execution ... ok
+test array_value_copies ... ok
+test borrowed_array_dynamic_bounds ... ok
+test borrowed_array_dynamic_indexing ... ok
+test bounded_raw_pointer_offsets ... ok
+test branch_effects_nested_aggregate_continuation_x86 ... ok
+test break_only_projected_loan_remains_protected_x86 ... error[E0506]: cannot assign to `box_value.inner.small` because it is borrowed
+  --> /tmp/blitz-break-edge-244221-27/invalid.rs:13:21
+   |
+5  |             let borrowed=&box_value.inner.small;
+   |                          ---------------------- `box_value.inner.small` is borrowed here
+...
+9  |                     let seen=*borrowed;
+   |                              --------- borrow later used here
+...
+13 |                     box_value.inner.small+=1;
+   |                     ^^^^^^^^^^^^^^^^^^^^^^^^ `box_value.inner.small` is assigned to here but it was already borrowed
+
+error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0506`.
+ok
+test byte_ranged_projected_field_loans_x86 ... ok
+test call_disjoint_aggregate_projections_x86 ... ok
+test call_disjoint_mutable_deref_spans_x86 ... ok
+test call_whole_aggregate_reborrow_x86 ... ok
+test canonical_nested_projected_loop_edges_x86 ... ok
+test conditional_aggregate_all_origins_cross_backend ... ok
+test conditional_aggregate_reborrow_x86 ... ok
+test conditional_boxed_aggregate_x86 ... ok
+test conditional_boxed_nested_field_borrow_x86 ... ok
+test conditional_direct_aggregate_x86 ... ok
+test conditional_direct_borrow_origins_x86 ... ok
+test conditional_local_reference_origin_union_x86 ... ok
+test conditional_mutable_reference_binding_joins_x86 ... ok
+test conditional_nested_aggregate_lazy_condition_x86 ... ok
+test conditional_nested_aggregate_x86 ... ok
+test conditional_outer_loans_expire_after_last_branch_use_x86 ... ok
+test conditional_projected_byte_ranges_remain_disjoint_x86 ... ok
+test conditional_projected_external_origins_x86 ... ok
+test conditional_projected_reassignment_cross_backend ... ok
+test conditional_projected_region_keys_expire_at_last_use_x86 ... ok
+test conditional_projected_return_cross_backend ... ok
+test conditional_reborrow_of_named_scalar_references_x86 ... ok
+test conditional_reference_return_regions_x86 ... ok
+
+test result: ok. 37 passed; 0 failed; 0 ignored; 0 measured; 109 filtered out; finished in 8.38s

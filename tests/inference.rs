@@ -3540,3 +3540,34 @@ fn reserved_iteration_local_aggregate_escape_rejected_x86() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn dynamic_aggregate_reference_index_native_x86() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e|e.into_inner());
+    let dir=isolated_dir("blitz-dynamic-reference-index");
+    let bodies=[
+        "let a=[19i32,23];let r=&a;let i=1usize;let selected=r[i];selected+19",
+        "let a=[19i32,23];let r=&a;let i=if true{1usize}else{0usize};let selected=r[i];selected+19",
+        "let a=[19i32,23];let r=&a;let mut i=0usize;let mut total=0i32;while i<2usize{let selected=r[i];total+=selected;i+=1usize;}total",
+        "let a=[[19i32,23],[3,4]];let r=&a;let i=0usize;let j=1usize;let selected=r[i][j];selected+19",
+        "let a=[19i32,23];let r=&a;let s=&a;let i=1usize;let selected=r[i];let other=s[0];selected+other",
+        "let a=[19i32,23];let indices=[0usize,1usize];let r=&a;let s=&indices;let k=1usize;let selected=r[s[k]];selected+19",
+    ];
+    for (case,body) in bodies.iter().enumerate(){
+        let source=format!("fn main()->i32{{{body}}}");
+        let mut module=ir::compile_source(&source).unwrap_or_else(|e|panic!("case {case}: {e}"));
+        for optimize in [false,true] {
+            if optimize {optimizer::optimize(&mut module);}
+            let exe=dir.join(format!("blitz-{case}-{optimize}"));
+            fs::write(&exe,native::executable(&module).unwrap()).unwrap();
+            fs::set_permissions(&exe,fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42),"Blitz case {case}");
+        }
+        let reference=dir.join(format!("rustc-{case}.rs"));
+        let output=dir.join(format!("rustc-{case}"));
+        fs::write(&reference,format!("{} fn main(){{std::process::exit(answer());}}",source.replace("fn main()->i32", "fn answer()->i32"))).unwrap();
+        assert!(Command::new("rustc").arg(&reference).arg("-Awarnings").arg("-o").arg(&output).status().unwrap().success());
+        assert_eq!(Command::new(&output).status().unwrap().code(),Some(42));
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
