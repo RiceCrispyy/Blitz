@@ -1,0 +1,218 @@
+Module {
+    procedures: [
+        Procedure {
+            name: "main",
+            params: [],
+            result: I32,
+            operations: [
+                Constant {
+                    id: 12,
+                    value: 19,
+                },
+                HeapAlloc {
+                    id: 0,
+                    size: None,
+                },
+                HeapStore {
+                    pointer: 0,
+                    value: 12,
+                    ty: I32,
+                },
+                Copy {
+                    id: 13,
+                    value: 0,
+                },
+                Constant {
+                    id: 14,
+                    value: 1,
+                },
+                Constant {
+                    id: 15,
+                    value: 23,
+                },
+                HeapAlloc {
+                    id: 1,
+                    size: None,
+                },
+                HeapStore {
+                    pointer: 1,
+                    value: 15,
+                    ty: I32,
+                },
+                Copy {
+                    id: 16,
+                    value: 1,
+                },
+                Constant {
+                    id: 17,
+                    value: 1,
+                },
+                Constant {
+                    id: 18,
+                    value: 0,
+                },
+                Copy {
+                    id: 8,
+                    value: 18,
+                },
+                Label {
+                    label: 0,
+                },
+                Copy {
+                    id: 19,
+                    value: 8,
+                },
+                Constant {
+                    id: 20,
+                    value: 3,
+                },
+                Compare {
+                    id: 21,
+                    operator: "<",
+                    lhs: 19,
+                    rhs: 20,
+                },
+                BranchFalse {
+                    value: 21,
+                    label: 1,
+                },
+                Copy {
+                    id: 22,
+                    value: 8,
+                },
+                Constant {
+                    id: 23,
+                    value: 0,
+                },
+                Compare {
+                    id: 24,
+                    operator: "==",
+                    lhs: 22,
+                    rhs: 23,
+                },
+                BranchFalse {
+                    value: 24,
+                    label: 2,
+                },
+                Constant {
+                    id: 25,
+                    value: 0,
+                },
+                Copy {
+                    id: 14,
+                    value: 25,
+                },
+                HeapFree {
+                    pointer: 13,
+                    size: None,
+                },
+                Constant {
+                    id: 26,
+                    value: 19,
+                },
+                HeapAlloc {
+                    id: 2,
+                    size: None,
+                },
+                HeapStore {
+                    pointer: 2,
+                    value: 26,
+                    ty: I32,
+                },
+                Copy {
+                    id: 13,
+                    value: 2,
+                },
+                Constant {
+                    id: 27,
+                    value: 1,
+                },
+                Copy {
+                    id: 14,
+                    value: 27,
+                },
+                Jump {
+                    label: 3,
+                },
+                Label {
+                    label: 2,
+                },
+                Label {
+                    label: 3,
+                },
+                IndirectLoad {
+                    id: 28,
+                    pointer: 16,
+                    ty: I32,
+                },
+                Copy {
+                    id: 9,
+                    value: 28,
+                },
+                Constant {
+                    id: 29,
+                    value: 1,
+                },
+                Binary {
+                    id: 30,
+                    operator: '+',
+                    lhs: 8,
+                    rhs: 29,
+                },
+                Copy {
+                    id: 8,
+                    value: 30,
+                },
+                Jump {
+                    label: 0,
+                },
+                Label {
+                    label: 1,
+                },
+                IndirectLoad {
+                    id: 31,
+                    pointer: 13,
+                    ty: I32,
+                },
+                IndirectLoad {
+                    id: 32,
+                    pointer: 16,
+                    ty: I32,
+                },
+                Binary {
+                    id: 33,
+                    operator: '+',
+                    lhs: 31,
+                    rhs: 32,
+                },
+                BranchFalse {
+                    value: 17,
+                    label: 4,
+                },
+                HeapFree {
+                    pointer: 16,
+                    size: None,
+                },
+                Label {
+                    label: 4,
+                },
+                BranchFalse {
+                    value: 14,
+                    label: 5,
+                },
+                HeapFree {
+                    pointer: 13,
+                    size: None,
+                },
+                Label {
+                    label: 5,
+                },
+                Return {
+                    value: Some(
+                        33,
+                    ),
+                },
+            ],
+        },
+    ],
+}

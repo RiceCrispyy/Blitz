@@ -1,0 +1,19 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+running 13 tests
+test stable_heap_allocation_sites_native_x86 ... ok
+test stack_arguments_execution ... ok
+test static_aggregate_parameters_execution ... ok
+test static_aggregate_return_execution ... ok
+test static_aggregate_storage_execution ... ok
+test static_direct_reads_use_persistent_storage ... ok
+test static_pages_are_read_only_in_arm_guest ... ok
+test static_wide_binary_storage_execution ... ok
+test static_wide_typed_reference_execution ... ok
+test terminated_conditional_branch_does_not_inherit_continuation_loans_x86 ... ok
+test tuple_execution ... ok
+test whole_local_aggregate_references_and_scoped_borrows ... ok
+test wide_constant_execution ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 150 filtered out; finished in 4.45s

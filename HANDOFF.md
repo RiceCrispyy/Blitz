@@ -615,3 +615,29 @@ Offline check, release build and all nine suites passed: 119 library,
 compound, graph, IR — total **333/333**. Inference was verified in bounded
 batches after a combined-run timeout. Release reports `blitz 0.4.47`.
 `AGENTS.md` and the 128-pass replay safeguard remain unchanged.
+
+## 2026-12-04 — Loop-entry Box ownership joins and native deallocation verification
+
+Production `src/ir.rs` now accepts a supported outer Box consumed and
+reinitialized inside a loop. Branch joins retain the finite ownership-state
+status domain; loop entry (including zero iterations) and normal backedges
+join under subset ordering, and exact owner slots remain mandatory.
+Continue/break edges reject consumed owners that have not been restored.
+Uncertain ownership and unsupported generalized loop-carried transfers remain
+conservatively rejected. `AGENTS.md`, provenance facts, join interning and the
+128-pass convergence safeguard remain unchanged.
+
+Regression-first baseline failed with `conditional Box destruction of
+loop-entry owner unsupported`. Two new inference tests cover normal,
+continue, break, zero/one/multiple iterations, two independent owners and
+negative borrow/use-after-move behavior. Both native optimization modes and
+rustc comparisons passed. 119 library, 163 inference (seven bounded batches),
+53 additional integration tests = 335 passing. Offline Cargo check and
+optimized release compilation succeeded; executable version 0.4.47. Native
+ptrace accounting observed one, two and four allocations/frees respectively
+for zero-iteration, continue/break and two-owner scenarios, with no duplicate
+or missing successful frees in the tested programs. Details and traces:
+`verification_logs/loop_entry/`. Remaining: generalized loop-header/exit
+ownership for paths that do not restore owner bindings, interprocedural
+consumption, dynamic heap abstraction, recursive ancestry termination,
+and Windows verification.

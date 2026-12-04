@@ -1,0 +1,44 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+running 25 tests
+test direct_return_leaf_preserves_signature_borrow ... ok
+test direct_static_reference_call_dereference_x86 ... ok
+test dynamic_aggregate_reference_index_native_x86 ... ok
+test explicit_and_repeated_arrays ... ok
+test explicit_lifetimes_and_projected_return_provenance ... ok
+test finite_ownership_join_native_and_rustc ... ok
+test float_constant_execution ... ok
+test heap_allocation_foundations ... ok
+test heap_allocation_site_repeats_distinct_dynamic_instances_x86 ... ok
+test heap_return_site_multiple_live_owner_scaling_x86 ... ok
+test heap_return_site_two_live_owners_cross_backend_x86 ... ok
+test isize_execution ... ok
+test later_scalar_constraints ... ok
+test lexical_scalar_reborrowing_and_disjoint_fields ... ok
+test local_raw_pointers ... ok
+test local_scalar_references ... ok
+test loop_carried_conditional_reference_origins_x86 ... error[E0506]: cannot assign to `x` because it is borrowed
+ --> /tmp/blitz-loop-origin-union-507273-16/invalid.rs:3:9
+  |
+1 | fn run()->i32 {let mut x=19;let y=23;let a=&x;let b=&y;
+  |                                            -- `x` is borrowed here
+2 |         let mut i=0;while i<2 {let selected=if i==0 {a}else{b};
+  |                                                      - borrow later used here
+3 |         x+=1;let seen=*selected;i+=1;}x}
+  |         ^^^^ `x` is assigned to here but it was already borrowed
+
+error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0506`.
+ok
+test loop_carried_reference_reassignment_frontend_boundary_x86 ... ok
+test loop_distinct_signature_parents_x86 ... ok
+test loop_entry_box_conditional_replacement_x86 ... ok
+test loop_entry_box_restoration_control_edges_x86 ... ok
+test loop_header_signature_conflicts_x86 ... ok
+test loop_iteration_local_reference_escape_x86 ... ok
+test loop_join_deref_reborrow_assignment_x86 ... ok
+test loop_join_deref_reborrow_x86 ... ok
+
+test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 138 filtered out; finished in 5.59s

@@ -1,0 +1,31 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+running 25 tests
+test loop_join_direct_deref_return_x86 ... ok
+test loop_join_multi_direct_deref_return_x86 ... ok
+test loop_join_multi_returned_reference_x86 ... ok
+test loop_join_returned_reference_x86 ... ok
+test loop_local_box_drop_flags_native_x86 ... ok
+test loop_local_projected_borrow_expires_before_next_iteration_x86 ... ok
+test loop_mutable_reference_rebinding_x86 ... ok
+test loop_path_reference_origin_x86 ... ok
+test loop_reassignment_preserves_conditional_source_origins_x86 ... ok
+test loop_static_origin_requires_all_predecessors ... ok
+test loop_terminal_reference_rebinding_edges_x86 ... ok
+test mixed_region_origins ... ok
+test module_constants_execution ... ok
+test module_float_constants_execution ... ok
+test module_static_parameter_provenance ... ok
+test module_static_storage_execution ... ok
+test module_wide_constants_execution ... ok
+test multi_direct_projected_return_cross_backend ... ok
+test multidimensional_arrays ... ok
+test mutable_shared_reference_binding_reassignment_x86 ... ok
+test narrow_integer_edges ... ok
+test narrow_integer_execution ... ok
+test nested_conditional_named_projected_borrow_x86 ... ok
+test nested_local_record_assignment_x86 ... ok
+test nested_local_record_literal_x86 ... ok
+
+test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 138 filtered out; finished in 7.39s

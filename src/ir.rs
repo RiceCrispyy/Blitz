@@ -2882,7 +2882,7 @@ impl Lowerer<'_> {
                     if let Some((slot,t,mutable))=self.box_slots.get(name).copied(){
                     if !mutable{return Err("assignment requires mutable Box".into());}
                     let live=self.boxes.get(name).is_some_and(Option::is_some);
-                    if !live&&self.protected_boxes.contains(name){return Err("conditional reinitialization of moved Box unsupported".into());}
+                    if !live&&self.protected_boxes.contains(name)&&!self.loops.last().is_some_and(|(_,_,keep)|keep.contains(name)){return Err("conditional reinitialization of moved Box unsupported".into());}
                     if live{self.check_borrow_access(slot,true)?;}
                     let pointer=if t==Type::Unit{let expected=self.box_layouts[name].clone();let annotation=match &expected{Aggregate::Record(_,_,r)=>Some(r.as_str()),_=>None};let hint=match &expected{Aggregate::Array(v,..)=>Some(v[0].1),_=>None};let (pointer,layout)=self.aggregate_box_value(expr,annotation,hint)?;if !Self::same_box_layout(&expected,&layout){return Err("aggregate Box assignment type mismatch".into());}pointer}else{self.owned_value(expr,Some(t))?.0};
                     // Evaluate RHS first: it may consume the old value, including self-assignment.
@@ -2977,7 +2977,12 @@ impl Lowerer<'_> {
                             // supported here; their flags are reset by each
                             // execution of the lexical declaration.
                             if !allow_merge && self.loops.last().is_some_and(|(_,_,keep)|keep.contains(name)) {
-                                continue;
+                                // An owner that entered the loop must be definitely
+                                // reinitialized before every reachable backedge.
+                                // A runtime drop flag alone cannot prove this.
+                                if !state.definitely_available() {
+                                    return Err("loop-entry Box may be consumed without reinitialization".into());
+                                }
                             }
                             if state.0.contains(&OwnerStatus::Available)
                                 && state.0.contains(&OwnerStatus::Moved) {
@@ -2989,7 +2994,9 @@ impl Lowerer<'_> {
                         }
                         if !yes_ends&&!no_ends {
                             for (name,state) in &status {
-                                if !allow_merge && self.loops.last().is_some_and(|(_,_,keep)|keep.contains(name)) {continue;}
+                                // Loop-entry replacements use the pre-reserved
+                                // owner slot: equal abstract availability does not
+                                // justify merging distinct physical ownership slots.
                                 if state.definitely_available()
                                     && yes_boxes.get(name)!=no_boxes.get(name) {
                                     return Err("conditional Box ownership identities disagree".into());
@@ -3023,6 +3030,10 @@ impl Lowerer<'_> {
                         if let Some(slots)=self.aggregate_local_slots.get(&(stmt as *const Stmt as usize)) {iteration_slots.extend(slots.iter().copied());}
                     });
                     let mut header=(self.references.clone(),self.reborrows.clone(),self.heap_field_loans.clone());
+                    // Loop entry is a real predecessor: zero iterations are
+                    // possible. Keep the finite ownership alternatives distinct
+                    // from pointer/heap-slot equivalence.
+                    let mut owner_header=box_ownership_join(&baseline.boxes,&[(false,&baseline.boxes)]);
                     let mut converged=false;
                     // Optional, bounded diagnostics of the semantic state.
                     // Instrumentation never affects the join or convergence test.
@@ -3057,7 +3068,28 @@ impl Lowerer<'_> {
                     let incoming_refs=self.references.clone();
                     let incoming_parents=self.reborrows.clone();
                     let incoming_offsets=self.heap_field_loans.clone();
-                    let (returns,_)=self.statements(body,true,false,&backedge)?;
+                    let (returns,body_boxes)=self.statements(body,true,false,&backedge)?;
+                    if !returns {
+                        // Join initial entry with the normal backedge under the
+                        // finite status lattice. A may-moved owner is *not*
+                        // suitable for another iteration. Distinct physical
+                        // slots remain a separate mandatory check.
+                        let backedge_owner_states=box_ownership_join(
+                            &baseline.boxes,&[(false,&body_boxes)]);
+                        for (name,entry) in &baseline.boxes {
+                            if let Some(original)=entry {
+                                let current=owner_header.get(name).cloned().unwrap_or_default();
+                                let edge=backedge_owner_states.get(name).cloned().unwrap_or_default();
+                                let merged=current.join(&edge);
+                                if !merged.definitely_available()
+                                    || body_boxes.get(name)!=Some(&Some(*original))
+                                    || self.conditional_box_owners.contains(name) {
+                                    return Err("loop backedge Box ownership not definitely restored".into());
+                                }
+                                if merged!=current {owner_header.insert(name.clone(),merged);changed=true;}
+                            }
+                        }
+                    }
                     let body_state=self.branch_reference_state.take();
                     self.loops.pop();
                     let edge_states=self.loop_reference_exits.pop().expect("loop edge snapshot stack");
@@ -3138,6 +3170,11 @@ impl Lowerer<'_> {
                     if !converged{return Err("loop reference metadata did not converge".into());}
                 }
                 Stmt::Break|Stmt::Continue=>{let (start,end,keep)=self.loops.last().cloned().ok_or("break or continue outside loop")?;
+                    for name in &keep {
+                        if self.boxes.get(name).is_some_and(Option::is_none) || self.conditional_box_owners.contains(name) {
+                            return Err("loop control edge carries consumed Box owner".into());
+                        }
+                    }
                     let state=(self.references.clone(),self.reborrows.clone(),self.heap_field_loans.clone());
                     self.loop_reference_exits.last_mut().expect("active loop reference edges")
                         .push((matches!(stmt,Stmt::Break),state));
@@ -3146,9 +3183,9 @@ impl Lowerer<'_> {
                 Stmt::Expr(Expr::Call(n,args)) if n=="drop" && !self.signatures.contains_key(n) && args.len()==1=>{
                     let pointer=if let Expr::Name(owner)=&args[0] {
                         if self.boxes.contains_key(owner){
-                            if self.loops.last().is_some_and(|(_,_,keep)|keep.contains(owner)) {
-                                return Err("conditional Box destruction of loop-entry owner unsupported".into());
-                            }
+                            // Permit a loop-entry owner to be consumed only
+                            // when all outgoing loop paths reestablish ownership.
+                            // The conditional and loop-edge checks enforce this.
                             self.consume_box_for_drop(owner)?
                         }
                         else if self.aggregate_box_expr(&args[0]){self.aggregate_box_value(&args[0],None,None)?.0}

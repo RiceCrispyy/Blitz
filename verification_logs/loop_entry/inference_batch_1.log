@@ -1,0 +1,31 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+running 25 tests
+test conditional_aggregate_reborrow_x86 ... ok
+test conditional_box_drop_runtime_paths_x86 ... ok
+test conditional_box_reassignment_and_transfer_native_x86 ... ok
+test conditional_boxed_aggregate_x86 ... ok
+test conditional_boxed_nested_field_borrow_x86 ... ok
+test conditional_direct_aggregate_x86 ... ok
+test conditional_direct_borrow_origins_x86 ... ok
+test conditional_local_reference_origin_union_x86 ... ok
+test conditional_mutable_reference_binding_joins_x86 ... ok
+test conditional_nested_aggregate_lazy_condition_x86 ... ok
+test conditional_nested_aggregate_x86 ... ok
+test conditional_outer_loans_expire_after_last_branch_use_x86 ... ok
+test conditional_projected_byte_ranges_remain_disjoint_x86 ... ok
+test conditional_projected_external_origins_x86 ... ok
+test conditional_projected_reassignment_cross_backend ... ok
+test conditional_projected_region_keys_expire_at_last_use_x86 ... ok
+test conditional_projected_return_cross_backend ... ok
+test conditional_reborrow_of_named_scalar_references_x86 ... ok
+test conditional_reference_return_regions_x86 ... ok
+test conditional_same_storage_aggregate_x86 ... ok
+test conditional_scalar_reference_identity_native_x86 ... ok
+test conditional_static_scalar_returns_cross_backend ... ok
+test contextual_inference_execution ... ok
+test contextual_ranges_and_conflicts ... ok
+test direct_borrowed_reference_call_dereference_x86 ... ok
+
+test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 138 filtered out; finished in 4.85s
