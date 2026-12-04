@@ -1,0 +1,5 @@
+    Checking blitz v0.4.47 (/mnt/data/recovery/repo)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.55s
+   Compiling blitz v0.4.47 (/mnt/data/recovery/repo)
+    Finished `release` profile [optimized] target(s) in 14.07s
+blitz 0.4.47

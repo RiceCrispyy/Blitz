@@ -1649,6 +1649,50 @@ impl Lowerer<'_> {
                 for key in temporary_borrows{self.references.remove(&key);self.heap_field_loans.remove(&key);}for key in temporary_reborrows{self.reborrows.remove(&key);}
                 Ok(inputs)
     }
+    fn aggregate_writable(a:&Aggregate)->bool {match a{Aggregate::Record(_,w,_)|Aggregate::Array(_,w,_)=>*w}}
+    fn conditional_aggregate_candidate(&self,e:&Expr)->bool {match e {
+        Expr::If(_,a,b)=>self.conditional_aggregate_candidate(a)&&self.conditional_aggregate_candidate(b),
+        Expr::Name(n)=>self.aggregate_refs.contains_key(n),
+        Expr::Borrow(n,_)=>self.aggregates.contains_key(n)||n.strip_prefix("$box_deref$").is_some_and(|n|self.aggregate_refs.contains_key(n)||self.box_layouts.contains_key(n)),
+        _=>false,
+    }}
+    fn conditional_aggregate_arm(&mut self,e:&Expr,binding:&str)->Result<(String,bool),String>{
+        match e {
+            Expr::Name(n)=>{let m=Self::aggregate_writable(&self.aggregate_refs[n]);self.check_reference_access(n,m)?;Ok((n.clone(),m))},
+            Expr::Borrow(target,m)=>{
+                if let Some(n)=target.strip_prefix("$box_deref$"){if let Some(alias)=self.aggregate_refs.get(n){
+                    if *m&&!Self::aggregate_writable(alias){return Err("mutable reborrow of shared aggregate reference".into());}
+                    self.check_reference_access(n,*m)?;return Ok((n.to_owned(),*m));
+                }}
+                if !self.bind_aggregate_ref(binding,target,None,*m)?{return Err("invalid conditional aggregate storage".into());}
+                Ok((binding.into(),*m))
+            },
+            Expr::If(..)=>{self.lower_conditional_aggregate(binding,e)?;Ok((binding.into(),Self::aggregate_writable(&self.aggregate_refs[binding])))},
+            _=>Err("invalid conditional aggregate arm".into()),
+        }
+    }
+    // Emit each arm inside its own runtime branch, while retaining conservative
+    // compile-time reservations for all reachable backing allocations.
+    fn lower_conditional_aggregate(&mut self,name:&str,e:&Expr)->Result<(),String>{
+        let Expr::If(condition,yes,no)=e else{return Err("expected conditional aggregate".into());};
+        let (test,t)=self.conditional_value(condition,None)?;if t!=Type::Bool{return Err("conditional aggregate condition must be bool".into());}
+        let otherwise=self.next_label;let end=otherwise+1;self.next_label+=2;
+        self.operations.push(Op::BranchFalse{value:test,label:otherwise});
+        let (a,m)=self.conditional_aggregate_arm(yes,&format!("$conditional${name}${otherwise}_0"))?;
+        let left=self.aggregate_refs[&a].clone();
+        let l=aggregate_slots(&left);let mut slots=Vec::new();let mut loans=Vec::new();
+        for (pointer,t) in l {let id=self.assign();slots.push((id,t));self.operations.push(Op::Copy{id,value:pointer});for (origin,span,_) in self.projected_call_loans(&a,pointer,t,m)?{loans.push((id,t,origin,span));}}
+        self.operations.push(Op::Jump{label:end});self.operations.push(Op::Label{label:otherwise});
+        let (b,bm)=self.conditional_aggregate_arm(no,&format!("$conditional${name}${otherwise}_1"))?;
+        let right=self.aggregate_refs[&b].clone();
+        if m!=bm||!Self::same_box_layout(&left,&right){return Err("conditional aggregate reference mismatch".into());}
+        for ((id,t),(pointer,_)) in slots.iter().zip(aggregate_slots(&right)){self.operations.push(Op::Copy{id:*id,value:pointer});for (origin,span,_) in self.projected_call_loans(&b,pointer,*t,m)?{loans.push((*id,*t,origin,span));}}
+        self.operations.push(Op::Label{label:end});
+        for (i,(id,t,origin,span)) in loans.into_iter().enumerate(){let key=format!("$aggregate${name}${i}");self.references.insert(key.clone(),(id,t,m,origin));if let Some((offset,_))=span{self.heap_field_loans.insert(key,offset);}}
+        for (i,parent) in [a,b].into_iter().enumerate(){self.reborrows.insert(format!("$region${name}${i}"),(parent,m));}
+        let alias=match left{Aggregate::Record(fields,_,record)=>{let mut keys:Vec<_>=fields.into_keys().collect();keys.sort();Aggregate::Record(keys.into_iter().zip(slots).collect(),m,record)},Aggregate::Array(_,_,shape)=>Aggregate::Array(slots,m,shape)};
+        self.aggregate_refs.insert(name.into(),alias);Ok(())
+    }
     fn statements(&mut self, statements:&[Stmt], nested:bool, branch:bool, continuation:&HashSet<String>)->Result<(bool,HashMap<String,Option<(usize,Type,bool)>>),String>{
         let mut terminated=false;
         let mut declared=HashSet::new();
@@ -1715,50 +1759,15 @@ impl Lowerer<'_> {
                     }
                     if !declared.insert(name.clone()) || (!nested && (self.variables.contains_key(name)||self.aggregates.contains_key(name))){return Err(format!("duplicate binding '{name}'"));}
                     if self.references.contains_key(name)||self.references.contains_key(&format!("$raw${name}"))||self.aggregate_refs.contains_key(name)||((matches!(expr,Expr::Borrow(..))||matches!(expr,Expr::Call(c,_) if self.reference_returns.contains_key(c)||self.aggregate_returns.contains_key(c)))&&(self.variables.contains_key(name)||self.aggregates.contains_key(name))){return Err("reference shadowing unsupported".into());}
-                    // Join existing aggregate bundles leaf by leaf. Parent loans remain
-                    // live on both paths; the selected addresses never become origins.
-                    if let Expr::If(condition,yes,no)=expr {
-                        let candidate = |arm: &Expr, this: &Self| -> bool {match arm {
-                            Expr::Name(n)=>this.aggregate_refs.contains_key(n),
-                            Expr::Borrow(n,_)=>this.aggregates.contains_key(n)||n.strip_prefix("$box_deref$").is_some_and(|n|this.aggregate_refs.contains_key(n)||this.box_layouts.contains_key(n)),
-                            _=>false,
-                        }};
-                        if candidate(yes,self)&&candidate(no,self) {
-                            // Evaluate the condition before creating either loan; address
-                            // formation itself is side-effect free for these storage places.
-                            let (test,t)=self.expression(condition)?;if t!=Type::Bool{return Err("conditional aggregate condition must be bool".into());}
-                            let arm = |expr:&Expr, this:&mut Self, index:usize| -> Result<(String,Option<bool>),String> {match expr {
-                                Expr::Name(n)=>Ok((n.clone(),None)),
-                                Expr::Borrow(target,m)=>{
-                                    if let Some(n)=target.strip_prefix("$box_deref$"){if this.aggregate_refs.contains_key(n){return Ok((n.to_owned(),Some(*m)));}}
-                                    let binding=format!("$conditional${name}${index}");
-                                    if !this.bind_aggregate_ref(&binding,target,None,*m)?{return Err("invalid conditional aggregate storage".into());}
-                                    Ok((binding,Some(*m)))
-                                },
-                                _=>Err("invalid conditional aggregate arm".into()),
-                            }};
-                            let (a,am)=arm(yes,self,0)?;let (b,bm)=arm(no,self,1)?;
-                            if let (Some(left),Some(right))=(self.aggregate_refs.get(&a).cloned(),self.aggregate_refs.get(&b).cloned()) {
-                                let writable=|v:&Aggregate|match v{Aggregate::Record(_,w,_)|Aggregate::Array(_,w,_)=>*w};
-                                let m=am.unwrap_or(writable(&left));
-                                if m!=bm.unwrap_or(writable(&right)) || (m&&(!writable(&left)||!writable(&right))) || !Self::same_box_layout(&left,&right) || matches!(stmt,Stmt::LetMut(..)){return Err("conditional aggregate reference mismatch".into());}
-                                if let Some(annotation)=ty {let (inner,mutable)=aggregate_reference(annotation,self.records)?.ok_or("expected aggregate reference annotation")?;if mutable!=m||!aggregate_matches(&left,&inner,m)?{return Err("conditional aggregate annotation mismatch".into());}}
-                                self.check_reference_access(&a,m)?;self.check_reference_access(&b,m)?;
-                                let mut slots=Vec::new();let mut loans=Vec::new();
-                                let l=aggregate_slots(&left);let r=aggregate_slots(&right);
-                                for ((lp,t),(rp,_)) in l.iter().zip(&r){let id=self.assign();slots.push((id,*t));for (parent,pointer) in [(&a,*lp),(&b,*rp)]{for (origin,span,_) in self.projected_call_loans(parent,pointer,*t,m)?{loans.push((id,*t,origin,span));}}}
-                                let otherwise=self.next_label;let end=otherwise+1;self.next_label+=2;
-                                self.operations.push(Op::BranchFalse{value:test,label:otherwise});
-                                for ((id,_),(value,_)) in slots.iter().zip(l){self.operations.push(Op::Copy{id:*id,value});}
-                                self.operations.push(Op::Jump{label:end});self.operations.push(Op::Label{label:otherwise});
-                                for ((id,_),(value,_)) in slots.iter().zip(r){self.operations.push(Op::Copy{id:*id,value});}
-                                self.operations.push(Op::Label{label:end});
-                                for (i,(id,t,origin,span)) in loans.into_iter().enumerate(){let key=format!("$aggregate${name}${i}");self.references.insert(key.clone(),(id,t,m,origin));if let Some((offset,_))=span{self.heap_field_loans.insert(key,offset);}}
-                                for (i,parent) in [a,b].into_iter().enumerate(){self.reborrows.insert(format!("$region${name}${i}"),(parent,m));}
-                                let alias=match left{Aggregate::Record(fields,_,record)=>{let mut keys:Vec<_>=fields.into_keys().collect();keys.sort();Aggregate::Record(keys.into_iter().zip(slots).collect(),m,record)},Aggregate::Array(_,_,shape)=>Aggregate::Array(slots,m,shape)};
-                                self.aggregate_refs.insert(name.clone(),alias);continue;
-                            }
+                    if matches!(expr,Expr::If(..)) && self.conditional_aggregate_candidate(expr) {
+                        if matches!(stmt,Stmt::LetMut(..)){return Err("mutable conditional aggregate binding unsupported".into());}
+                        self.lower_conditional_aggregate(name,expr)?;
+                        if let Some(annotation)=ty {
+                            let (inner,mutable)=aggregate_reference(annotation,self.records)?.ok_or("expected aggregate reference annotation")?;
+                            let alias=&self.aggregate_refs[name];
+                            if mutable!=Self::aggregate_writable(alias)||!aggregate_matches(alias,&inner,mutable)?{return Err("conditional aggregate annotation mismatch".into());}
                         }
+                        continue;
                     }
                     // A conditional local reference can select either an existing loan
                     // or a direct borrow. Preserve both origins regardless of the
