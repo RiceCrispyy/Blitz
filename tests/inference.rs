@@ -3571,3 +3571,73 @@ fn dynamic_aggregate_reference_index_native_x86() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn shared_runtime_indexed_scalar_borrow_native_x86() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e|e.into_inner());
+    let dir=isolated_dir("blitz-shared-runtime-index-borrow");
+    let bodies=[
+        "let a=[19i32,23];let i=1usize;let selected=&a[i];*selected+19",
+        "let a=[19i32,23];let i=if true{1usize}else{0usize};let selected=&a[i];*selected+19",
+        "let a=[19i32,23];let mut i=0usize;let mut total=0i32;while i<2usize{let selected=&a[i];total+=*selected;i+=1usize;}total",
+        "let a=[19i32,23];let i=1usize;let first=&a[i];let second=&a[0];*first+*second",
+        "let mut a=[19i32,23];let i=1usize;let selected=&mut a[i];*selected+19",
+        "let a=[19i32,23];let i=1usize;let selected=&a[i];let child=&*selected;*child+19",
+        "let mut a=[19i32,23];let i=1usize;let parent=&mut a[i];let child=&mut *parent;*child+19",
+    ];
+    for (case,body) in bodies.iter().enumerate(){
+        let source=format!("fn main()->i32{{{body}}}");
+        let mut module=ir::compile_source(&source).unwrap_or_else(|e|panic!("case {case}: {e}"));
+        for optimize in [false,true] {
+            if optimize {optimizer::optimize(&mut module);}
+            let exe=dir.join(format!("blitz-{case}-{optimize}"));
+            fs::write(&exe,native::executable(&module).unwrap()).unwrap();
+            fs::set_permissions(&exe,fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42),"Blitz case {case}");
+        }
+        let reference=dir.join(format!("rustc-{case}.rs"));
+        let output=dir.join(format!("rustc-{case}"));
+        fs::write(&reference,format!("{} fn main(){{std::process::exit(answer());}}",source.replace("fn main()->i32", "fn answer()->i32"))).unwrap();
+        assert!(Command::new("rustc").arg(&reference).arg("-Awarnings").arg("-o").arg(&output).status().unwrap().success());
+        assert_eq!(Command::new(&output).status().unwrap().code(),Some(42));
+    }
+    let invalid=[
+        "fn main()->i32{let mut a=[19i32,23];let i=1usize;let x=&a[i];a[0]=5;*x+19}",
+        "fn main()->i32{let mut a=[19i32,23];let i=1usize;let x=&mut a[i];let y=&mut a[0];*x+*y}",
+        "fn main()->i32{let mut a=[19i32,23];let i=1usize;let x=&mut a[i];let y=&a[0];*x+*y}",
+    ];
+    for (case,source) in invalid.iter().enumerate(){
+        assert!(ir::compile_source(source).is_err(),"Blitz must reject alias case {case}");
+        let reference=dir.join(format!("invalid-{case}.rs"));
+        fs::write(&reference,format!("{} fn main(){{std::process::exit(answer());}}",source.replace("fn main()->i32","fn answer()->i32"))).unwrap();
+        assert!(!Command::new("rustc").arg(&reference).arg("-Awarnings").arg("--emit=metadata").arg("-o").arg(dir.join(format!("invalid-{case}.rmeta"))).status().unwrap().success(),"rustc must reject alias case {case}");
+    }
+    // Both backends must trap rather than return a value from an
+    // out-of-bounds runtime index. Their trap mechanisms may differ.
+    let oob="fn answer()->i32{let a=[19i32,23];let mut i=0usize;i+=3usize;let selected=&a[i];*selected+19}";
+    let source=oob.replace("fn answer()->i32", "fn main()->i32");
+    let module=ir::compile_source(&source).expect("runtime bounds check must compile");
+    for optimize in [false,true] {
+        let mut module=module.clone();
+        if optimize {optimizer::optimize(&mut module);}
+        let exe=dir.join(format!("oob-{optimize}"));
+        fs::write(&exe,native::executable(&module).unwrap()).unwrap();
+        fs::set_permissions(&exe,fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(!Command::new(&exe).status().unwrap().success(),"Blitz out-of-bounds indexing must trap");
+    }
+    let reference=dir.join("oob.rs");let output=dir.join("oob-rustc");
+    fs::write(&reference,format!("{oob} fn main(){{std::process::exit(answer());}}")).unwrap();
+    assert!(Command::new("rustc").arg(&reference).arg("-Awarnings").arg("-Aunconditional_panic").arg("-o").arg(&output).status().unwrap().success());
+    assert!(!Command::new(&output).status().unwrap().success(),"rustc out-of-bounds indexing must trap");
+    let escape="fn escape()->&'static i32{let a=[19i32,23];let i=1usize;let selected=&a[i];selected} fn main()->i32{42}";
+    assert!(ir::compile_source(escape).is_err(),"local dynamic borrow must not acquire a static lifetime");
+    let reference=dir.join("escape.rs");
+    fs::write(&reference,format!("{} fn main(){{let _=escape();}}",escape.replace("fn main()->i32{42}",""))).unwrap();
+    assert!(!Command::new("rustc").arg(&reference).arg("-Awarnings").arg("--emit=metadata").arg("-o").arg(dir.join("escape.rmeta")).status().unwrap().success());
+    let loop_escape="fn escape()->&'static i32{let mut i=0usize;while i<2usize{let a=[19i32,23];let selected=&a[i];return selected;}i+=1usize;let a=[1i32,2];&a[0]}";
+    assert!(ir::compile_source(loop_escape).is_err(),"iteration-local dynamic borrow must not escape with static lifetime");
+    let reference=dir.join("loop_escape.rs");
+    fs::write(&reference,format!("{loop_escape} fn main(){{let _=escape();}}")).unwrap();
+    assert!(!Command::new("rustc").arg(&reference).arg("-Awarnings").arg("--emit=metadata").arg("-o").arg(dir.join("loop_escape.rmeta")).status().unwrap().success());
+    fs::remove_dir_all(dir).unwrap();
+}

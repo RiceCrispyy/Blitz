@@ -1,0 +1,142 @@
+   Compiling blitz v0.4.47 (/mnt/data/recovery/repo)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.11s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+running 1 test
+error[E0506]: cannot assign to `a[_]` because it is borrowed
+ --> /tmp/blitz-shared-runtime-index-borrow-276053-0/invalid-0.rs:1:64
+  |
+1 | fn answer()->i32{let mut a=[19i32,23];let i=1usize;let x=&a[i];a[0]=5;*x+19} fn main(){std::process::exit(answer());}
+  |                                                          ----- ^^^^^^ -- borrow later used here
+  |                                                          |     |
+  |                                                          |     `a[_]` is assigned to here but it was already borrowed
+  |                                                          `a[_]` is borrowed here
+
+error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0506`.
+error[E0499]: cannot borrow `a[_]` as mutable more than once at a time
+ --> /tmp/blitz-shared-runtime-index-borrow-276053-0/invalid-1.rs:1:74
+  |
+1 | fn answer()->i32{let mut a=[19i32,23];let i=1usize;let x=&mut a[i];let y=&mut a[0];*x+*y} fn main(){std::process::exit(answer());}
+  |                                                          ---------       ^^^^^^^^^ -- first borrow later used here
+  |                                                          |               |
+  |                                                          |               second mutable borrow occurs here
+  |                                                          first mutable borrow occurs here
+  |
+  = help: use `.split_at_mut(position)` to obtain two mutable non-overlapping sub-slices
+
+error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0499`.
+error[E0502]: cannot borrow `a[_]` as immutable because it is also borrowed as mutable
+ --> /tmp/blitz-shared-runtime-index-borrow-276053-0/invalid-2.rs:1:74
+  |
+1 | fn answer()->i32{let mut a=[19i32,23];let i=1usize;let x=&mut a[i];let y=&a[0];*x+*y} fn main(){std::process::exit(answer());}
+  |                                                          ---------       ^^^^^ -- mutable borrow later used here
+  |                                                          |               |
+  |                                                          |               immutable borrow occurs here
+  |                                                          mutable borrow occurs here
+  |
+  = help: use `.split_at_mut(position)` to obtain two mutable non-overlapping sub-slices
+
+error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0502`.
+
+thread 'main' panicked at /tmp/blitz-shared-runtime-index-borrow-276053-0/oob.rs:1:76:
+index out of bounds: the len is 2 but the index is 3
+stack backtrace:
+   0:     0x55f2b69ca77a - std::backtrace_rs::backtrace::libunwind::trace::h2740d05102fd9881
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/../../backtrace/src/backtrace/libunwind.rs:116:5
+   1:     0x55f2b69ca77a - std::backtrace_rs::backtrace::trace_unsynchronized::h93ae2edf130065c8
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/../../backtrace/src/backtrace/mod.rs:66:5
+   2:     0x55f2b69ca77a - std::sys::backtrace::_print_fmt::h7660a544e6110dd9
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/sys/backtrace.rs:66:9
+   3:     0x55f2b69ca77a - <std::sys::backtrace::BacktraceLock::print::DisplayBacktrace as core::fmt::Display>::fmt::hfc616348d9ad0abc
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/sys/backtrace.rs:39:26
+   4:     0x55f2b69e5e63 - core::fmt::rt::Argument::fmt::h3a92517f8117fcd5
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/core/src/fmt/rt.rs:177:76
+   5:     0x55f2b69e5e63 - core::fmt::write::h7ca648217bc79799
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/core/src/fmt/mod.rs:1440:21
+   6:     0x55f2b69c8103 - std::io::Write::write_fmt::h7960c58bfa5ccbcb
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/io/mod.rs:1887:15
+   7:     0x55f2b69ca5c2 - std::sys::backtrace::BacktraceLock::print::h3fb349e80cbe0423
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/sys/backtrace.rs:42:9
+   8:     0x55f2b69cb620 - std::panicking::default_hook::{{closure}}::h3366e5842cba645d
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:295:22
+   9:     0x55f2b69cb400 - std::panicking::default_hook::hd7573a5d4879884b
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:322:9
+  10:     0x55f2b69cbc92 - std::panicking::rust_panic_with_hook::h66e909d048c263a9
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:828:13
+  11:     0x55f2b69cbb2a - std::panicking::begin_panic_handler::{{closure}}::h8d9aa8be7e8634cf
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:701:13
+  12:     0x55f2b69cac79 - std::sys::backtrace::__rust_end_short_backtrace::h7d7e47ef99abf6aa
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/sys/backtrace.rs:168:18
+  13:     0x55f2b69cb7bd - rust_begin_unwind
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:692:5
+  14:     0x55f2b69ab180 - core::panicking::panic_fmt::hf8ffc7c15bfb58a0
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/core/src/panicking.rs:75:14
+  15:     0x55f2b69ab301 - core::panicking::panic_bounds_check::ha76acd1fe0c5813b
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/core/src/panicking.rs:273:5
+  16:     0x55f2b69ab96d - oob::answer::h76f1dace2eff2ea5
+  17:     0x55f2b69ab996 - oob::main::hca9dc35f476a5edd
+  18:     0x55f2b69ab883 - core::ops::function::FnOnce::call_once::h0fefeef9ecc577c9
+  19:     0x55f2b69ab866 - std::sys::backtrace::__rust_begin_short_backtrace::h93a0980a7273a89c
+  20:     0x55f2b69ab849 - std::rt::lang_start::{{closure}}::h8726f03eea0f5758
+  21:     0x55f2b69c67f7 - core::ops::function::impls::<impl core::ops::function::FnOnce<A> for &F>::call_once::h6889704b556d4c77
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/core/src/ops/function.rs:284:13
+  22:     0x55f2b69c67f7 - std::panicking::try::do_call::hb54df035e1ac8c92
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:584:40
+  23:     0x55f2b69c67f7 - std::panicking::try::h58823af4bcc61a96
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:547:19
+  24:     0x55f2b69c67f7 - std::panic::catch_unwind::hc30ff8fe04ef2371
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panic.rs:358:14
+  25:     0x55f2b69c67f7 - std::rt::lang_start_internal::{{closure}}::h527f54f1892dcb9b
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/rt.rs:174:48
+  26:     0x55f2b69c67f7 - std::panicking::try::do_call::h41aaba5fff752501
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:584:40
+  27:     0x55f2b69c67f7 - std::panicking::try::hf0596d206f5fce25
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:547:19
+  28:     0x55f2b69c67f7 - std::panic::catch_unwind::h5a2061dbbb8ffdf4
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panic.rs:358:14
+  29:     0x55f2b69c67f7 - std::rt::lang_start_internal::heee0af441e41a6d2
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/rt.rs:174:20
+  30:     0x55f2b69ab827 - std::rt::lang_start::h30a4ba8c19d84715
+  31:     0x55f2b69ab9c5 - main
+  32:     0x7fcb35a35ca8 - <unknown>
+  33:     0x7fcb35a35d65 - __libc_start_main
+  34:     0x55f2b69ab731 - _start
+  35:                0x0 - <unknown>
+error[E0515]: cannot return value referencing local data `a[_]`
+ --> /tmp/blitz-shared-runtime-index-borrow-276053-0/escape.rs:1:76
+  |
+1 | fn escape()->&'static i32{let a=[19i32,23];let i=1usize;let selected=&a[i];selected}  fn main(){let _=escape();}
+  |                                                                      ----- ^^^^^^^^ returns a value referencing data owned by the current function
+  |                                                                      |
+  |                                                                      `a[_]` is borrowed here
+
+error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0515`.
+error[E0515]: cannot return value referencing local data `a[_]`
+ --> /tmp/blitz-shared-runtime-index-borrow-276053-0/loop_escape.rs:1:102
+  |
+1 | ...=[19i32,23];let selected=&a[i];return selected;}i+=1usize;let a=[1i32,2];&a[0]} fn main(){let _=escape();}
+  |                             -----        ^^^^^^^^ returns a value referencing data owned by the current function
+  |                             |
+  |                             `a[_]` is borrowed here
+
+error[E0515]: cannot return reference to local data `a[_]`
+ --> /tmp/blitz-shared-runtime-index-borrow-276053-0/loop_escape.rs:1:137
+  |
+1 | ...selected;}i+=1usize;let a=[1i32,2];&a[0]} fn main(){let _=escape();}
+  |                                       ^^^^^ returns a reference to data owned by the current function
+
+error: aborting due to 2 previous errors
+
+For more information about this error, try `rustc --explain E0515`.
+test shared_runtime_indexed_scalar_borrow_native_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 146 filtered out; finished in 0.84s
+

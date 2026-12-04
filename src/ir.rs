@@ -2372,6 +2372,50 @@ impl Lowerer<'_> {
                             self.mutable_reference_bindings.insert(name.clone());
                         }
                         let raw=target.starts_with("$raw$");let target=target.strip_prefix("$raw$").unwrap_or(target);
+                        // Runtime-indexed scalar borrows are unknown-range loans. A
+                        // lexical pointer identity is separate from every possible
+                        // element storage origin, so independent borrow sites never
+                        // imply that runtime indices are disjoint.
+                        if !raw {
+                            if let Some((array,index))=target.split_once("[$dynamic$") {
+                                if index.contains('[') {return Err("nested dynamic scalar borrows unsupported".into());}
+                                let (values,shape,writable)=match self.aggregates.get(array) {
+                                    Some(Aggregate::Array(values,writable,shape)) =>(values.clone(),shape.clone(),*writable),
+                                    _=>return Err("runtime-indexed borrow requires local array storage".into()),
+                                };
+                                if shape.len()!=1 {return Err("runtime-indexed borrow requires one-dimensional scalar array".into());}
+                                if *mutable && !writable {return Err("mutable reference requires mutable array".into());}
+                                let index=index.strip_suffix(']').unwrap_or(index);
+                                let (index_id,index_type)=self.expression(&Expr::Name(index.into()))?;
+                                if !matches!(index_type,Type::I32|Type::Usize) {return Err("invalid array index type".into());}
+                                for &(slot,_) in &values {self.check_borrow_access(slot,*mutable)?;}
+                                let element=values[0].1;
+                                if let Some(annotation)=ty {
+                                    if reference_type(annotation)?!=Some((element,*mutable)) {
+                                        return Err("runtime-indexed reference annotation mismatch".into());
+                                    }
+                                }
+                                // IndexedLoad has a native bounds trap. Its table
+                                // entries are element addresses, not element values.
+                                let mut table=0;
+                                for &(slot,_) in values.iter().rev() {
+                                    table=self.assign();self.operations.push(Op::Address{id:table,base:slot});
+                                }
+                                let selected=self.assign();
+                                self.operations.push(Op::IndexedLoad{id:selected,base:table,len:values.len(),index:index_id});
+                                let pointer=self.local_slots.get(&(stmt as *const Stmt as usize)).copied()
+                                    .unwrap_or_else(||self.assign());
+                                self.operations.push(Op::Copy{id:pointer,value:selected});
+                                self.references.insert(name.clone(),(pointer,element,*mutable,values[0].0));
+                                // Every possible element remains reserved for the
+                                // entire lifetime of this binding. Unknown offsets
+                                // are intentionally *not* narrowed to one index.
+                                for (i,&(origin,_)) in values.iter().enumerate().skip(1) {
+                                    self.references.insert(format!("$aggregate${name}$dynamic{i}"),(pointer,element,*mutable,origin));
+                                }
+                                continue;
+                            }
+                        }
                         if !raw{if let Some(parent)=target.strip_prefix("$box_deref$"){if let Some((pointer,t,writable,base))=self.references.get(parent).copied(){
                             self.check_reference_access(parent,*mutable)?;
                             if *mutable&&!writable{return Err("mutable reborrow of shared reference".into());}
@@ -4273,12 +4317,39 @@ mod replay_storage_identity_regression {
             "two nested projection operations must not reuse the same SSA pointer identity");
     }
     #[test]
-    fn dynamic_indexed_scalar_borrow_is_explicitly_unsupported() {
+    fn runtime_indexed_borrow_uses_stable_distinct_lexical_sites() {
+        fn sites(prefix:&str)->Vec<usize> {
+            let source=format!("fn main()->i32{{{prefix}let a=[19i32,23];let i=1usize;let first=&a[i];let second=&a[i];*first+*second-4}}");
+            let module=super::compile_source(&source).expect("two shared runtime borrows");
+            let ops=&module.procedures[0].operations;
+            ops.windows(2).filter_map(|pair| match (&pair[0],&pair[1]) {
+                (super::Op::IndexedLoad{id:selected,..},super::Op::Copy{id,value}) if selected==value=>Some(*id),
+                _=>None
+            }).collect()
+        }
+        let first=sites("let padding=1;");
+        let reordered=sites("let padding=1+2+3;");
+        assert_eq!(first.len(),2,"two lexical dynamic reference sites");
+        assert_ne!(first[0],first[1],"distinct borrow sites may alias storage but must have distinct identities");
+        assert_eq!(first,reordered,"lexical identity must not change with unrelated expression temporaries");
+    }
+
+    #[test]
+    fn shared_runtime_indexed_scalar_borrow_matches_supported_reference_semantics() {
+        let source="fn main()->i32{let a=[19i32,23];let i=1usize;let selected=&a[i];*selected+19}";
+        let module=super::compile_source(source).expect("shared runtime-indexed scalar borrow must compile");
+        assert!(module.procedures[0].operations.iter().any(|op|matches!(op,super::Op::IndexedLoad{..})),
+            "runtime-indexed borrow must use a checked projection");
+    }
+
+    #[test]
+    fn nested_dynamic_scalar_borrow_remains_conservatively_restricted() {
         let constant="fn main()->i32{let a=[19i32,23];let x=&a[1];*x+19}";
         assert!(super::compile_source(constant).is_ok());
         let dynamic="fn main()->i32{let a=[19i32,23];let i=1usize;let x=&a[i];*x+19}";
-        let err=super::compile_source(dynamic).unwrap_err();
-        assert!(err.contains("borrow index must be constant"),"unexpected limitation: {err}");
+        assert!(super::compile_source(dynamic).is_ok(),"shared dynamic index should compile");
+        let unsupported="fn main()->i32{let a=[[19i32,23],[3,4]];let i=1usize;let x=&a[i][0];*x}";
+        assert!(super::compile_source(unsupported).is_err(),"nested dynamic scalar borrowing remains restricted");
     }
 
     #[test]
