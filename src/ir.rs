@@ -1085,9 +1085,16 @@ impl Lowerer<'_> {
             _=>None,
         })
     }
-    // Infer only reference-valued expressions with independently proven static
-    // origins. Ordinary scalar conditionals must remain on the value path.
-    // The primary pointer is only a representative of a control-flow join.
+    // Scalar parameter origins are stable ABI identities, not the current
+    // pointer slot. A joined binding may refer to several distinct inputs.
+    // Unknown origins cannot prove a declared lifetime relationship.
+    fn proven_return_scalar(&self,name:&str,ty:Type,writable:bool)->bool {
+        let Some(&(slot,actual,mutable,_))=self.references.get(name) else{return false};
+        if actual!=ty||mutable!=writable{return false;}
+        loop_predecessor_origins(name,slot,ty,writable,&self.references,&self.reborrows,&self.heap_field_loans)
+            .is_ok_and(|origins|origins.iter().all(|(origin,_,_)|
+                self.scalar_return_origin.contains(origin)||(!writable&&*origin==STATIC_ORIGIN)))
+    }
     // A static lifetime requires every possible backing origin to be static.
     fn proven_static_scalar(&self,name:&str)->bool {
         let Some(&(slot,ty,false,STATIC_ORIGIN))=self.references.get(name) else{return false};
@@ -1127,7 +1134,7 @@ impl Lowerer<'_> {
         })
     }
     // Reserved origin: immutable storage proven to outlive every function frame.
-    // Ordinary unknown input origins use usize::MAX, not this value.
+    // Unknown origins use usize::MAX; ordinary scalar inputs use stable ABI ids.
     // Evaluate each branch separately. A conditional reference has static
     // provenance only when *every* reachable value is independently proven
     // static; testing the annotation or only the selected branch is unsound.
@@ -2635,6 +2642,21 @@ impl Lowerer<'_> {
         }
         if let Some(&(t,m,_))=self.reference_returns.get(self.name){
             if let Some(Expr::Borrow(target,mutable))=expr {
+                if !self.raw_returns.contains(self.name) && *mutable==m {
+                    if let Some(parent)=target.strip_prefix("$box_deref$") {
+                        if self.proven_return_scalar(parent,t,m) {
+                            self.check_reference_access(parent,m)?;
+                            self.operations.push(Op::Return{value:Some(self.references[parent].0)});
+                            return Ok(());
+                        }
+                        return Err("dereference return must originate from matching input lifetime".into());
+                    }
+                    if !m && self.static_type(target)==Some(t) {
+                        let pointer=self.static_address(target);
+                        self.operations.push(Op::Return{value:Some(pointer)});
+                        return Ok(());
+                    }
+                }
                 let origin=target.split(['.','[']).next().unwrap_or("");
                 if *mutable!=m||!self.projection_return_origin.contains(origin){return Err("projected return must originate from selected input lifetime".into());}
                 let (parent,pointer,actual,_)=self.projected_reborrow(target,m)?.ok_or("expected scalar projection of input reference")?;
@@ -2650,14 +2672,15 @@ impl Lowerer<'_> {
                         if !self.projection_return_origin.contains(n){return Err("reference forwarding must originate from eligible aggregate input".into());}
                         continue;
                     }
-                    let (pointer,actual,writable,base)=self.references.get(n).copied().ok_or("expected scalar input reference")?;
-                    if (base!=usize::MAX&&base!=STATIC_ORIGIN)||!self.scalar_return_origin.contains(&pointer)||actual!=t||writable!=m{return Err("reference forwarding must originate from eligible input".into());}
+                    if !self.proven_return_scalar(n,t,m){return Err("reference forwarding must originate from eligible input".into());}
                 }
                 let inputs=self.call_inputs(callee,args)?;let pointer=self.assign();self.operations.push(Op::Call{id:Some(pointer),name:callee.clone(),args:inputs});self.operations.push(Op::Return{value:Some(pointer)});return Ok(());
             }
             let Some(Expr::Name(n))=expr else{return Err("reference return must name the input reference".into());};
             self.check_reference_access(n,m)?;let (pointer,actual,mutable,base)=self.references.get(&if self.raw_returns.contains(self.name){format!("$raw${n}")}else{n.clone()}).copied().ok_or("expected reference return")?;
-            if (base!=usize::MAX&&base!=STATIC_ORIGIN)||!self.scalar_return_origin.contains(&pointer)||actual!=t||mutable!=m{return Err("reference return must originate from matching input reference".into());}
+            if self.raw_returns.contains(self.name) {
+                if base!=usize::MAX||!self.scalar_return_origin.contains(&pointer)||actual!=t||mutable!=m{return Err("raw return must originate from matching input pointer".into());}
+            } else if !self.proven_return_scalar(n,t,m){return Err("reference return must originate from matching input lifetime".into());}
             self.operations.push(Op::Return{value:Some(pointer)});return Ok(());
         }
         if let Some(r)=self.record_returns.get(self.name){let (actual,values)=self.record_snapshot(expr.ok_or("expected struct return")?)?;if &actual!=r{return Err("struct return type mismatch".into());}let mut keys:Vec<_>=values.keys().collect();keys.sort();for (offset,k) in keys.into_iter().enumerate(){self.operations.push(Op::ReturnStore{pointer:self.return_pointer.unwrap(),offset,value:values[k].0});}self.operations.push(Op::Return{value:None});return Ok(());}
@@ -2772,7 +2795,7 @@ fn lower_records(functions:&[Function],records:&HashMap<String,HashMap<String,Ty
     for f in functions {
         let (params,result)=signatures.get(&f.name).unwrap().clone();
         let mut boxes=HashMap::new();let mut box_layouts=HashMap::new();let mut scope=HashMap::new();let mut operations=Vec::new();let mut aggregates=HashMap::new();let mut physical=vec![];let mut references=HashMap::new();let mut aggregate_refs=HashMap::new();
-        for (i,(name,_)) in f.params.iter().enumerate(){if let Some(t)=box_params[&f.name][i]{let index=physical.len();physical.push(Type::Usize);operations.push(Op::Parameter{id:index,index});boxes.insert(name.clone(),Some((index,t,false)));if let Some(inner)=box_param_layouts.get(&(f.name.clone(),i)){box_layouts.insert(name.clone(),box_layout(&format!("Box<{inner}>"),records,record_bytes)?.unwrap());}continue;}if let Some((inner,m))=&aggregate_params[&f.name][i]{let mut slot=|t:Type|{let index=physical.len();physical.push(Type::Usize);operations.push(Op::Parameter{id:index,index});(index,t)};let a=if let Some(fields)=records.get(inner){let mut keys:Vec<_>=fields.keys().cloned().collect();keys.sort();Aggregate::Record(keys.into_iter().map(|k|{let t=fields[&k];(k,slot(t))}).collect(),*m,inner.clone())}else{let (t,shape)=array_annotation(inner)?;Aggregate::Array((0..shape.iter().product::<usize>()).map(|_|slot(t)).collect(),*m,shape)};aggregate_refs.insert(name.clone(),a);continue;}if let Some((t,m))=reference_params[&f.name][i]{let index=physical.len();physical.push(Type::Usize);operations.push(Op::Parameter{id:index,index});references.insert(if raw_params.contains(&(f.name.clone(),i)){format!("$raw${name}")}else{name.clone()},(index,t,m,if static_params.contains(&(f.name.clone(),i)){STATIC_ORIGIN}else{usize::MAX}));continue;}if let Some(r)=&record_params[&f.name][i]{let mut keys:Vec<_>=records[r].keys().cloned().collect();keys.sort();let mut values=HashMap::new();for k in keys{let t=records[r][&k];let index=physical.len();physical.push(t);operations.push(Op::Parameter{id:index,index});values.insert(k,(index,t));}aggregates.insert(name.clone(),Aggregate::Record(values,false,r.clone()));continue;}let shape=&parameter_shapes[&f.name][i];let ty=params[i];if shape.is_empty(){let index=physical.len();physical.push(ty);scope.insert(name.clone(),(index,ty,false));operations.push(Op::Parameter{id:index,index});}else{let start=physical.len();let count=shape.iter().product::<usize>();let mut values=vec![];for j in 0..count{let index=start+j;physical.push(ty);operations.push(Op::Parameter{id:start+count-1-j,index});values.push((start+count-1-j,ty));}aggregates.insert(name.clone(),Aggregate::Array(values,false,shape.clone()));}}
+        for (i,(name,_)) in f.params.iter().enumerate(){if let Some(t)=box_params[&f.name][i]{let index=physical.len();physical.push(Type::Usize);operations.push(Op::Parameter{id:index,index});boxes.insert(name.clone(),Some((index,t,false)));if let Some(inner)=box_param_layouts.get(&(f.name.clone(),i)){box_layouts.insert(name.clone(),box_layout(&format!("Box<{inner}>"),records,record_bytes)?.unwrap());}continue;}if let Some((inner,m))=&aggregate_params[&f.name][i]{let mut slot=|t:Type|{let index=physical.len();physical.push(Type::Usize);operations.push(Op::Parameter{id:index,index});(index,t)};let a=if let Some(fields)=records.get(inner){let mut keys:Vec<_>=fields.keys().cloned().collect();keys.sort();Aggregate::Record(keys.into_iter().map(|k|{let t=fields[&k];(k,slot(t))}).collect(),*m,inner.clone())}else{let (t,shape)=array_annotation(inner)?;Aggregate::Array((0..shape.iter().product::<usize>()).map(|_|slot(t)).collect(),*m,shape)};aggregate_refs.insert(name.clone(),a);continue;}if let Some((t,m))=reference_params[&f.name][i]{let index=physical.len();physical.push(Type::Usize);operations.push(Op::Parameter{id:index,index});references.insert(if raw_params.contains(&(f.name.clone(),i)){format!("$raw${name}")}else{name.clone()},(index,t,m,if static_params.contains(&(f.name.clone(),i)){STATIC_ORIGIN}else if raw_params.contains(&(f.name.clone(),i)){usize::MAX}else{index}));continue;}if let Some(r)=&record_params[&f.name][i]{let mut keys:Vec<_>=records[r].keys().cloned().collect();keys.sort();let mut values=HashMap::new();for k in keys{let t=records[r][&k];let index=physical.len();physical.push(t);operations.push(Op::Parameter{id:index,index});values.insert(k,(index,t));}aggregates.insert(name.clone(),Aggregate::Record(values,false,r.clone()));continue;}let shape=&parameter_shapes[&f.name][i];let ty=params[i];if shape.is_empty(){let index=physical.len();physical.push(ty);scope.insert(name.clone(),(index,ty,false));operations.push(Op::Parameter{id:index,index});}else{let start=physical.len();let count=shape.iter().product::<usize>();let mut values=vec![];for j in 0..count{let index=start+j;physical.push(ty);operations.push(Op::Parameter{id:start+count-1-j,index});values.push((start+count-1-j,ty));}aggregates.insert(name.clone(),Aggregate::Array(values,false,shape.clone()));}}
         let return_pointer=if return_shapes[&f.name].is_empty()&&!record_returns.contains_key(&f.name)&&!aggregate_returns.contains_key(&f.name){None}else{let id=physical.len();physical.push(Type::Usize);operations.push(Op::Parameter{id,index:id});Some(id)};
         let static_aggregate_bindings:HashSet<String>=f.params.iter().enumerate().filter(|(i,_)|static_params.contains(&(f.name.clone(),*i))&&aggregate_params[&f.name][*i].is_some()).map(|(_,p)|p.0.clone()).collect();
         let projection_return_origin=reference_returns.get(&f.name).map(|v|region_origins.get(&f.name).cloned().unwrap_or_else(||vec![v.2])).unwrap_or_default().into_iter().filter(|i|aggregate_params[&f.name][*i].is_some()).map(|i|f.params[i].0.clone()).collect();let scalar_return_origin=reference_returns.get(&f.name).map(|v|region_origins.get(&f.name).cloned().unwrap_or_else(||vec![v.2])).unwrap_or_default().into_iter().filter_map(|i|references.get(&if raw_returns.contains(&f.name){format!("$raw${}",f.params[i].0)}else{f.params[i].0.clone()}).map(|r|r.0)).collect();let box_slots=boxes.iter().filter_map(|(n,v)|v.map(|b|(n.clone(),b))).collect();let mut tail_loan_uses=HashSet::new();if let Some(e)=&f.tail{loan_expr(e,&mut tail_loan_uses);}let mut l=Lowerer{statics,static_aggregate_bindings,static_aggregate_returns:&static_aggregate_returns,static_returns:&static_returns,static_params:&static_params,region_origins:&region_origins,scalar_return_origin,projection_return_origin,direct_return_fields:&direct_return_fields,tail_loan_uses,box_layouts,box_slots,boxes,box_param_layouts:&box_param_layouts,box_return_layouts:&box_return_layouts,box_params:&box_params,box_returns:&box_returns,protected_boxes:HashSet::new(),aggregate_returns:&aggregate_returns,aggregate_origin:aggregate_returns.get(&f.name).map(|v|region_origins.get(&f.name).cloned().unwrap_or_else(||vec![v.2])).unwrap_or_default().into_iter().map(|i|f.params[i].0.clone()).collect(),aggregate_params:&aggregate_params,raw_returns:&raw_returns,raw_params:&raw_params,reference_returns:&reference_returns,record_params:&record_params,record_returns:&record_returns,return_pointer,return_shapes:&return_shapes,inferred:infer_locals(f,&inference_signatures,records,&inference_shapes,&inference_records)?,records,record_declarations,record_bytes,aggregates,signatures:&signatures,parameter_shapes:&parameter_shapes,name:&f.name,result,variables:scope,references,mutable_reference_bindings:HashSet::new(),branch_reference_state:None,reborrows:HashMap::new(),heap_field_loans:HashMap::new(),aggregate_refs,reference_params:&reference_params,borrowing:aggregate_params.values().any(|v|v.iter().any(Option::is_some))||reference_params.values().any(|v|v.iter().any(Option::is_some))||has_borrows(&f.statements),next_id:physical.len(),next_label:0,loops:Vec::new(),loop_reference_exits:Vec::new(),operations};

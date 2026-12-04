@@ -3424,3 +3424,26 @@ fn loop_static_origin_requires_all_predecessors() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn ordinary_return_all_loop_origins_x86() {
+    let _execution=EXECUTION.lock().unwrap_or_else(|e|e.into_inner());
+    let dir=isolated_dir("blitz-ordinary-return-origins");
+    let src=dir.join("reference.rs");let exe=dir.join("rustc");
+    for edge in ["i+=1;", "i+=1;continue;", "break;"] {
+        for returned in ["r", "&*r", "relay(r)"] {
+            for (target,valid) in [("y",true),("z",false),("&local",false),("&*owned",false)] {
+                let source=format!("fn relay<'a>(p:&'a i32)->&'a i32{{p}} fn select<'a,'b>(x:&'a i32,y:&'a i32,z:&'b i32,flag:bool)->&'a i32{{let local=7;let owned=Box::new(7);let mut r=&*x;let mut i=0;while i<1{{if flag{{r={target};{edge}}}else{{i+=1;}}}}{returned}}} fn main()->i32{{let x=42;let y=42;let z=7;let r=select(&x,&y,&z,true);*r}}");
+                fs::write(&src,source.replace("fn main()->i32{let x=42;let y=42;let z=7;let r=select(&x,&y,&z,true);*r}","fn main(){let x=42;let y=42;let z=7;let r=select(&x,&y,&z,true);std::process::exit(*r);}")).unwrap();
+                let result=Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&src).arg("-o").arg(&exe).output().unwrap();assert_eq!(result.status.success(),valid,"{edge}, {returned}, {target}: {}",String::from_utf8_lossy(&result.stderr));
+                let compiled=ir::compile_source(&source);
+                if valid {
+                    assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
+                    let module=compiled.unwrap_or_else(|e|panic!("{edge}, {returned}, {target}: {e}"));
+                    for optimized in [false,true] {let mut m=module.clone();if optimized{optimizer::optimize(&mut m);}let native_exe=dir.join(format!("native-{optimized}"));fs::write(&native_exe,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&native_exe,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(native_exe).status().unwrap().code(),Some(42));}
+                } else {assert!(compiled.is_err(),"{edge}, {returned}, {target}: ineligible storage escaped");}
+            }
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
