@@ -1911,7 +1911,25 @@ impl Lowerer<'_> {
                             self.check_reference_access(parent,*mutable)?;
                             if *mutable&&!writable{return Err("mutable reborrow of shared reference".into());}
                             if let Some(annotation)=ty{if reference_type(annotation)?!=Some((t,*mutable)){return Err("reborrow annotation mismatch".into());}}
-                            self.references.insert(name.clone(),(pointer,t,*mutable,base));if let Some(&offset)=self.heap_field_loans.get(parent){self.heap_field_loans.insert(name.clone(),offset);}self.reborrows.insert(name.clone(),(parent.into(),*mutable));continue;
+                            // A dereference reborrow inherits every possible storage origin,
+                            // not merely the representative pointer's origin.
+                            let origins=loop_predecessor_origins(parent,pointer,t,writable,
+                                &self.references,&self.reborrows,&self.heap_field_loans)?;
+                            self.references.insert(name.clone(),(pointer,t,*mutable,base));
+                            if let Some(&offset)=self.heap_field_loans.get(parent){self.heap_field_loans.insert(name.clone(),offset);}
+                            self.reborrows.insert(name.clone(),(parent.into(),*mutable));
+                            for (index,(origin,_,offset)) in origins.into_iter().skip(1).enumerate(){
+                                let suffix=format!("reborrow{index}");
+                                let alternative=format!("$aggregate${name}${suffix}");
+                                let region=format!("$region${name}${suffix}");
+                                self.references.insert(alternative.clone(),(pointer,t,*mutable,origin));
+                                self.reborrows.insert(region.clone(),(parent.into(),*mutable));
+                                if let Some(offset)=offset {
+                                    self.heap_field_loans.insert(alternative,offset);
+                                    self.heap_field_loans.insert(region,offset);
+                                }
+                            }
+                            continue;
                         }}}
                         if !raw{if let Some((pointer,t,base,offset))=self.heap_field_borrow(target,*mutable)?{
                             if let Some(annotation)=ty{if reference_type(annotation)?!=Some((t,*mutable)){return Err("heap field reference annotation mismatch".into());}}
