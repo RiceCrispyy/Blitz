@@ -1898,7 +1898,18 @@ impl Lowerer<'_> {
                                 Expr::Name(binding)=>{let (_,_,mutable,base)=self.references.get(&if raw{format!("$raw${binding}")}else{binding.clone()}).copied().ok_or("expected reference argument")?;if raw&&mutable{return Err("returning a named mutable raw pointer is not supported".into());}base},
                                 _=>return Err("unsupported returned reference origin".into()),
                             };
-                            let inputs=self.call_inputs(callee,args)?;let pointer=self.assign();self.operations.push(Op::Call{id:Some(pointer),name:callee.clone(),args:inputs});self.references.insert(if raw{format!("$raw${name}")}else{name.clone()},(pointer,t,m,base));if !raw{if let Expr::Name(parent)=source{returned_parent=Some(parent.clone());returned_offset=self.heap_field_loans.get(parent).copied();}if let Some(parent)=returned_parent{self.reborrows.insert(name.clone(),(parent,m));}if let Some(offset)=returned_offset{self.heap_field_loans.insert(name.clone(),offset);}}continue;
+                            let alternatives=if !raw {if let Expr::Name(parent)=source {
+                                let (slot,actual,writable,_)=self.references[parent];
+                                loop_predecessor_origins(parent,slot,actual,writable,&self.references,&self.reborrows,&self.heap_field_loans)?
+                            }else{Vec::new()}}else{Vec::new()};
+                            let inputs=self.call_inputs(callee,args)?;let pointer=self.assign();self.operations.push(Op::Call{id:Some(pointer),name:callee.clone(),args:inputs});self.references.insert(if raw{format!("$raw${name}")}else{name.clone()},(pointer,t,m,base));
+                            if let Expr::Name(parent)=source {for (i,(origin,_,offset)) in alternatives.into_iter().skip(1).enumerate(){
+                                let key=format!("$aggregate${name}$call{i}");let region=format!("$region${name}$call{i}");
+                                self.references.insert(key.clone(),(pointer,t,m,origin));
+                                self.reborrows.insert(region.clone(),(parent.clone(),m));
+                                if let Some(offset)=offset{self.heap_field_loans.insert(key,offset);self.heap_field_loans.insert(region,offset);}
+                            }}
+                            if !raw{if let Expr::Name(parent)=source{returned_parent=Some(parent.clone());returned_offset=self.heap_field_loans.get(parent).copied();}if let Some(parent)=returned_parent{self.reborrows.insert(name.clone(),(parent,m));}if let Some(offset)=returned_offset{self.heap_field_loans.insert(name.clone(),offset);}}continue;
                         }
                     }
                     if let Expr::Borrow(target,mutable)=expr {
