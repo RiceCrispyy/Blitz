@@ -1,0 +1,6 @@
+Baseline: 7e9da2f
+Changed: src/ir.rs generic loop statement alias provenance
+Offline check: passed
+Library 66, casts 2, CLI 16, compound 2, differential 7, graph 2, inference 106, IR 2, native 22 = 225 tests passed
+Release: passed; executable blitz 0.4.47
+Remaining: fixed-point loop value transfers, Windows native verification.

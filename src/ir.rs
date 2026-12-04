@@ -503,7 +503,18 @@ fn loan_loop_edges(body:&[Stmt])->LoopLoanEdges {
                     _=>{
                         let mut names=HashSet::new();
                         loan_stmt(stmt,&mut names);
-                        path.reads.extend(names.difference(&path.shadowed).cloned());
+                        // A compound, field, or index statement can read a
+                        // loop-local reference alias. Resolve its header-visible
+                        // origins rather than discarding it with the shadowed
+                        // binding name; otherwise a use on a terminal edge can
+                        // lose the loan that must survive that edge.
+                        for name in names {
+                            if let Some(origins)=path.aliases.get(&name) {
+                                path.reads.extend(origins.iter().cloned());
+                            } else if !path.shadowed.contains(&name) {
+                                path.reads.insert(name);
+                            }
+                        }
                         next.push(path);
                     }
                 }
@@ -2905,6 +2916,21 @@ mod loop_loan_edge_tests {
         assert!(edges.continues.contains("choice"));
         assert!(!edges.continues.contains("first"));
         assert!(!edges.continues.contains("second"));
+    }
+
+    #[test]
+    fn loop_terminal_compound_alias_read_tracks_outer_origin() {
+        // Compound expressions are handled by the generic statement branch;
+        // their local aliases still represent loans of the outer bindings.
+        let body=vec![
+            Stmt::Let("selected".into(),None,Expr::Name("outer_ref".into())),
+            Stmt::Compound(Expr::Deref("selected".into()),'+',Expr::Name("delta".into())),
+            Stmt::Continue,
+        ];
+        let edges=loan_loop_edges(&body);
+        assert!(edges.continues.contains("outer_ref"));
+        assert!(edges.continues.contains("delta"));
+        assert!(!edges.continues.contains("selected"));
     }
 
     #[test]

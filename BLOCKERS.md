@@ -218,3 +218,17 @@ Building on `e4360da`, `src/ir.rs::loop_predecessor_origins` now rejects contrad
 
 ## Loop reference precision (2026-12-03)
 The verified deterministic loop-predecessor ordering increment does not remove the architectural limitation: loop joins conservatively union possible origins and cannot yet replace/expire references with a complete path-sensitive fixed-point solver. Windows runtime unverified; Linux x86-64 native verified. No toolchain blocker: Rust 1.85.1 available under `/mnt/data/blitz-toolchain/bin`.
+
+## Verified loop generic-statement alias liveness continuation (2026-12-03)
+
+The production `loan_loop_edges` fallback now resolves reads of loop-local aliases
+through their tracked outer reference origins, rather than filtering all
+shadowed names. This covers compound expressions and other statement forms on
+fallthrough, `continue`, and exit edges. Added the unit regression
+`loop_terminal_compound_alias_read_tracks_outer_origin`. All nine offline
+regression suites passed (225/225; 66 library, 106 inference); optimized
+release built successfully and reports `blitz 0.4.47`. Logs are in
+`verification_logs/loop_generic_alias/`. This is a conservative liveness
+correctness fix, **not** a complete fixed-point origin-replacement solver.
+Next: implement and test sound strong reference-value transfers and convergence
+across loop backedges, including aggregate projections.

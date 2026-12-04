@@ -321,3 +321,17 @@ Building on `e4360da`, `src/ir.rs::loop_predecessor_origins` now rejects contrad
 
 ## Verified loop predecessor canonicalization (2026-12-03)
 Starting at `f06b062`, `src/ir.rs::loop_predecessor_origins` now visits `$aggregate$` alternatives in sorted suffix order, while keeping the primary binding first. This prevents randomized `HashMap` traversal from selecting a different representative reference origin in nested loop joins. The regression `loop_predecessor_origins_have_stable_canonical_order` checks reverse insertion order and projected offsets. All nine test suites pass (224/224), offline check and optimized release pass; executable remains `blitz 0.4.47`. Logs in `verification_logs/loop_canonical/`. Next: perform genuine edge-sensitive reference replacement/expiration fixed-point convergence, rather than only conservative origin union.
+
+## Verified loop generic-statement alias liveness continuation (2026-12-03)
+
+The production `loan_loop_edges` fallback now resolves reads of loop-local aliases
+through their tracked outer reference origins, rather than filtering all
+shadowed names. This covers compound expressions and other statement forms on
+fallthrough, `continue`, and exit edges. Added the unit regression
+`loop_terminal_compound_alias_read_tracks_outer_origin`. All nine offline
+regression suites passed (225/225; 66 library, 106 inference); optimized
+release built successfully and reports `blitz 0.4.47`. Logs are in
+`verification_logs/loop_generic_alias/`. This is a conservative liveness
+correctness fix, **not** a complete fixed-point origin-replacement solver.
+Next: implement and test sound strong reference-value transfers and convergence
+across loop backedges, including aggregate projections.
