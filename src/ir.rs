@@ -1911,9 +1911,10 @@ impl Lowerer<'_> {
                                     _=>return Err("unsupported projected reference source".into()),
                                 }
                                 let inputs=self.call_inputs(callee,args)?;let pointer=self.assign();self.operations.push(Op::Call{id:Some(pointer),name:callee.clone(),args:inputs});
-                                let base=storage.first().map(|v|v.0).unwrap_or(pointer);
+                                if let Some(ref parent)=parent {storage.extend(self.aggregate_return_origins(parent)?.into_iter().map(|base|(base,t)));}
+                                let base=storage.first().map(|v|v.0).ok_or("missing aggregate return storage")?;
                                 self.references.insert(name.clone(),(pointer,t,m,base));
-                                for (base,ty) in storage{self.references.insert(format!("$aggregate${name}${base}"),(pointer,ty,m,base));}
+                                for (base,ty) in storage{self.references.insert(format!("$aggregate${name}${base}"),(pointer,ty,m,base));if let Some(ref parent)=parent{self.reborrows.insert(format!("$region${name}${base}"),(parent.clone(),m));}}
                                 if let Some(parent)=parent{self.reborrows.insert(name.clone(),(parent,m));}
                                 continue;
                             }
