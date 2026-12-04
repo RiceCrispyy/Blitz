@@ -921,8 +921,18 @@ impl ProvenanceFacts {
     fn extend(&mut self, facts:impl IntoIterator<Item=LoanFact>) {
         self.0.extend(facts);
     }
+    // A finite set-of-facts lattice for a fixed semantic fact universe.
+    // The ordering describes possible loans, not chronological loan creation:
+    // killing a dead loan can be monotone under this ordering even when it
+    // reduces the number of facts in one concrete state.
+    fn leq(&self, other:&Self)->bool { self.0.is_subset(&other.0) }
+    fn join_assign(&mut self, other:&Self)->usize {
+        let old=self.0.len();
+        self.0.extend(other.0.iter().cloned());
+        self.0.len()-old
+    }
     fn grows_from(&self, previous:&Self)->Result<bool,String> {
-        if !previous.0.is_subset(&self.0) {
+        if !previous.leq(self) {
             return Err("loop provenance transfer lost an incoming loan fact".into());
         }
         Ok(self!=previous)
@@ -983,7 +993,9 @@ fn loop_reference_origin_edges(
     }
     let header=header.with_primary(primary.clone());
     let mut exit=ProvenanceFacts::default();
-    exit.extend(header.iter().cloned());
+    let mut header_facts=ProvenanceFacts::default();
+    header_facts.extend(header.iter().cloned());
+    exit.join_assign(&header_facts);
     for (is_break,state) in edges {
         if *is_break{exit.extend(collect(state)?);}
     }
@@ -2928,7 +2940,7 @@ impl Lowerer<'_> {
                             let mut before=ProvenanceFacts::default();before.extend(previous);
                             let mut after=ProvenanceFacts::default();after.extend(joined.header.iter().cloned());
                             if after.grows_from(&before)? {
-                                newly_joined_facts+=after.0.difference(&before.0).count();
+                                newly_joined_facts+=before.join_assign(&after);
                                 changed=true;
                                 retain_loop_join_alternatives(&self.join_loan_identities,&name,start,slot,ty,writable,joined.header,
                                     &mut next_header.0,&mut next_header.1,&mut next_header.2);
@@ -4072,6 +4084,81 @@ mod loop_loan_edge_tests {
         // A range-free reservation and a field-specific fact are distinct.
         state.extend([(0,Some(("parent0".into(),true)),None)]);
         assert!(state.grows_from(&old).unwrap());
+    }
+
+    #[test]
+    fn provenance_domain_join_laws_with_parent_offsets_and_reservations() {
+        use super::ProvenanceFacts;
+        let facts=[
+            (11,None,None),
+            (11,Some(("owner_a".to_owned(),true)),Some(8)),
+            (11,Some(("owner_b".to_owned(),false)),Some(16)),
+            (13,Some(("$region$parent".to_owned(),true)),None),
+            (17,Some(("$region$cycle".to_owned(),false)),Some(0)),
+        ];
+        // Bounded exhaustive combinations also model distinct heap owners,
+        // projected fields, ancestry and a whole-origin lifetime reservation.
+        let states:Vec<ProvenanceFacts>=(0..(1<<facts.len()))
+            .map(|mask|{
+                let mut state=ProvenanceFacts::default();
+                state.extend(facts.iter().enumerate().filter_map(|(i,f)|
+                    (mask&(1<<i)!=0).then(||f.clone())));
+                state
+            }).collect();
+        for a in &states {
+            for b in &states {
+                let mut ab=a.clone();let new_ab=ab.join_assign(b);
+                let mut ba=b.clone();ba.join_assign(a);
+                assert_eq!(new_ab,ab.0.difference(&a.0).count());
+                assert!(a.leq(&ab) && b.leq(&ab));
+                assert_eq!(ab,ba,"join must be commutative");
+                assert!(ab.0.is_superset(&a.0)&&ab.0.is_superset(&b.0));
+                assert!(!ab.grows_from(&ab).unwrap(),"join must be idempotent");
+                for c in &states {
+                    let mut left=ab.clone();left.extend(c.0.iter().cloned());
+                    let mut bc=b.clone();bc.extend(c.0.iter().cloned());
+                    let mut right=a.clone();right.extend(bc.0.iter().cloned());
+                    assert_eq!(left,right,"join must be associative");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn loop_join_transfer_monotone_for_finite_parent_alternatives() {
+        use super::{JoinLoanIdentities,ProvenanceFacts,Type,
+            loop_predecessor_origins,retain_loop_join_alternatives};
+        let facts=[
+            (13,Some(("parent_a".to_string(),true)),Some(8)),
+            (17,Some(("parent_b".to_string(),false)),None),
+            (19,Some(("parent_c".to_string(),true)),Some(16)),
+        ];
+        let mut outputs=Vec::new();
+        let identities=JoinLoanIdentities::default();
+        for mask in 0..(1<<facts.len()) {
+            let mut refs=HashMap::from([("carried".to_string(),(5,Type::I32,false,11))]);
+            let mut parents=HashMap::new();
+            let mut offsets=HashMap::new();
+            let selections=facts.iter().enumerate().filter_map(|(i,f)|
+                (mask&(1<<i)!=0).then(||f.clone())).collect();
+            retain_loop_join_alternatives(&identities,"carried",22,5,Type::I32,false,
+                selections,&mut refs,&mut parents,&mut offsets);
+            let received=loop_predecessor_origins("carried",5,Type::I32,false,
+                &refs,&parents,&offsets).unwrap();
+            let mut output=ProvenanceFacts::default();
+            output.extend(received);
+            outputs.push(output);
+        }
+        for small in 0usize..(1<<facts.len()) {
+            for large in 0usize..(1<<facts.len()) {
+                if small & !large == 0 {
+                    assert!(outputs[small].leq(&outputs[large]),
+                        "loop transfer failed monotonicity for {small:b} <= {large:b}");
+                }
+            }
+        }
+        assert_eq!(identities.0.borrow().len(),facts.len(),
+            "repeated semantic alternatives allocated extra join identities");
     }
 
     #[test]
