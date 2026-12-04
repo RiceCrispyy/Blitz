@@ -3070,3 +3070,18 @@ fn call_whole_aggregate_reborrow_x86() {
     assert!(ir::compile_source(&format!("{invalid} fn main()->i32{{run()}}")).is_err());
     fs::write(&src,format!("{invalid} fn main(){{std::process::exit(run());}}")).unwrap();assert!(!Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&src).arg("-o").arg(&exe).output().unwrap().status.success());fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn conditional_aggregate_reborrow_x86() {
+    let _execution=EXECUTION.lock().unwrap_or_else(|e|e.into_inner());
+    let source="struct Pair{a:i32,b:i32} fn run()->i32{let mut p=Pair{a:19,b:19};let mut q=Pair{a:19,b:19};let a=&mut p;let b=&mut q;let c=if true {&mut *a} else {&mut *b};c.a+=4;c.a+c.b}";
+    let dir=isolated_dir("blitz-conditional-aggregate");
+    let module=ir::compile_source(&format!("{source} fn main()->i32{{run()}}")).unwrap();
+    for optimized in [false,true]{let mut m=module.clone();if optimized{optimizer::optimize(&mut m);}let exe=dir.join(format!("native-{optimized}"));fs::write(&exe,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&exe,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));}
+    let src=dir.join("reference.rs");let exe=dir.join("rustc");
+    fs::write(&src,format!("{source} fn main(){{std::process::exit(run());}}")).unwrap();
+    assert!(Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&src).arg("-o").arg(&exe).status().unwrap().success());assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
+    let invalid=source.replace("c.a+=4;","q.a=12;c.a+=4;");
+    assert!(ir::compile_source(&format!("{invalid} fn main()->i32{{run()}}")).is_err());
+    fs::write(&src,format!("{invalid} fn main(){{std::process::exit(run());}}")).unwrap();assert!(!Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&src).arg("-o").arg(&exe).output().unwrap().status.success());fs::remove_dir_all(dir).unwrap();
+}
