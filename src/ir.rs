@@ -321,6 +321,7 @@ struct Lowerer<'a> {
     references: HashMap<String,(usize,Type,bool,usize)>,
     mutable_reference_bindings: HashSet<String>,
     branch_reference_state: Option<ReferenceState>,
+    join_loan_identities: JoinLoanIdentities,
     reborrows: HashMap<String,(String,bool)>,
     heap_field_loans: HashMap<String,usize>,
     aggregate_refs: HashMap<String,Aggregate>,
@@ -808,8 +809,22 @@ fn write_loan_alternative(
     if let Some(offset)=offset {offsets.insert(alternative,offset);offsets.insert(region,offset);}
 }
 
+// Intern complete facts for the lifetime of a function lowering. Cloned replay
+// states share the table: a fact keeps its token even if it disappears and
+// later returns. Parent names are opaque keys, never recursively expanded
+// into the generated loan name. Tokens are not predecessor positions.
+#[derive(Clone, Default)]
+struct JoinLoanIdentities(std::rc::Rc<std::cell::RefCell<std::collections::BTreeMap<LoanFact,usize>>>);
+impl JoinLoanIdentities {
+    fn identity(&self, fact:LoanFact)->usize {
+        let mut facts=self.0.borrow_mut();
+        let next=facts.len();
+        *facts.entry(fact).or_insert(next)
+    }
+}
+
 fn retain_loop_join_alternatives(
-    name:&str, start:usize, slot:usize, ty:Type, writable:bool,
+    identities:&JoinLoanIdentities, name:&str, start:usize, slot:usize, ty:Type, writable:bool,
     origins:Vec<(usize,Option<(String,bool)>,Option<usize>)>,
     refs:&mut HashMap<String,(usize,Type,bool,usize)>,
     parents:&mut HashMap<String,(String,bool)>,
@@ -821,15 +836,24 @@ fn retain_loop_join_alternatives(
     // survive and silently resurrect an origin that no predecessor carries.
     // Restrict cleanup to this loop's keys: enclosing/other loop joins and
     // conditional alternatives still belong to their respective regions.
-    let aggregate_prefix=format!("$aggregate${name}$loop{start}_");
-    let region_prefix=format!("$region${name}$loop{start}_");
+    retain_join_alternatives(identities,name,&format!("loop{start}_"),slot,ty,writable,origins,refs,parents,offsets);
+}
+
+fn retain_join_alternatives(
+    identities:&JoinLoanIdentities,name:&str,site:&str,slot:usize,ty:Type,writable:bool,
+    origins:Vec<LoanFact>,refs:&mut HashMap<String,(usize,Type,bool,usize)>,
+    parents:&mut HashMap<String,(String,bool)>,offsets:&mut HashMap<String,usize>,
+) {
+    let aggregate_prefix=format!("$aggregate${name}${site}");
+    let region_prefix=format!("$region${name}${site}");
     refs.retain(|key,_|!key.starts_with(&aggregate_prefix));
     parents.retain(|key,_|!key.starts_with(&region_prefix));
     offsets.retain(|key,_|!key.starts_with(&aggregate_prefix)
         && !key.starts_with(&region_prefix));
-    for (index,(origin,parent,offset)) in origins.into_iter().enumerate() {
-        let alternative=format!("$aggregate${name}$loop{start}_{index}");
-        let region=format!("$region${name}$loop{start}_{index}");
+    for (origin,parent,offset) in origins.into_iter().collect::<BTreeSet<_>>() {
+        let identity=identities.identity((origin,parent.clone(),offset));
+        let alternative=format!("{aggregate_prefix}{identity}");
+        let region=format!("{region_prefix}{identity}");
         write_loan_alternative(alternative,region,slot,ty,writable,origin,parent,offset,refs,parents,offsets);
     }
 }
@@ -1967,17 +1991,8 @@ impl Lowerer<'_> {
                             if right!=left {
                                 inherited.insert(0,right);
                             }
-                            for (i,(origin,parent,offset)) in inherited.into_iter().enumerate() {
-                                let suffix=format!("conditional{i}");
-                                let key=format!("$aggregate${name}${suffix}");
-                                let region=format!("$region${name}${suffix}");
-                                self.references.insert(key.clone(),(selected,lt,lm,origin));
-                                if let Some(parent)=parent {self.reborrows.insert(region.clone(),parent);}
-                                if let Some(offset)=offset {
-                                    self.heap_field_loans.insert(key,offset);
-                                    self.heap_field_loans.insert(region,offset);
-                                }
-                            }
+                            retain_join_alternatives(&self.join_loan_identities,&name,&format!("conditional{otherwise}_"),selected,lt,lm,inherited,
+                                &mut self.references,&mut self.reborrows,&mut self.heap_field_loans);
                             continue;
                         }
                     }
@@ -2481,18 +2496,8 @@ impl Lowerer<'_> {
                                 if let Some(parent)=parent {self.reborrows.insert(name.clone(),parent.clone());}
                                 if let Some(offset)=offset {self.heap_field_loans.insert(name.clone(),*offset);}
                             }
-                            for (index,(origin,parent,offset)) in variants.into_iter().enumerate(){
-                                let alternative=format!("$aggregate${name}$join{otherwise}_{index}");
-                                let region=format!("$region${name}$join{otherwise}_{index}");
-                                self.references.insert(alternative.clone(),(slot,element,writable,origin));
-                                if let Some((parent,m))=parent {
-                                    self.reborrows.insert(region.clone(),(parent,m));
-                                }
-                                if let Some(offset)=offset {
-                                    self.heap_field_loans.insert(alternative,offset);
-                                    self.heap_field_loans.insert(region,offset);
-                                }
-                            }
+                            retain_join_alternatives(&self.join_loan_identities,&name,&format!("join{otherwise}_"),slot,element,writable,variants,
+                                &mut self.references,&mut self.reborrows,&mut self.heap_field_loans);
                         }
                     }
                     if allow_merge{if !yes_ends&&!no_ends&&yes_boxes!=no_boxes{return Err("conditional Box ownership states disagree".into());}if !yes_ends{self.boxes=yes_boxes;}else if !no_ends{self.boxes=no_boxes;}}
@@ -2565,7 +2570,7 @@ impl Lowerer<'_> {
                             let mut after=ProvenanceFacts::default();after.extend(joined.header.iter().cloned());
                             if after.grows_from(&before)? {
                                 changed=true;
-                                retain_loop_join_alternatives(&name,start,slot,ty,writable,joined.header,
+                                retain_loop_join_alternatives(&self.join_loan_identities,&name,start,slot,ty,writable,joined.header,
                                     &mut next_header.0,&mut next_header.1,&mut next_header.2);
                             }
                             let origins=joined.exit;
@@ -2577,7 +2582,7 @@ impl Lowerer<'_> {
                                 if let Some(offset)=offset {self.heap_field_loans.insert(name.clone(),*offset);}
                             }
                             retain_loop_join_alternatives(
-                                &name,start,slot,ty,writable,origins,
+                                &self.join_loan_identities,&name,start,slot,ty,writable,origins,
                                 &mut self.references,&mut self.reborrows,&mut self.heap_field_loans,
                             );
                         }
@@ -2829,7 +2834,7 @@ fn lower_records(functions:&[Function],records:&HashMap<String,HashMap<String,Ty
         for (i,(name,_)) in f.params.iter().enumerate(){if let Some(t)=box_params[&f.name][i]{let index=physical.len();physical.push(Type::Usize);operations.push(Op::Parameter{id:index,index});boxes.insert(name.clone(),Some((index,t,false)));if let Some(inner)=box_param_layouts.get(&(f.name.clone(),i)){box_layouts.insert(name.clone(),box_layout(&format!("Box<{inner}>"),records,record_bytes)?.unwrap());}continue;}if let Some((inner,m))=&aggregate_params[&f.name][i]{let mut slot=|t:Type|{let index=physical.len();physical.push(Type::Usize);operations.push(Op::Parameter{id:index,index});(index,t)};let a=if let Some(fields)=records.get(inner){let mut keys:Vec<_>=fields.keys().cloned().collect();keys.sort();Aggregate::Record(keys.into_iter().map(|k|{let t=fields[&k];(k,slot(t))}).collect(),*m,inner.clone())}else{let (t,shape)=array_annotation(inner)?;Aggregate::Array((0..shape.iter().product::<usize>()).map(|_|slot(t)).collect(),*m,shape)};aggregate_refs.insert(name.clone(),a);continue;}if let Some((t,m))=reference_params[&f.name][i]{let index=physical.len();physical.push(Type::Usize);operations.push(Op::Parameter{id:index,index});references.insert(if raw_params.contains(&(f.name.clone(),i)){format!("$raw${name}")}else{name.clone()},(index,t,m,if static_params.contains(&(f.name.clone(),i)){STATIC_ORIGIN}else if raw_params.contains(&(f.name.clone(),i)){usize::MAX}else{index}));continue;}if let Some(r)=&record_params[&f.name][i]{let mut keys:Vec<_>=records[r].keys().cloned().collect();keys.sort();let mut values=HashMap::new();for k in keys{let t=records[r][&k];let index=physical.len();physical.push(t);operations.push(Op::Parameter{id:index,index});values.insert(k,(index,t));}aggregates.insert(name.clone(),Aggregate::Record(values,false,r.clone()));continue;}let shape=&parameter_shapes[&f.name][i];let ty=params[i];if shape.is_empty(){let index=physical.len();physical.push(ty);scope.insert(name.clone(),(index,ty,false));operations.push(Op::Parameter{id:index,index});}else{let start=physical.len();let count=shape.iter().product::<usize>();let mut values=vec![];for j in 0..count{let index=start+j;physical.push(ty);operations.push(Op::Parameter{id:start+count-1-j,index});values.push((start+count-1-j,ty));}aggregates.insert(name.clone(),Aggregate::Array(values,false,shape.clone()));}}
         let return_pointer=if return_shapes[&f.name].is_empty()&&!record_returns.contains_key(&f.name)&&!aggregate_returns.contains_key(&f.name){None}else{let id=physical.len();physical.push(Type::Usize);operations.push(Op::Parameter{id,index:id});Some(id)};
         let static_aggregate_bindings:HashSet<String>=f.params.iter().enumerate().filter(|(i,_)|static_params.contains(&(f.name.clone(),*i))&&aggregate_params[&f.name][*i].is_some()).map(|(_,p)|p.0.clone()).collect();
-        let projection_return_origin=reference_returns.get(&f.name).map(|v|region_origins.get(&f.name).cloned().unwrap_or_else(||vec![v.2])).unwrap_or_default().into_iter().filter(|i|aggregate_params[&f.name][*i].is_some()).map(|i|f.params[i].0.clone()).collect();let scalar_return_origin=reference_returns.get(&f.name).map(|v|region_origins.get(&f.name).cloned().unwrap_or_else(||vec![v.2])).unwrap_or_default().into_iter().filter_map(|i|references.get(&if raw_returns.contains(&f.name){format!("$raw${}",f.params[i].0)}else{f.params[i].0.clone()}).map(|r|r.0)).collect();let box_slots=boxes.iter().filter_map(|(n,v)|v.map(|b|(n.clone(),b))).collect();let mut tail_loan_uses=HashSet::new();if let Some(e)=&f.tail{loan_expr(e,&mut tail_loan_uses);}let mut l=Lowerer{statics,static_aggregate_bindings,static_aggregate_returns:&static_aggregate_returns,static_returns:&static_returns,static_params:&static_params,region_origins:&region_origins,scalar_return_origin,projection_return_origin,direct_return_fields:&direct_return_fields,tail_loan_uses,box_layouts,box_slots,boxes,box_param_layouts:&box_param_layouts,box_return_layouts:&box_return_layouts,box_params:&box_params,box_returns:&box_returns,protected_boxes:HashSet::new(),aggregate_returns:&aggregate_returns,aggregate_origin:aggregate_returns.get(&f.name).map(|v|region_origins.get(&f.name).cloned().unwrap_or_else(||vec![v.2])).unwrap_or_default().into_iter().map(|i|f.params[i].0.clone()).collect(),aggregate_params:&aggregate_params,raw_returns:&raw_returns,raw_params:&raw_params,reference_returns:&reference_returns,record_params:&record_params,record_returns:&record_returns,return_pointer,return_shapes:&return_shapes,inferred:infer_locals(f,&inference_signatures,records,&inference_shapes,&inference_records)?,records,record_declarations,record_bytes,aggregates,signatures:&signatures,parameter_shapes:&parameter_shapes,name:&f.name,result,variables:scope,references,mutable_reference_bindings:HashSet::new(),branch_reference_state:None,reborrows:HashMap::new(),heap_field_loans:HashMap::new(),aggregate_refs,reference_params:&reference_params,borrowing:aggregate_params.values().any(|v|v.iter().any(Option::is_some))||reference_params.values().any(|v|v.iter().any(Option::is_some))||has_borrows(&f.statements),next_id:physical.len(),next_label:0,loops:Vec::new(),loop_reference_exits:Vec::new(),operations};
+        let projection_return_origin=reference_returns.get(&f.name).map(|v|region_origins.get(&f.name).cloned().unwrap_or_else(||vec![v.2])).unwrap_or_default().into_iter().filter(|i|aggregate_params[&f.name][*i].is_some()).map(|i|f.params[i].0.clone()).collect();let scalar_return_origin=reference_returns.get(&f.name).map(|v|region_origins.get(&f.name).cloned().unwrap_or_else(||vec![v.2])).unwrap_or_default().into_iter().filter_map(|i|references.get(&if raw_returns.contains(&f.name){format!("$raw${}",f.params[i].0)}else{f.params[i].0.clone()}).map(|r|r.0)).collect();let box_slots=boxes.iter().filter_map(|(n,v)|v.map(|b|(n.clone(),b))).collect();let mut tail_loan_uses=HashSet::new();if let Some(e)=&f.tail{loan_expr(e,&mut tail_loan_uses);}let mut l=Lowerer{statics,static_aggregate_bindings,static_aggregate_returns:&static_aggregate_returns,static_returns:&static_returns,static_params:&static_params,region_origins:&region_origins,scalar_return_origin,projection_return_origin,direct_return_fields:&direct_return_fields,tail_loan_uses,box_layouts,box_slots,boxes,box_param_layouts:&box_param_layouts,box_return_layouts:&box_return_layouts,box_params:&box_params,box_returns:&box_returns,protected_boxes:HashSet::new(),aggregate_returns:&aggregate_returns,aggregate_origin:aggregate_returns.get(&f.name).map(|v|region_origins.get(&f.name).cloned().unwrap_or_else(||vec![v.2])).unwrap_or_default().into_iter().map(|i|f.params[i].0.clone()).collect(),aggregate_params:&aggregate_params,raw_returns:&raw_returns,raw_params:&raw_params,reference_returns:&reference_returns,record_params:&record_params,record_returns:&record_returns,return_pointer,return_shapes:&return_shapes,inferred:infer_locals(f,&inference_signatures,records,&inference_shapes,&inference_records)?,records,record_declarations,record_bytes,aggregates,signatures:&signatures,parameter_shapes:&parameter_shapes,name:&f.name,result,variables:scope,references,mutable_reference_bindings:HashSet::new(),branch_reference_state:None,join_loan_identities:JoinLoanIdentities::default(),reborrows:HashMap::new(),heap_field_loans:HashMap::new(),aggregate_refs,reference_params:&reference_params,borrowing:aggregate_params.values().any(|v|v.iter().any(Option::is_some))||reference_params.values().any(|v|v.iter().any(Option::is_some))||has_borrows(&f.statements),next_id:physical.len(),next_label:0,loops:Vec::new(),loop_reference_exits:Vec::new(),operations};
         let initial_continuation=l.tail_loan_uses.clone();let (terminated,_)=l.statements(&f.statements,false,false,&initial_continuation)?;
         if terminated {
             if f.tail.is_some() {return Err(format!("function '{}': unreachable tail expression",f.name));}
@@ -3367,8 +3372,54 @@ mod loop_loan_edge_tests {
     }
 
     #[test]
+    fn loop_join_identity_survives_alternative_insertion() {
+        use super::{retain_loop_join_alternatives,JoinLoanIdentities,Type};
+        let identities=JoinLoanIdentities::default();
+        let mut refs=HashMap::new();let mut parents=HashMap::new();let mut offsets=HashMap::new();
+        let a=(13,Some(("parent".into(),true)),Some(8));
+        let b=(17,Some(("other".into(),false)),None);
+        retain_loop_join_alternatives(&identities,"r",42,5,Type::I32,false,vec![a.clone(),b.clone()],&mut refs,&mut parents,&mut offsets);
+        let old=(refs.clone(),parents.clone(),offsets.clone());
+        retain_loop_join_alternatives(&identities,"r",42,5,Type::I32,false,vec![(11,None,None),b,a],&mut refs,&mut parents,&mut offsets);
+        for (key,value) in old.0 {assert_eq!(refs.get(&key),Some(&value),"changed loan {key}");}
+        for (key,value) in old.1 {assert_eq!(parents.get(&key),Some(&value),"changed parent {key}");}
+        for (key,value) in old.2 {assert_eq!(offsets.get(&key),Some(&value),"changed offset {key}");}
+    }
+
+    #[test]
+    fn conditional_join_reuses_semantic_tokens_across_replays() {
+        use super::{retain_join_alternatives,JoinLoanIdentities,Type};
+        let identities=JoinLoanIdentities::default();
+        let mut refs=HashMap::new();let mut parents=HashMap::new();let mut offsets=HashMap::new();
+        let facts=vec![(13,Some(("parent".into(),true)),Some(8)),
+            (13,Some(("parent".into(),false)),Some(8)),
+            (13,Some(("parent".into(),true)),None),
+            (13,Some(("other".into(),true)),Some(8)),
+            (13,Some(("parent".into(),true)),Some(16))];
+        for site in ["join42_","conditional43_"] {
+            retain_join_alternatives(&identities,"r",site,5,Type::I32,false,facts.clone(),&mut refs,&mut parents,&mut offsets);
+            let original=(refs.clone(),parents.clone(),offsets.clone());
+            let mut reversed=facts.clone();reversed.reverse();reversed.push(facts[0].clone());
+            let replay=identities.clone();
+            retain_join_alternatives(&replay,"r",site,5,Type::I32,false,reversed,&mut refs,&mut parents,&mut offsets);
+            assert_eq!(original,(refs.clone(),parents.clone(),offsets.clone()));
+            assert_eq!(refs.keys().filter(|k|k.starts_with(&format!("$aggregate$r${site}"))).count(),5);
+            retain_join_alternatives(&replay,"r",site,5,Type::I32,false,vec![(11,None,None)],&mut refs,&mut parents,&mut offsets);
+            retain_join_alternatives(&replay,"r",site,5,Type::I32,false,facts.clone(),&mut refs,&mut parents,&mut offsets);
+            assert_eq!(original,(refs.clone(),parents.clone(),offsets.clone()));
+        }
+        // A synthetic parent is an opaque interned fact component, not a
+        // recursively expanded identity string. Distinct parents stay distinct.
+        let a=identities.identity((13,Some(("$region$r$join42_0".into(),true)),None));
+        let b=identities.identity((13,Some(("$region$r$join42_1".into(),true)),None));
+        assert_ne!(a,b);
+        assert_eq!(a,identities.clone().identity((13,Some(("$region$r$join42_0".into(),true)),None)));
+    }
+
+    #[test]
     fn nested_loop_join_keeps_each_projected_origin_offset() {
-        use super::{loop_predecessor_origins,retain_loop_join_alternatives,Type};
+        use super::{loop_predecessor_origins,retain_loop_join_alternatives,JoinLoanIdentities,Type};
+        let identities=JoinLoanIdentities::default();
         let mut refs=HashMap::new();
         let mut parents=HashMap::new();
         let mut offsets=HashMap::new();
@@ -3379,7 +3430,7 @@ mod loop_loan_edge_tests {
             (17,Some(("other".into(),false)),None),
         ];
         retain_loop_join_alternatives(
-            "carried",42,5,Type::I32,false,alternatives,
+            &identities,"carried",42,5,Type::I32,false,alternatives,
             &mut refs,&mut parents,&mut offsets,
         );
         assert_eq!(offsets.get("$aggregate$carried$loop42_1"),Some(&8));
@@ -3393,7 +3444,7 @@ mod loop_loan_edge_tests {
         outer_refs.insert("carried".into(),(5,Type::I32,false,11));
         let mut outer_parents=HashMap::new();
         let mut outer_offsets=HashMap::new();
-        retain_loop_join_alternatives("carried",43,5,Type::I32,false,next,
+        retain_loop_join_alternatives(&identities,"carried",43,5,Type::I32,false,next,
             &mut outer_refs,&mut outer_parents,&mut outer_offsets);
         let nested=loop_predecessor_origins("carried",5,Type::I32,false,
             &outer_refs,&outer_parents,&outer_offsets).unwrap();
@@ -3402,29 +3453,34 @@ mod loop_loan_edge_tests {
 
     #[test]
     fn loop_replacement_removes_only_obsolete_same_edge_origins() {
-        use super::{loop_predecessor_origins,retain_loop_join_alternatives,Type};
+        use super::{loop_predecessor_origins,retain_loop_join_alternatives,JoinLoanIdentities,Type};
+        let identities=JoinLoanIdentities::default();
         let mut refs=HashMap::from([("carried".into(),(5,Type::I32,false,11))]);
         let mut parents=HashMap::new();
         let mut offsets=HashMap::new();
         // A separate loop join must remain intact when loop 42 converges.
         refs.insert("$aggregate$carried$loop43_0".into(),(5,Type::I32,false,31));
         offsets.insert("$aggregate$carried$loop43_0".into(),24);
-        retain_loop_join_alternatives("carried",42,5,Type::I32,false,vec![
+        retain_loop_join_alternatives(&identities,"carried",42,5,Type::I32,false,vec![
             (13,Some(("old_parent".into(),false)),Some(8)),
             (17,Some(("other_parent".into(),false)),Some(16)),
         ],&mut refs,&mut parents,&mut offsets);
         // A new fixed-point pass replaces the former two alternatives with
         // just one. Neither its deleted parent nor its offset may remain.
-        retain_loop_join_alternatives("carried",42,5,Type::I32,false,vec![
+        retain_loop_join_alternatives(&identities,"carried",42,5,Type::I32,false,vec![
             (19,Some(("new_parent".into(),false)),Some(4)),
         ],&mut refs,&mut parents,&mut offsets);
         assert!(!refs.contains_key("$aggregate$carried$loop42_1"));
         assert!(!parents.contains_key("$region$carried$loop42_1"));
         assert!(!offsets.contains_key("$aggregate$carried$loop42_1"));
         assert!(!offsets.contains_key("$region$carried$loop42_1"));
-        assert_eq!(parents.get("$region$carried$loop42_0"),
+        let token=identities.identity((19,Some(("new_parent".into(),false)),Some(4)));
+        assert_eq!(parents.get(&format!("$region$carried$loop42_{token}")),
             Some(&("new_parent".into(),false)));
-        assert_eq!(offsets.get("$aggregate$carried$loop42_0"),Some(&4));
+        assert_eq!(offsets.get(&format!("$aggregate$carried$loop42_{token}")),Some(&4));
+        assert!(!refs.contains_key("$aggregate$carried$loop42_0"));
+        assert!(!parents.contains_key("$region$carried$loop42_0"));
+        assert!(!offsets.contains_key("$aggregate$carried$loop42_0"));
         assert_eq!(offsets.get("$aggregate$carried$loop43_0"),Some(&24));
         let origins=loop_predecessor_origins("carried",5,Type::I32,false,
             &refs,&parents,&offsets).unwrap();
