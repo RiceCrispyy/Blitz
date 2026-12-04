@@ -3249,3 +3249,38 @@ fn conditional_projected_return_cross_backend() {
     assert!(ir::compile_source(&format!("{invalid} fn main()->i32{{0}}")).is_err());
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn multi_direct_projected_return_cross_backend() {
+    let _execution=EXECUTION.lock().unwrap_or_else(|e|e.into_inner());
+    let source="struct Pair{a:i32,b:i32} fn identity<'a>(a:&'a mut i32,b:&'a mut i32,flag:bool)->&'a mut i32{if flag{return a;}b} fn add(a:&mut i32,b:&mut i32)->i32{*a+=1;*a+*b} fn run(p:&mut Pair,q:&mut Pair,flag:bool)->i32{let c=if flag {&mut *p} else {&mut *q};let mut other=20;let a=identity(&mut c.a,&mut other,true);let b=&mut c.b;add(a,b)}";
+    let dir=isolated_dir("blitz-multi-projection-return");
+    for flag in [false,true] {
+        let body=format!("let mut p=Pair{{a:20,b:21}};let mut q=Pair{{a:19,b:22}};run(&mut p,&mut q,{flag})");
+        let module=ir::compile_source(&format!("{source} fn main()->i32{{{body}}}")).unwrap();
+        for optimized in [false,true] {
+            let mut m=module.clone();if optimized{optimizer::optimize(&mut m);}
+            assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),10000),Ok(42));
+            assert_eq!(arm64::Cpu::default().run_elf(&arm_codegen::executable(&m).unwrap(),10000),Ok(42));
+            let exe=dir.join(format!("native-{flag}-{optimized}"));fs::write(&exe,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&exe,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
+        }
+        let src=dir.join("reference.rs");let exe=dir.join("rustc");fs::write(&src,format!("{source} fn main(){{std::process::exit({{{body}}});}}")).unwrap();assert!(Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&src).arg("-o").arg(&exe).status().unwrap().success());assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
+    }
+    let invalid=source.replace("let b=&mut c.b;","let b=&mut c.a;");
+    assert!(ir::compile_source(&format!("{invalid} fn main()->i32{{0}}")).is_err());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn direct_return_leaf_preserves_signature_borrow() {
+    let _execution=EXECUTION.lock().unwrap_or_else(|e|e.into_inner());
+    let source="struct Pair{a:i32,b:i32} fn pick(p:&mut Pair)->&mut i32{&mut p.a} fn run(p:&mut Pair)->i32{let r=pick(p);*r+=1;let a=*r;p.b+=1;a+p.b} fn main()->i32{let mut p=Pair{a:20,b:20};run(&mut p)}";
+    let dir=isolated_dir("blitz-return-signature-loan");
+    let module=ir::compile_source(source).unwrap();
+    for optimized in [false,true]{let mut m=module.clone();if optimized{optimizer::optimize(&mut m);}assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),10000),Ok(42));let exe=dir.join(format!("native-{optimized}"));fs::write(&exe,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&exe,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(exe).status().unwrap().code(),Some(42));}
+    let invalid=source.replace("*r+=1;let a=*r;p.b+=1;","p.b+=1;*r+=1;let a=*r;");
+    assert!(ir::compile_source(&invalid).is_err());
+    let src=dir.join("reference.rs");let exe=dir.join("rustc");
+    for (program,valid) in [(source,true),(invalid.as_str(),false)]{fs::write(&src,program.replace("fn main()->i32{let mut p=Pair{a:20,b:20};run(&mut p)}","fn main(){let mut p=Pair{a:20,b:20};std::process::exit(run(&mut p));}")).unwrap();let result=Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&src).arg("-o").arg(&exe).output().unwrap();assert_eq!(result.status.success(),valid);if valid{assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));}}
+    fs::remove_dir_all(dir).unwrap();
+}
