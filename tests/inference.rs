@@ -2764,3 +2764,17 @@ fn nested_loop_projected_forwarding_x86() {
     assert!(!Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&reference).arg("-o").arg(&binary).output().unwrap().status.success());
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn loop_iteration_local_reference_escape_x86() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
+    let dir=isolated_dir("blitz-loop-local-escape");
+    for body in ["let local=42i32;r=&local;i+=1;", "let local=42i32;r=&local;break;"] {
+        let source=format!("fn run()->i32 {{let outer=7i32;let mut r=&outer;let mut i=0i32;while i<1 {{{body}}} *r}}");
+        assert!(ir::compile_source(&format!("{source} fn main()->i32 {{run()}}")).is_err());
+        let reference=dir.join("reference.rs");
+        fs::write(&reference,format!("{source} fn main(){{std::process::exit(run());}}")).unwrap();
+        assert!(!Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&reference).arg("-o").arg(dir.join("reference")).output().unwrap().status.success());
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

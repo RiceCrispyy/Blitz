@@ -2216,6 +2216,12 @@ impl Lowerer<'_> {
                                 if returns {None}else{body_state.as_ref()},
                                 &edge_states,
                             )?;
+                            // Storage allocated during this iteration cannot survive
+                            // either a backedge or a loop exit. Reserved external/static
+                            // origins are not frame allocation identities.
+                            if joined.exit.iter().any(|(origin,_,_)| *origin >= baseline.next_id && *origin < STATIC_ORIGIN) {
+                                return Err("loop-carried reference escapes iteration-local storage".into());
+                            }
                             let previous=loop_predecessor_origins(&name,slot,ty,writable,&header.0,&header.1,&header.2)?;
                             if joined.header.iter().any(|origin| !previous.contains(origin)) {
                                 changed=true;
