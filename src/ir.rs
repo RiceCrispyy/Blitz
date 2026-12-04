@@ -685,6 +685,18 @@ fn retain_loop_join_alternatives(
     parents:&mut HashMap<String,(String,bool)>,
     offsets:&mut HashMap<String,usize>,
 ) {
+    // Rebuilding a loop-header value is a replacement transfer, not an
+    // append-only accumulation. A second convergence pass can have fewer
+    // alternatives than the first; stale synthetic alternatives must not
+    // survive and silently resurrect an origin that no predecessor carries.
+    // Restrict cleanup to this loop's keys: enclosing/other loop joins and
+    // conditional alternatives still belong to their respective regions.
+    let aggregate_prefix=format!("$aggregate${name}$loop{start}_");
+    let region_prefix=format!("$region${name}$loop{start}_");
+    refs.retain(|key,_|!key.starts_with(&aggregate_prefix));
+    parents.retain(|key,_|!key.starts_with(&region_prefix));
+    offsets.retain(|key,_|!key.starts_with(&aggregate_prefix)
+        && !key.starts_with(&region_prefix));
     for (index,(origin,parent,offset)) in origins.into_iter().enumerate() {
         let alternative=format!("$aggregate${name}$loop{start}_{index}");
         let region=format!("$region${name}$loop{start}_{index}");
@@ -2833,6 +2845,39 @@ mod loop_loan_edge_tests {
         let nested=loop_predecessor_origins("carried",5,Type::I32,false,
             &outer_refs,&outer_parents,&outer_offsets).unwrap();
         assert!(nested.contains(&(13,Some(("parent".into(),false)),Some(8))));
+    }
+
+    #[test]
+    fn loop_replacement_removes_only_obsolete_same_edge_origins() {
+        use super::{loop_predecessor_origins,retain_loop_join_alternatives,Type};
+        let mut refs=HashMap::from([("carried".into(),(5,Type::I32,false,11))]);
+        let mut parents=HashMap::new();
+        let mut offsets=HashMap::new();
+        // A separate loop join must remain intact when loop 42 converges.
+        refs.insert("$aggregate$carried$loop43_0".into(),(5,Type::I32,false,31));
+        offsets.insert("$aggregate$carried$loop43_0".into(),24);
+        retain_loop_join_alternatives("carried",42,5,Type::I32,false,vec![
+            (13,Some(("old_parent".into(),false)),Some(8)),
+            (17,Some(("other_parent".into(),false)),Some(16)),
+        ],&mut refs,&mut parents,&mut offsets);
+        // A new fixed-point pass replaces the former two alternatives with
+        // just one. Neither its deleted parent nor its offset may remain.
+        retain_loop_join_alternatives("carried",42,5,Type::I32,false,vec![
+            (19,Some(("new_parent".into(),false)),Some(4)),
+        ],&mut refs,&mut parents,&mut offsets);
+        assert!(!refs.contains_key("$aggregate$carried$loop42_1"));
+        assert!(!parents.contains_key("$region$carried$loop42_1"));
+        assert!(!offsets.contains_key("$aggregate$carried$loop42_1"));
+        assert!(!offsets.contains_key("$region$carried$loop42_1"));
+        assert_eq!(parents.get("$region$carried$loop42_0"),
+            Some(&("new_parent".into(),false)));
+        assert_eq!(offsets.get("$aggregate$carried$loop42_0"),Some(&4));
+        assert_eq!(offsets.get("$aggregate$carried$loop43_0"),Some(&24));
+        let origins=loop_predecessor_origins("carried",5,Type::I32,false,
+            &refs,&parents,&offsets).unwrap();
+        assert!(origins.contains(&(19,Some(("new_parent".into(),false)),Some(4))));
+        assert!(!origins.iter().any(|entry|entry.0==13||entry.0==17));
+        assert!(origins.iter().any(|entry|entry.0==31));
     }
 
     #[test]

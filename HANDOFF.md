@@ -335,3 +335,22 @@ release built successfully and reports `blitz 0.4.47`. Logs are in
 correctness fix, **not** a complete fixed-point origin-replacement solver.
 Next: implement and test sound strong reference-value transfers and convergence
 across loop backedges, including aggregate projections.
+
+## Verified loop-edge replacement transfer — 2026-12-03
+
+Production `src/ir.rs::retain_loop_join_alternatives` now removes obsolete
+synthetic `$aggregate$` / `$region$` alternatives for the **same** loop label
+before recording a new converged predecessor-origin set. Prior append-only
+reification could retain phantom parent loans and projected offsets when a
+second transfer had fewer alternatives. Alternatives from other loops and
+conditional joins are preserved. Added
+`loop_replacement_removes_only_obsolete_same_edge_origins` with old/new parent,
+projected offset, and cross-loop isolation assertions. Verification:
+`cargo check --locked --offline`, nine regression suites (226/226: 67 library,
+106 inference, 2 casts, 16 CLI, 2 compound, 7 differential, 2 graph, 2 IR,
+22 native), and optimized release build all passed; executable identifies
+`blitz 0.4.47`. Logs: `verification_logs/loop_replacement/`. This enables
+sound replacement of synthetic metadata on an individual loop-join rebuild;
+it is **not** yet a complete path-sensitive fixed-point reference solver.
+Next: implement sound transfer-state convergence and removal of unreachable
+reference origins across nested backedges, with rustc positive/negative cases.
