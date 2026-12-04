@@ -1,0 +1,7 @@
+/mnt/data/recovery/repo/verification_logs/loop_ownership/native_syscall_trace.py:32: DeprecationWarning: This process (pid=526115) is multi-threaded, use of fork() may lead to deadlocks in the child.
+  pid = os.fork()
+alloc #1: 0x7fae539d4000
+alloc #2: 0x7fae539d3000
+free  #1: 0x7fae539d4000, allocation #1
+free  #2: 0x7fae539d3000, allocation #2
+PASS allocations=2 frees=2 remaining=0 exit=42

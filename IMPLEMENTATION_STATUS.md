@@ -656,3 +656,7 @@ or missing successful frees in the tested programs. Details and traces:
 ownership for paths that do not restore owner bindings, interprocedural
 consumption, dynamic heap abstraction, recursive ancestry termination,
 and Windows verification.
+
+
+### Loop break-edge ownership increment (2026-12-04)
+Verified break-edge Box ownership propagation: distinct break vs continue owner edges, runtime flag guarded cleanup, invalid post-loop reads rejected. 336/336 tests (119 lib, 164 inference, 22 native, 16 CLI, 7 differential, 8 remaining); release 0.4.47 passed.

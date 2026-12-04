@@ -539,6 +539,8 @@ struct Lowerer<'a> {
     // Branch exits bypass the normal body-exit snapshot. Preserve their
     // reference origins for the loop-header and post-loop joins.
     loop_reference_exits: Vec<Vec<(bool,ReferenceState)>>,
+    // Ownership states on explicit loop edges; break feeds the exit, not the header.
+    loop_box_exits: Vec<Vec<(bool,HashMap<String,Option<(usize,Type,bool)>>,HashSet<String>)>>,
     operations: Vec<Op>,
 }
 // Collect binding uses conservatively across branches and loop backedges.
@@ -3065,6 +3067,7 @@ impl Lowerer<'_> {
                         || self.aggregate_refs.contains_key(name));
                     self.loops.push((start,end,self.boxes.keys().cloned().collect()));
                     self.loop_reference_exits.push(Vec::new());
+                    self.loop_box_exits.push(Vec::new());
                     let incoming_refs=self.references.clone();
                     let incoming_parents=self.reborrows.clone();
                     let incoming_offsets=self.heap_field_loans.clone();
@@ -3093,6 +3096,30 @@ impl Lowerer<'_> {
                     let body_state=self.branch_reference_state.take();
                     self.loops.pop();
                     let edge_states=self.loop_reference_exits.pop().expect("loop edge snapshot stack");
+                    let owner_edges=self.loop_box_exits.pop().expect("loop ownership edge snapshot stack");
+                    // A break reaches the loop exit directly. It cannot feed a new
+                    // iteration, and a runtime drop flag preserves the exact path.
+                    // Join it with initial entry (zero iterations) and all
+                    // reachable backedges before allowing any post-loop access.
+                    for (is_break, owners, uncertain) in &owner_edges {
+                        if !is_break { continue; }
+                        for (name,original) in &baseline.boxes {
+                            if original.is_some() && (owners.get(name).is_none_or(Option::is_none) || uncertain.contains(name)) {
+                                if !self.box_drop_flags.contains_key(name) {
+                                    return Err("loop break consumed Box without runtime drop flag".into());
+                                }
+                                self.conditional_box_owners.insert(name.clone());
+                            }
+                        }
+                    }
+                    // Preserve the entering physical owner slot: a potentially
+                    // moved owner remains inaccessible, but its flag is tested
+                    // when the surrounding scope exits or it is reinitialized.
+                    for (name,original) in &baseline.boxes {
+                        if self.conditional_box_owners.contains(name) {
+                            self.boxes.insert(name.clone(),*original);
+                        }
+                    }
                     // The loop can execute zero or many times. Preserve the
                     // header's incoming provenance along with every origin
                     // reachable on an iteration's backedge. Keep runtime
@@ -3170,11 +3197,16 @@ impl Lowerer<'_> {
                     if !converged{return Err("loop reference metadata did not converge".into());}
                 }
                 Stmt::Break|Stmt::Continue=>{let (start,end,keep)=self.loops.last().cloned().ok_or("break or continue outside loop")?;
-                    for name in &keep {
-                        if self.boxes.get(name).is_some_and(Option::is_none) || self.conditional_box_owners.contains(name) {
-                            return Err("loop control edge carries consumed Box owner".into());
+                    let is_break=matches!(stmt,Stmt::Break);
+                    if !is_break {
+                        for name in &keep {
+                            if self.boxes.get(name).is_some_and(Option::is_none) || self.conditional_box_owners.contains(name) {
+                                return Err("loop control edge carries consumed Box owner".into());
+                            }
                         }
                     }
+                    self.loop_box_exits.last_mut().expect("active loop ownership edges")
+                        .push((is_break,self.boxes.clone(),self.conditional_box_owners.clone()));
                     let state=(self.references.clone(),self.reborrows.clone(),self.heap_field_loans.clone());
                     self.loop_reference_exits.last_mut().expect("active loop reference edges")
                         .push((matches!(stmt,Stmt::Break),state));
@@ -3506,7 +3538,7 @@ fn lower_records(functions:&[Function],records:&HashMap<String,HashMap<String,Ty
                 }
             }
         });
-        let mut l=Lowerer{statics,static_aggregate_bindings,static_aggregate_returns:&static_aggregate_returns,static_returns:&static_returns,static_params:&static_params,region_origins:&region_origins,scalar_return_origin,projection_return_origin,direct_return_fields:&direct_return_fields,tail_loan_uses,box_layouts,box_slots,boxes,box_param_layouts:&box_param_layouts,box_return_layouts:&box_return_layouts,box_params:&box_params,box_returns:&box_returns,protected_boxes:HashSet::new(),box_drop_flags:HashMap::new(),conditional_box_owners:HashSet::new(),aggregate_returns:&aggregate_returns,aggregate_origin:aggregate_returns.get(&f.name).map(|v|region_origins.get(&f.name).cloned().unwrap_or_else(||vec![v.2])).unwrap_or_default().into_iter().map(|i|f.params[i].0.clone()).collect(),aggregate_params:&aggregate_params,raw_returns:&raw_returns,raw_params:&raw_params,reference_returns:&reference_returns,record_params:&record_params,record_returns:&record_returns,return_pointer,return_shapes:&return_shapes,inferred:infer_locals(f,&inference_signatures,records,&inference_shapes,&inference_records)?,records,record_declarations,record_bytes,aggregates,signatures:&signatures,parameter_shapes:&parameter_shapes,name:&f.name,result,variables:scope,references,mutable_reference_bindings:HashSet::new(),branch_reference_state:None,join_loan_identities:JoinLoanIdentities::default(),reborrows:HashMap::new(),heap_field_loans:HashMap::new(),aggregate_refs,reference_params:&reference_params,borrowing,heap_allocation_slots:std::rc::Rc::new(heap_allocation_slots),local_slots:std::rc::Rc::new(local_slots),aggregate_local_slots:std::rc::Rc::new(aggregate_local_slots),conditional_arm_slots:std::rc::Rc::new(conditional_arm_slots),aggregate_borrow_slots:std::rc::Rc::new(aggregate_borrow_slots),active_aggregate_borrow:None,reference_assignment_slots:std::rc::Rc::new(reference_assignment_slots),call_argument_slots:std::rc::Rc::new(call_argument_slots),call_aggregate_leaf_slots:std::rc::Rc::new(call_aggregate_leaf_slots),dynamic_projection_slots:std::rc::Rc::new(dynamic_projection_slots),active_dynamic_projection:None,diagnostic_totals:std::rc::Rc::new(std::cell::RefCell::new(ProvenanceDiagnosticTotals::default())),diagnostics_enabled:std::env::var_os("BLITZ_PROVENANCE_DIAGNOSTICS").is_some(),next_id,next_label:0,loops:Vec::new(),loop_reference_exits:Vec::new(),operations};
+        let mut l=Lowerer{statics,static_aggregate_bindings,static_aggregate_returns:&static_aggregate_returns,static_returns:&static_returns,static_params:&static_params,region_origins:&region_origins,scalar_return_origin,projection_return_origin,direct_return_fields:&direct_return_fields,tail_loan_uses,box_layouts,box_slots,boxes,box_param_layouts:&box_param_layouts,box_return_layouts:&box_return_layouts,box_params:&box_params,box_returns:&box_returns,protected_boxes:HashSet::new(),box_drop_flags:HashMap::new(),conditional_box_owners:HashSet::new(),aggregate_returns:&aggregate_returns,aggregate_origin:aggregate_returns.get(&f.name).map(|v|region_origins.get(&f.name).cloned().unwrap_or_else(||vec![v.2])).unwrap_or_default().into_iter().map(|i|f.params[i].0.clone()).collect(),aggregate_params:&aggregate_params,raw_returns:&raw_returns,raw_params:&raw_params,reference_returns:&reference_returns,record_params:&record_params,record_returns:&record_returns,return_pointer,return_shapes:&return_shapes,inferred:infer_locals(f,&inference_signatures,records,&inference_shapes,&inference_records)?,records,record_declarations,record_bytes,aggregates,signatures:&signatures,parameter_shapes:&parameter_shapes,name:&f.name,result,variables:scope,references,mutable_reference_bindings:HashSet::new(),branch_reference_state:None,join_loan_identities:JoinLoanIdentities::default(),reborrows:HashMap::new(),heap_field_loans:HashMap::new(),aggregate_refs,reference_params:&reference_params,borrowing,heap_allocation_slots:std::rc::Rc::new(heap_allocation_slots),local_slots:std::rc::Rc::new(local_slots),aggregate_local_slots:std::rc::Rc::new(aggregate_local_slots),conditional_arm_slots:std::rc::Rc::new(conditional_arm_slots),aggregate_borrow_slots:std::rc::Rc::new(aggregate_borrow_slots),active_aggregate_borrow:None,reference_assignment_slots:std::rc::Rc::new(reference_assignment_slots),call_argument_slots:std::rc::Rc::new(call_argument_slots),call_aggregate_leaf_slots:std::rc::Rc::new(call_aggregate_leaf_slots),dynamic_projection_slots:std::rc::Rc::new(dynamic_projection_slots),active_dynamic_projection:None,diagnostic_totals:std::rc::Rc::new(std::cell::RefCell::new(ProvenanceDiagnosticTotals::default())),diagnostics_enabled:std::env::var_os("BLITZ_PROVENANCE_DIAGNOSTICS").is_some(),next_id,next_label:0,loops:Vec::new(),loop_reference_exits:Vec::new(),loop_box_exits:Vec::new(),operations};
         let initial_continuation=l.tail_loan_uses.clone();let (terminated,_)=l.statements(&f.statements,false,false,&initial_continuation)?;
         if terminated {
             if f.tail.is_some() {return Err(format!("function '{}': unreachable tail expression",f.name));}

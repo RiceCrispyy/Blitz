@@ -641,3 +641,7 @@ or missing successful frees in the tested programs. Details and traces:
 ownership for paths that do not restore owner bindings, interprocedural
 consumption, dynamic heap abstraction, recursive ancestry termination,
 and Windows verification.
+
+
+### Loop break-edge ownership increment (2026-12-04)
+Loop-exit break-edge ownership: added explicit owner snapshots on break/continue, preserving zero-iteration ownership and marking potentially consumed outer Boxes unavailable after break. New native + rustc regression passes; ptrace confirms exact mmap/munmap pairs on three paths. 336/336 complete tests. 128-pass safeguard retained.

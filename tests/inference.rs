@@ -434,7 +434,7 @@ fn owned_box_lexical_scope_and_loop_cleanup(){
     // A branch-local receiver owns and destroys the moved Box on that path.
     assert!(ir::compile_source("fn main()->i32{let a=Box::new(1);if true{let b=a;}42}").is_ok());
     assert!(ir::compile_source("fn main()->i32{let a=Box::new(1);if true{let b=a;}*a}").is_err());
-    for bad in ["let a=Box::new(1);while true{drop(a);break;}42", "if true{let a=Box::new(1);}*a"]{assert!(ir::compile_source(&format!("fn main()->i32{{{bad}}}")).is_err(),"accepted {bad}");}
+    for bad in ["let a=Box::new(1);while true{drop(a);break;}*a", "if true{let a=Box::new(1);}*a"]{assert!(ir::compile_source(&format!("fn main()->i32{{{bad}}}")).is_err(),"accepted {bad}");}
 }
 
 #[test]
@@ -4102,6 +4102,47 @@ fn loop_local_box_drop_flags_native_x86() {
         assert!(ir::compile_source(bad).is_err(),"invalid loop-local ownership must be rejected");
         let path=dir.join("invalid.rs");fs::write(&path,bad).unwrap();
         assert!(!Command::new("rustc").args(["--edition=2024","-Awarnings","--emit=metadata"]).arg(&path).output().unwrap().status.success());
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn loop_break_consumed_outer_box_exit_x86() {
+    let _execution=EXECUTION.lock().unwrap_or_else(|e|e.into_inner());
+    let dir=isolated_dir("blitz-loop-break-owner");
+    let cases=[
+        ("let mut b=Box::new(19i32);let mut n=0;while n<1{drop(b);break;}42",42),
+        ("let mut b=Box::new(19i32);let mut n=0;while n<1{drop(b);break;}b=Box::new(42i32);*b",42),
+        ("let mut b=Box::new(19i32);let mut n=0;while n<1{if n==0{drop(b);break;}else{n+=1;}}42",42),
+        ("let mut b=Box::new(19i32);let mut n=0;while n<0{drop(b);break;}b=Box::new(42i32);*b",42),
+        ("let mut a=Box::new(19i32);let b=Box::new(42i32);while true{drop(a);break;}*b",42),
+        ("let mut a=Box::new(19i32);let b=Box::new(42i32);while true{while true{drop(a);break;}break;}*b",42),
+    ];
+    for (case,(body,expected)) in cases.iter().enumerate() {
+        let code=format!("fn run()->i32{{{body}}} fn main()->i32{{run()}}");
+        let module=ir::compile_source(&code).unwrap_or_else(|e|panic!("case {case} rejected: {e}"));
+        for optimized in [false,true] {
+            let mut m=module.clone();if optimized{optimizer::optimize(&mut m);}
+            let exe=dir.join(format!("blitz-{case}-{optimized}"));
+            fs::write(&exe,native::executable(&m).unwrap()).unwrap();
+            fs::set_permissions(&exe,fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!(Command::new(&exe).status().unwrap().code(),Some(*expected));
+        }
+        let reference=dir.join("reference.rs");let exe=dir.join("reference");
+        fs::write(&reference,format!("fn run()->i32{{{body}}} fn main(){{std::process::exit(run());}}")).unwrap();
+        let result=Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&reference).arg("-o").arg(&exe).output().unwrap();
+        assert!(result.status.success(),"rustc: {}",String::from_utf8_lossy(&result.stderr));
+        assert_eq!(Command::new(&exe).status().unwrap().code(),Some(*expected));
+    }
+    for bad in [
+        "fn main()->i32{let b=Box::new(19i32);while true{drop(b);break;}*b}",
+        "fn main()->i32{let b=Box::new(19i32);let r=&*b;while true{drop(b);break;}*r}",
+    ] {
+        assert!(ir::compile_source(bad).is_err(),"accepted invalid: {bad}");
+        let path=dir.join("invalid.rs");
+        fs::write(&path,bad).unwrap();
+        let output=Command::new("rustc").args(["--edition=2024","-Awarnings","--emit=metadata"]).arg(&path).output().unwrap();
+        assert!(!output.status.success(),"rustc accepted invalid: {bad}");
     }
     fs::remove_dir_all(dir).unwrap();
 }

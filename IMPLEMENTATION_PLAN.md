@@ -556,3 +556,7 @@ or missing successful frees in the tested programs. Details and traces:
 ownership for paths that do not restore owner bindings, interprocedural
 consumption, dynamic heap abstraction, recursive ancestry termination,
 and Windows verification.
+
+
+### Loop break-edge ownership increment (2026-12-04)
+Next: generalize path-sensitive loop-exit ownership beyond conservative may-moved joins, consuming function calls on break and loop-header alternatives; retain 128-pass replay safeguard pending proof.
