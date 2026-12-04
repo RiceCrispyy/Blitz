@@ -759,6 +759,22 @@ fn loop_reference_origin_edges(
 // offset. These alternatives become predecessors of enclosing loop joins;
 // recording the offset on the synthetic key is necessary for later range-
 // aware conflict checks and for nested joins to retain the same provenance.
+// Replace all metadata for one synthetic loan together. An absent parent or
+// offset is meaningful: in particular an unknown span reserves the whole origin.
+fn write_loan_alternative(
+    alternative:String, region:String, slot:usize, ty:Type, writable:bool,
+    origin:usize, parent:Option<(String,bool)>, offset:Option<usize>,
+    refs:&mut HashMap<String,(usize,Type,bool,usize)>,
+    parents:&mut HashMap<String,(String,bool)>, offsets:&mut HashMap<String,usize>,
+) {
+    refs.insert(alternative.clone(),(slot,ty,writable,origin));
+    parents.remove(&region);
+    offsets.remove(&alternative);
+    offsets.remove(&region);
+    if let Some(parent)=parent {parents.insert(region.clone(),parent);}
+    if let Some(offset)=offset {offsets.insert(alternative,offset);offsets.insert(region,offset);}
+}
+
 fn retain_loop_join_alternatives(
     name:&str, start:usize, slot:usize, ty:Type, writable:bool,
     origins:Vec<(usize,Option<(String,bool)>,Option<usize>)>,
@@ -781,12 +797,7 @@ fn retain_loop_join_alternatives(
     for (index,(origin,parent,offset)) in origins.into_iter().enumerate() {
         let alternative=format!("$aggregate${name}$loop{start}_{index}");
         let region=format!("$region${name}$loop{start}_{index}");
-        refs.insert(alternative.clone(),(slot,ty,writable,origin));
-        if let Some(parent)=parent {parents.insert(region.clone(),parent);}
-        if let Some(offset)=offset {
-            offsets.insert(alternative,offset);
-            offsets.insert(region,offset);
-        }
+        write_loan_alternative(alternative,region,slot,ty,writable,origin,parent,offset,refs,parents,offsets);
     }
 }
 
@@ -2334,14 +2345,8 @@ impl Lowerer<'_> {
                             let suffix=format!("previous{transfer_id}");
                             let alternative=format!("$aggregate${name}${suffix}");
                             let region=format!("$region${name}${suffix}");
-                            self.references.insert(alternative.clone(),(slot,element,writable,old_origin));
-                            if let Some(parent)=old_parent {
-                                self.reborrows.insert(region.clone(),parent);
-                            }
-                            if let Some(offset)=old_offset {
-                                self.heap_field_loans.insert(alternative,offset);
-                                self.heap_field_loans.insert(region,offset);
-                            }
+                            write_loan_alternative(alternative,region,slot,element,writable,old_origin,old_parent,old_offset,
+                                &mut self.references,&mut self.reborrows,&mut self.heap_field_loans);
                         }
                         if let Expr::Name(source)=expr {
                             let (source_slot,_,_,_)=self.references.get(source).copied()
@@ -2356,14 +2361,8 @@ impl Lowerer<'_> {
                                 let new_suffix=format!("source{transfer_id}_{index}");
                                 let alternative=format!("$aggregate${name}${new_suffix}");
                                 let region=format!("$region${name}${new_suffix}");
-                                self.references.insert(alternative.clone(),(slot,element,writable,o));
-                                if let Some(parent)=inherited {
-                                    self.reborrows.insert(region.clone(),parent);
-                                }
-                                if let Some(offset)=projected_offset {
-                                    self.heap_field_loans.insert(alternative,offset);
-                                    self.heap_field_loans.insert(region,offset);
-                                }
+                                write_loan_alternative(alternative,region,slot,element,writable,o,inherited,projected_offset,
+                                    &mut self.references,&mut self.reborrows,&mut self.heap_field_loans);
                             }
                         }
                         self.operations.push(Op::Copy{id:slot,value:pointer});
@@ -3365,6 +3364,25 @@ mod loop_loan_edge_tests {
         assert!(origins.contains(&(19,Some(("new_parent".into(),false)),Some(4))));
         assert!(!origins.iter().any(|entry|entry.0==13||entry.0==17));
         assert!(origins.iter().any(|entry|entry.0==31));
+    }
+
+    #[test]
+    fn replacement_signature_loan_clears_stale_projection_metadata() {
+        use super::{write_loan_alternative,loop_predecessor_origins,Type};
+        let mut refs=HashMap::from([("r".into(),(5,Type::I32,true,11))]);
+        let mut parents=HashMap::new();
+        let mut offsets=HashMap::new();
+        let key="$aggregate$r$source7_0";
+        let region="$region$r$source7_0";
+        write_loan_alternative(key.into(),region.into(),5,Type::I32,true,13,
+            Some(("old".into(),true)),Some(8),&mut refs,&mut parents,&mut offsets);
+        write_loan_alternative(key.into(),region.into(),5,Type::I32,true,19,
+            None,None,&mut refs,&mut parents,&mut offsets);
+        assert!(!parents.contains_key(region));
+        assert!(!offsets.contains_key(key));
+        assert!(!offsets.contains_key(region));
+        assert_eq!(loop_predecessor_origins("r",5,Type::I32,true,&refs,&parents,&offsets).unwrap(),
+            vec![(11,None,None),(19,None,None)]);
     }
 
     #[test]
