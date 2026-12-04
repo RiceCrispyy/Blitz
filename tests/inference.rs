@@ -476,6 +476,36 @@ fn owned_box_reassignment_and_aggregate_storage(){
 }
 
 #[test]
+fn finite_ownership_join_native_and_rustc() {
+    let _execution=EXECUTION.lock().unwrap_or_else(|e|e.into_inner());
+    let program="fn answer(flag:bool)->i32{let b=Box::new(19);if flag{drop(b);}else{drop(b);}42} fn main()->i32{if answer(true)==42 && answer(false)==42{42}else{1}}";
+    let mut module=ir::compile_source(program).expect("both paths destroy owner");
+    let dir=isolated_dir("blitz-finite-owner");
+    for optimized in [false,true]{
+        if optimized{optimizer::optimize(&mut module);}
+        let file=dir.join(if optimized{"optimized"}else{"unoptimized"});
+        fs::write(&file,native::executable(&module).unwrap()).unwrap();
+        fs::set_permissions(&file,fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(Command::new(&file).status().unwrap().code(),Some(42));
+    }
+    let rust=dir.join("reference.rs");
+    fs::write(&rust,program.replace("fn main()->i32","fn answer_main()->i32")+" fn main(){std::process::exit(answer_main());}").unwrap();
+    let rust_exe=dir.join("rustc-exe");
+    assert!(Command::new("rustc").arg("-Awarnings").arg(&rust).arg("-o").arg(&rust_exe).status().unwrap().success());
+    assert_eq!(Command::new(&rust_exe).status().unwrap().code(),Some(42));
+    for invalid in [
+        "fn main()->i32{let b=Box::new(19);if true{drop(b);}*b+23}",
+        "fn main()->i32{let b=Box::new(19);if true{drop(b);}else{}*b+23}",
+        "fn main()->i32{let b=Box::new(19);let r=&*b;if true{drop(b);}*r+23}",
+    ] {
+        assert!(ir::compile_source(invalid).is_err(),"Blitz accepted invalid ownership {invalid}");
+        fs::write(&rust,invalid).unwrap();
+        assert!(!Command::new("rustc").arg("-Awarnings").arg(&rust).arg("-o").arg(&rust_exe).output().unwrap().status.success(),"rustc accepted fixture {invalid}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn owned_box_balanced_conditional_moves(){
     let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let s="fn consume(a:Box<i32>)->i32{*a} fn pick(flag:bool)->i32{let mut a=Box::new(19);let mut result=0;if flag{result=consume(a);a=Box::new(2);}else{let b=a;result=*b;a=Box::new(2);}result+*a} fn exit(flag:bool)->i32{let a=Box::new(21);if flag{return consume(a);}*a} fn main()->i32{let b=Box::new(1);if true{drop(b);}else{drop(b);}if pick(false)==21 && exit(false)==21{pick(true)+exit(true)}else{1}}";

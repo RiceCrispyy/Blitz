@@ -948,6 +948,49 @@ impl ProvenanceFacts {
     }
 }
 
+// A finite may-ownership domain for one lexical owner. Empty is unreachable.
+// A nonempty set enumerates possible concrete ownership statuses; subset is
+// the information order, union the least upper bound. For four concrete
+// statuses this domain has 16 elements and maximum chain height five.
+// Destruction and moving remain distinguishable from uninitialized storage.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+enum OwnerStatus { #[allow(dead_code)] Uninitialized, Available, Moved, #[allow(dead_code)] Destroyed }
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+struct OwnershipState(BTreeSet<OwnerStatus>);
+impl OwnershipState {
+    fn exact(status:OwnerStatus)->Self { Self(BTreeSet::from([status])) }
+    fn leq(&self,other:&Self)->bool { self.0.is_subset(&other.0) }
+    fn join(&self,other:&Self)->Self { Self(self.0.union(&other.0).copied().collect()) }
+    fn transfer(&self,from:OwnerStatus,to:OwnerStatus)->Self {
+        Self(self.0.iter().map(|status|if *status==from {to}else{*status}).collect())
+    }
+    fn definitely_available(&self)->bool { self.0.len()==1 && self.0.contains(&OwnerStatus::Available) }
+}
+// Summarize the existing concrete per-binding Box ownership maps at control-
+// flow joins. An absent/moved binding is not silently upgraded to available.
+// This is a finite abstract *status* domain, not a heap allocation identity
+// abstraction: slot and pointer equivalence must still be checked separately.
+fn box_ownership_join(
+    before:&HashMap<String,Option<(usize,Type,bool)>>,
+    predecessors:&[(bool,&HashMap<String,Option<(usize,Type,bool)>>)],
+)->HashMap<String,OwnershipState>{
+    before.keys().map(|name|{
+        let mut merged=OwnershipState::default();
+        for (ends,boxes) in predecessors {
+            if !ends {
+                let available=OwnershipState::exact(OwnerStatus::Available);
+                let state=if boxes.get(name).is_some_and(Option::is_some) {
+                    available
+                } else {
+                    available.transfer(OwnerStatus::Available,OwnerStatus::Moved)
+                };
+                merged=merged.join(&state);
+            }
+        }
+        (name.clone(),merged)
+    }).collect()
+}
+
 // Merge the provenance of branches that actually reach a conditional join.
 // Reuse the predecessor validator so a nested projected alternative retains
 // its own parent reborrow and byte offset rather than being flattened.
@@ -2858,7 +2901,19 @@ impl Lowerer<'_> {
                                 &mut self.references,&mut self.reborrows,&mut self.heap_field_loans);
                         }
                     }
-                    if allow_merge{if !yes_ends&&!no_ends&&yes_boxes!=no_boxes{return Err("conditional Box ownership states disagree".into());}if !yes_ends{self.boxes=yes_boxes;}else if !no_ends{self.boxes=no_boxes;}}
+                    if allow_merge {
+                        let status=box_ownership_join(&self.boxes,&[(yes_ends,&yes_boxes),(no_ends,&no_boxes)]);
+                        // A conditional available/moved value must not be used
+                        // after the join. Keep the existing exact slot check:
+                        // matching abstract availability alone cannot prove
+                        // that two branches refer to the same live allocation.
+                        if status.values().any(|state|!state.definitely_available()
+                            && !state.leq(&OwnershipState::exact(OwnerStatus::Moved)))
+                            || (!yes_ends&&!no_ends&&yes_boxes!=no_boxes) {
+                            return Err("conditional Box ownership states disagree".into());
+                        }
+                        if !yes_ends{self.boxes=yes_boxes;}else if !no_ends{self.boxes=no_boxes;}
+                    }
                     self.variables=scope;self.aggregates=aggregates;
                     self.operations.push(Op::Label{label:end});terminated=yes_ends&&no_ends;
                 }
@@ -4062,6 +4117,47 @@ mod loop_loan_edge_tests {
         assert!(reference_assignment_source_alternatives(
             "source",99,Type::I32,false,&refs,&parents,&offsets)
             .unwrap_err().contains("storage slot mismatch"));
+    }
+
+    #[test]
+    fn ownership_domain_exhaustive_join_laws_and_transfer_monotonicity() {
+        use super::{OwnerStatus as S,OwnershipState as O};
+        let atoms=[S::Uninitialized,S::Available,S::Moved,S::Destroyed];
+        let states:Vec<O>=(0..16).map(|mask|O(atoms.iter().enumerate()
+            .filter_map(|(i,atom)|if mask&(1<<i)!=0{Some(*atom)}else{None}).collect())).collect();
+        assert_eq!(states.len(),16);
+        assert!(states[0].0.is_empty());
+        assert!(states[2].definitely_available());
+        let mut maximum_growth=states[0].clone();
+        for atom in atoms { maximum_growth=maximum_growth.join(&O::exact(atom)); }
+        assert_eq!(maximum_growth.0.len(),4);
+        for a in &states {for b in &states {
+            assert_eq!(a.join(b),b.join(a));
+            assert_eq!(a.join(a),*a);
+            assert!(a.leq(&a.join(b)) && b.leq(&a.join(b)));
+            for c in &states {
+                assert_eq!(a.join(&b.join(c)),a.join(b).join(c));
+                if a.leq(b) {
+                    assert!(a.transfer(S::Available,S::Moved).leq(&b.transfer(S::Available,S::Moved)));
+                    assert!(a.transfer(S::Available,S::Destroyed).leq(&b.transfer(S::Available,S::Destroyed)));
+                }
+            }
+        }}
+    }
+
+    #[test]
+    fn conditional_box_ownership_status_preserves_moved_alternative() {
+        use super::{box_ownership_join,OwnerStatus as S,Type};
+        use std::collections::HashMap;
+        let initial=HashMap::from([("owner".to_string(),Some((1,Type::I32,true)))]);
+        let moved=HashMap::from([("owner".to_string(),None)]);
+        let joined=box_ownership_join(&initial,&[(false,&initial),(false,&moved)]);
+        assert!(joined["owner"].0.contains(&S::Moved));
+        assert!(joined["owner"].0.contains(&S::Available));
+        assert!(!joined["owner"].definitely_available());
+        assert_eq!(box_ownership_join(&initial,&[(false,&moved),(false,&initial)]),joined);
+        assert_eq!(box_ownership_join(&initial,&[(true,&moved),(false,&initial)])["owner"].0.len(),1);
+        assert!(box_ownership_join(&initial,&[(true,&moved),(false,&initial)])["owner"].definitely_available());
     }
 
     #[test]

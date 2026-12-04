@@ -1,0 +1,357 @@
+[1/40] aggregate_backward_constraints exit=0
+
+running 1 test
+test aggregate_backward_constraints ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 157 filtered out; finished in 0.50s
+
+
+[2/40] aggregate_call_leaf_identity_native_rustc exit=0
+
+running 1 test
+test aggregate_call_leaf_identity_native_rustc ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 157 filtered out; finished in 0.13s
+
+
+[3/40] aggregate_call_loops_provenance_stress_x86 exit=0
+
+running 1 test
+test aggregate_call_loops_provenance_stress_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 157 filtered out; finished in 0.09s
+
+
+[4/40] aggregate_reborrowing_and_last_use exit=0
+
+running 1 test
+test aggregate_reborrowing_and_last_use ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 157 filtered out; finished in 0.69s
+
+
+[5/40] aggregate_reference_parameters exit=0
+
+running 1 test
+warning: field `b` is never read
+ --> /tmp/blitz-aggregate-param-415238-0/ref.rs:1:19
+  |
+1 | struct Pair{a:i32,b:i32} fn update(p:&mut Pair,v:&mut [i32;2]){p.a+=2;v[1]+=4;} fn forward(p:&mut Pair,v:&mut [i32;2]){update(p,v);} fn r...
+  |        ----       ^
+  |        |
+  |        field in this struct
+  |
+  = note: `#[warn(dead_code)]` on by default
+
+warning: 1 warning emitted
+
+test aggregate_reference_parameters ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 157 filtered out; finished in 0.10s
+
+
+[6/40] aggregate_reference_returns exit=0
+
+running 1 test
+warning: field `b` is never read
+ --> /tmp/blitz-aggregate-return-415253-0/ref.rs:1:19
+  |
+1 | struct Pair{a:i32,b:i32} fn update(p:&mut Pair)->&mut Pair{p.a+=2;p} fn array(v:&[i32;2])->&[i32;2]{return v;} fn answer()->i32{let mut p...
+  |        ----       ^
+  |        |
+  |        field in this struct
+  |
+  = note: `#[warn(dead_code)]` on by default
+
+warning: 1 warning emitted
+
+test aggregate_reference_returns ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 157 filtered out; finished in 0.16s
+
+
+[7/40] aggregate_region_return_reborrow_x86 exit=0
+
+running 1 test
+test aggregate_region_return_reborrow_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 157 filtered out; finished in 0.12s
+
+
+[8/40] aggregate_region_unions exit=0
+
+running 1 test
+test aggregate_region_unions ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 157 filtered out; finished in 0.70s
+
+
+[9/40] array_parameters_execution exit=0
+
+running 1 test
+test array_parameters_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 157 filtered out; finished in 0.45s
+
+
+[10/40] array_returns_execution exit=0
+
+running 1 test
+test array_returns_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 157 filtered out; finished in 0.48s
+
+
+[11/40] array_value_copies exit=0
+
+running 1 test
+test array_value_copies ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 157 filtered out; finished in 0.53s
+
+
+[12/40] borrowed_array_dynamic_bounds exit=0
+
+running 1 test
+test borrowed_array_dynamic_bounds ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 157 filtered out; finished in 0.01s
+
+
+[13/40] borrowed_array_dynamic_indexing exit=0
+
+running 1 test
+test borrowed_array_dynamic_indexing ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 157 filtered out; finished in 0.10s
+
+
+[14/40] bounded_raw_pointer_offsets exit=0
+
+running 1 test
+test bounded_raw_pointer_offsets ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 157 filtered out; finished in 0.11s
+
+
+[15/40] boxed_aggregate_call_leaves_and_returned_projection_x86 exit=0
+
+running 1 test
+test boxed_aggregate_call_leaves_and_returned_projection_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 157 filtered out; finished in 0.16s
+
+
+[16/40] boxed_aggregate_reference_call_nested_loop_stress_x86 exit=0
+
+running 1 test
+test boxed_aggregate_reference_call_nested_loop_stress_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 157 filtered out; finished in 0.10s
+
+
+[17/40] branch_effects_nested_aggregate_continuation_x86 exit=0
+
+running 1 test
+test branch_effects_nested_aggregate_continuation_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 157 filtered out; finished in 0.30s
+
+
+[18/40] break_only_projected_loan_remains_protected_x86 exit=0
+
+running 1 test
+error[E0506]: cannot assign to `box_value.inner.small` because it is borrowed
+  --> /tmp/blitz-break-edge-415701-0/invalid.rs:13:21
+   |
+5  |             let borrowed=&box_value.inner.small;
+   |                          ---------------------- `box_value.inner.small` is borrowed here
+...
+9  |                     let seen=*borrowed;
+   |                              --------- borrow later used here
+...
+13 |                     box_value.inner.small+=1;
+   |                     ^^^^^^^^^^^^^^^^^^^^^^^^ `box_value.inner.small` is assigned to here but it was already borrowed
+
+error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0506`.
+test break_only_projected_loan_remains_protected_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 157 filtered out; finished in 0.11s
+
+
+[19/40] byte_ranged_projected_field_loans_x86 exit=0
+
+running 1 test
+test byte_ranged_projected_field_loans_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 157 filtered out; finished in 0.10s
+
+
+[20/40] call_disjoint_aggregate_projections_x86 exit=0
+
+running 1 test
+test call_disjoint_aggregate_projections_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 157 filtered out; finished in 0.11s
+
+
+[21/40] call_disjoint_mutable_deref_spans_x86 exit=0
+
+running 1 test
+test call_disjoint_mutable_deref_spans_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 157 filtered out; finished in 0.10s
+
+
+[22/40] call_site_temporary_loans_x86_rustc exit=0
+
+running 1 test
+test call_site_temporary_loans_x86_rustc ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 157 filtered out; finished in 0.12s
+
+
+[23/40] call_whole_aggregate_reborrow_x86 exit=0
+
+running 1 test
+test call_whole_aggregate_reborrow_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 157 filtered out; finished in 0.11s
+
+
+[24/40] canonical_nested_projected_loop_edges_x86 exit=0
+
+running 1 test
+test canonical_nested_projected_loop_edges_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 157 filtered out; finished in 0.41s
+
+
+[25/40] conditional_aggregate_all_origins_cross_backend exit=0
+
+running 1 test
+test conditional_aggregate_all_origins_cross_backend ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 157 filtered out; finished in 0.22s
+
+
+[26/40] conditional_aggregate_reborrow_x86 exit=0
+
+running 1 test
+test conditional_aggregate_reborrow_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 157 filtered out; finished in 0.11s
+
+
+[27/40] conditional_boxed_aggregate_x86 exit=0
+
+running 1 test
+test conditional_boxed_aggregate_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 157 filtered out; finished in 0.13s
+
+
+[28/40] conditional_boxed_nested_field_borrow_x86 exit=0
+
+running 1 test
+test conditional_boxed_nested_field_borrow_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 157 filtered out; finished in 0.20s
+
+
+[29/40] conditional_direct_aggregate_x86 exit=0
+
+running 1 test
+test conditional_direct_aggregate_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 157 filtered out; finished in 0.10s
+
+
+[30/40] conditional_direct_borrow_origins_x86 exit=0
+
+running 1 test
+test conditional_direct_borrow_origins_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 157 filtered out; finished in 0.18s
+
+
+[31/40] conditional_local_reference_origin_union_x86 exit=0
+
+running 1 test
+test conditional_local_reference_origin_union_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 157 filtered out; finished in 0.09s
+
+
+[32/40] conditional_mutable_reference_binding_joins_x86 exit=0
+
+running 1 test
+test conditional_mutable_reference_binding_joins_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 157 filtered out; finished in 0.09s
+
+
+[33/40] conditional_nested_aggregate_lazy_condition_x86 exit=0
+
+running 1 test
+test conditional_nested_aggregate_lazy_condition_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 157 filtered out; finished in 0.18s
+
+
+[34/40] conditional_nested_aggregate_x86 exit=0
+
+running 1 test
+test conditional_nested_aggregate_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 157 filtered out; finished in 0.10s
+
+
+[35/40] conditional_outer_loans_expire_after_last_branch_use_x86 exit=0
+
+running 1 test
+test conditional_outer_loans_expire_after_last_branch_use_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 157 filtered out; finished in 0.26s
+
+
+[36/40] conditional_projected_byte_ranges_remain_disjoint_x86 exit=0
+
+running 1 test
+test conditional_projected_byte_ranges_remain_disjoint_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 157 filtered out; finished in 0.19s
+
+
+[37/40] conditional_projected_external_origins_x86 exit=0
+
+running 1 test
+test conditional_projected_external_origins_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 157 filtered out; finished in 0.24s
+
+
+[38/40] conditional_projected_reassignment_cross_backend exit=0
+
+running 1 test
+test conditional_projected_reassignment_cross_backend ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 157 filtered out; finished in 0.17s
+
+
+[39/40] conditional_projected_region_keys_expire_at_last_use_x86 exit=0
+
+running 1 test
+test conditional_projected_region_keys_expire_at_last_use_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 157 filtered out; finished in 0.19s
+
+
+[40/40] conditional_projected_return_cross_backend exit=0
+
+running 1 test
+test conditional_projected_return_cross_backend ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 157 filtered out; finished in 0.18s
