@@ -1,0 +1,8 @@
+/mnt/data/blitz-deliverables/blitz-loop-alias-b999e53.bundle is okay
+The bundle contains these 4 refs:
+b999e5388e61c14fba57c9db8a90260f841aebfb refs/heads/master
+8224fc863ac0d1f955cca47e18a1a984fbe4e6f0 refs/remotes/origin/HEAD
+8224fc863ac0d1f955cca47e18a1a984fbe4e6f0 refs/remotes/origin/master
+b999e5388e61c14fba57c9db8a90260f841aebfb HEAD
+The bundle records a complete history.
+The bundle uses this hash algorithm: sha1
