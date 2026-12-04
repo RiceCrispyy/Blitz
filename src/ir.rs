@@ -1503,13 +1503,28 @@ impl Lowerer<'_> {
             Expr::Call(name,args) => {if self.box_returns.contains_key(name){return Err("owned result requires owned context".into());}if self.aggregate_returns.contains_key(name)||self.reference_returns.contains_key(name){return Err("reference return requires reference binding".into());}if self.record_returns.contains_key(name)||self.return_shapes.get(name).is_some_and(|s|!s.is_empty()){return Err(err("aggregate result requires aggregate context".into()));}let inputs=self.call_inputs(name,args)?;let result=self.signatures[name].1;let id=if result!=Type::Unit{Some(self.assign())}else{None};self.operations.push(Op::Call{id,name:name.clone(),args:inputs});Ok((id.unwrap_or(usize::MAX),result))}
         }
     }
+    // Reserve all alternatives atomically: alternatives of one argument are
+    // mutually exclusive, but each must be checked against earlier arguments.
+    fn reserve_call_loans(used:&mut Vec<(usize,Option<(usize,usize)>,bool)>, loans:&[(usize,Option<(usize,usize)>,bool)])->Result<(),String>{
+        for &(origin,span,exclusive) in loans {
+            for &(prior,prior_span,prior_exclusive) in used.iter() {
+                if origin!=prior || !(exclusive||prior_exclusive) {continue;}
+                let overlap=match (span,prior_span){
+                    (Some((a,n)),Some((b,m)))=>Self::loan_byte_ranges_overlap(a,n,b,m)?,
+                    _=>true,
+                };
+                if overlap{return Err("conflicting reference arguments".into());}
+            }
+        }
+        used.extend_from_slice(loans);Ok(())
+    }
     fn call_inputs(&mut self,name:&str,args:&[Expr])->Result<Vec<usize>,String>{
                 let err=|s:String|s;
                 let (parameter_types,_result)=self.signatures.get(name)
                     .ok_or_else(||err(format!("unknown function '{name}'")))?.clone();
                 if parameter_types.len()!=args.len() {return Err(err(format!("call to '{name}' expects {} arguments, got {}",parameter_types.len(),args.len())));}
                 let mut inputs=Vec::new();
-                let mut used_refs=HashMap::<usize,bool>::new();
+                let mut used_refs=Vec::new();
                 let mut temporary_borrows=Vec::new();let mut temporary_reborrows=Vec::new();
                 for (i,(arg,expected)) in args.iter().zip(parameter_types).enumerate() {
                     if let Some(t)=self.box_params[name][i]{let p=if let Some(inner)=self.box_param_layouts.get(&(name.to_string(),i)){self.aggregate_box_value(arg,Some(inner),None)?.0}else{self.owned_value(arg,Some(t))?.0};inputs.push(p);continue;}
@@ -1526,7 +1541,7 @@ impl Lowerer<'_> {
                                 if (writable&&!*m)||!aggregate_matches(&alias,&element,*m)?{return Err("aggregate reborrow argument mismatch".into());}
                                 self.check_reference_access(n,*m)?;
                                 let key=format!("$call_reborrow_{}",self.assign());self.reborrows.insert(key.clone(),(n.into(),*m));temporary_reborrows.push(key);
-                                let mut origins=HashSet::new();for (pointer,_) in aggregate_slots(&alias){let origin=self.references.values().find(|r|r.0==pointer).map(|r|r.3).filter(|b|*b!=usize::MAX).unwrap_or(pointer);if origins.insert(origin){if used_refs.get(&origin).is_some_and(|p|*p||*m){return Err("conflicting aggregate reference arguments".into());}used_refs.insert(origin,*m);}inputs.push(pointer);}continue;
+                                let mut origins=HashSet::new();for (pointer,_) in aggregate_slots(&alias){let origin=self.references.values().find(|r|r.0==pointer).map(|r|r.3).filter(|b|*b!=usize::MAX).unwrap_or(pointer);if origins.insert(origin){Self::reserve_call_loans(&mut used_refs,&[(origin,None,*m)])?;}inputs.push(pointer);}continue;
                             }
                             if let Some(layout)=self.box_layouts.get(n).cloned(){
                             // Project each leaf using the boxed byte layout;
@@ -1534,14 +1549,14 @@ impl Lowerer<'_> {
                             let (base,_,mutable)=self.box_binding(n).ok_or("borrow of moved Box")?;
                             if (writable&&!*m)||(*m&&!mutable)||!aggregate_matches(&layout,&element,false)?{return Err("aggregate Box borrow mismatch".into());}
                             self.check_borrow_access(base,*m)?;
-                            if used_refs.get(&base).is_some_and(|p|*p||*m){return Err("conflicting aggregate reference arguments".into());}used_refs.insert(base,*m);
+                            Self::reserve_call_loans(&mut used_refs,&[(base,None,*m)])?;
                             let alias=self.heap_reference_layout(layout,base,*m);
                             for (pointer,t) in aggregate_slots(&alias){let borrow_id=self.assign();let key=format!("$call_borrow_{borrow_id}");self.references.insert(key.clone(),(pointer,t,*m,base));temporary_borrows.push(key);inputs.push(pointer);}continue;
                         }}}
                         let (a,direct)=match arg{Expr::Borrow(n,m)=>{if writable&&!*m{return Err("mutable aggregate argument required".into());}(self.aggregates.get(n).cloned().ok_or("expected aggregate storage")?,Some(*m))},Expr::Name(n)=>{self.check_reference_access(n,writable)?;let key=format!("$call_reborrow_{}",self.assign());self.reborrows.insert(key.clone(),(n.clone(),writable));temporary_reborrows.push(key);(self.aggregate_refs.get(n).cloned().ok_or("expected aggregate reference")?,None)},_=>return Err("expected aggregate reference argument".into())};
                         if !aggregate_matches(&a,&element,writable||direct==Some(true))?{return Err("aggregate reference argument mismatch".into());}
                         let mut argument_origins=HashSet::new();for (slot,t) in aggregate_slots(&a){let (pointer,origin)=if let Some(m)=direct{self.check_borrow_access(slot,m)?;let p=self.assign();self.operations.push(Op::Address{id:p,base:slot});let key=format!("$call_borrow_{p}");self.references.insert(key.clone(),(p,t,m,slot));temporary_borrows.push(key);(p,slot)}else{(slot,self.references.values().find(|r|r.0==slot).map(|r|r.3).filter(|b|*b!=usize::MAX).unwrap_or(slot))};
-                            let exclusive=writable||direct==Some(true);if argument_origins.insert(origin){if used_refs.get(&origin).is_some_and(|p|*p||exclusive){return Err("conflicting aggregate reference arguments".into());}used_refs.insert(origin,exclusive);}inputs.push(pointer);
+                            let exclusive=writable||direct==Some(true);if argument_origins.insert(origin){Self::reserve_call_loans(&mut used_refs,&[(origin,None,exclusive)])?;}inputs.push(pointer);
                         }continue;
                     }
                     if let Some((element,writable))=self.reference_params[name][i]{
@@ -1559,6 +1574,7 @@ impl Lowerer<'_> {
                                 if !raw {if let Some((pointer,t,base,offset))=self.heap_field_borrow(target,*mutable)?{
 
                                     if t!=element||(writable&&!*mutable){return Err("reference argument type or mutability mismatch".into());}
+                                    Self::reserve_call_loans(&mut used_refs,&[(base,Some((offset,scalar_byte_layout(t)?.0)),*mutable)])?;
                                     let key=format!("$call_borrow_{}",self.assign());self.references.insert(key.clone(),(pointer,t,*mutable,base));self.heap_field_loans.insert(key.clone(),offset);temporary_borrows.push(key);inputs.push(pointer);continue;
                                 }}
                                 if !raw {if let Some((parent,pointer,t,base))=self.projected_reborrow(target,*mutable)?{
@@ -1571,8 +1587,9 @@ impl Lowerer<'_> {
                                     self.check_reference_access(parent,*mutable)?;
                                     if *mutable&&!source_mut{return Err("mutable reborrow of shared reference".into());}
                                     let origins=loop_predecessor_origins(parent,pointer,t,source_mut,&self.references,&self.reborrows,&self.heap_field_loans)?;
-                                    for (origin,_,_) in &origins {if used_refs.get(origin).is_some_and(|p|*p||*mutable){return Err("conflicting reference arguments".into());} }
-                                    for (origin,_,_) in origins {used_refs.insert(origin,*mutable); }
+                                    let size=scalar_byte_layout(t)?.0;
+                                    let loans:Vec<_>=origins.into_iter().map(|(origin,_,offset)|(if origin==usize::MAX{pointer}else{origin},offset.map(|o|(o,size)),*mutable)).collect();
+                                    Self::reserve_call_loans(&mut used_refs,&loans)?;
                                     let key=format!("$call_reborrow_{}",self.assign());self.reborrows.insert(key.clone(),(parent.into(),*mutable));temporary_reborrows.push(key);
                                     if t!=element||(writable&&!*mutable){return Err("reference argument type or mutability mismatch".into());}
                                     inputs.push(pointer);continue;
@@ -1590,21 +1607,18 @@ impl Lowerer<'_> {
                             _=>return Err("expected scalar reference argument".into()),
                         };
                         if actual!=element || (writable&&!mutable){return Err("reference argument type or mutability mismatch".into());}
-                        // Named scalar arguments must reserve every possible backing
-                        // origin, just like explicit dereference reborrows. Preserve
-                        // the existing projected-field precision for single origins.
                         if !raw {if let Expr::Name(binding)=arg {
                             let alternatives=loop_predecessor_origins(binding,pointer,actual,mutable,&self.references,&self.reborrows,&self.heap_field_loans)?;
-                            if alternatives.len()>1 {
-                                let origins:HashSet<_>=alternatives.into_iter().map(|(origin,_,_)|if origin==usize::MAX{pointer}else{origin}).collect();
-                                for origin in &origins {if used_refs.get(origin).is_some_and(|p|*p||writable){return Err("conflicting reference arguments".into());}}
-                                for origin in origins {used_refs.insert(origin,writable);}
-                                inputs.push(pointer);continue;
-                            }
+                            let size=scalar_byte_layout(actual)?.0;
+                            let loans:Vec<_>=alternatives.into_iter().map(|(origin,parent,offset)|{
+                                let origin=if origin==usize::MAX || (offset.is_none() && parent.as_ref().is_some_and(|(p,_)|self.aggregate_refs.contains_key(p))){pointer}else{origin};
+                                (origin,offset.map(|o|(o,size)),writable)
+                            }).collect();
+                            Self::reserve_call_loans(&mut used_refs,&loans)?;
+                            inputs.push(pointer);continue;
                         }}
-                        let origin=if base==usize::MAX || matches!(arg,Expr::Name(n) if self.heap_field_loans.contains_key(n)) || matches!(arg,Expr::Name(n) if self.reborrows.get(n).is_some_and(|(parent,_)|self.aggregate_refs.contains_key(parent))){pointer}else{base};
-                        if let Some(previous)=used_refs.get(&origin){if *previous||writable{return Err("conflicting reference arguments".into());}}
-                        used_refs.insert(origin,writable);inputs.push(pointer);continue;
+                        Self::reserve_call_loans(&mut used_refs,&[(if base==usize::MAX{pointer}else{base},None,writable)])?;
+                        inputs.push(pointer);continue;
                     }
                     if let Some(expected)=&self.record_params[name][i]{let (r,values)=self.record_snapshot(arg)?;if &r!=expected{return Err("struct argument type mismatch".into());}let mut keys:Vec<_>=values.keys().collect();keys.sort();inputs.extend(keys.into_iter().map(|k|values[k].0));continue;}
                     let shape=&self.parameter_shapes[name][i];
@@ -2896,6 +2910,17 @@ mod repr_c_boxed_byte_layout_tests {
 #[cfg(test)]
 mod projected_loan_range_tests {
     use super::*;
+    #[test]
+    fn call_reservations_compare_all_alternatives_atomically() {
+        let mut used=vec![];
+        let reserve=Lowerer::reserve_call_loans;
+        reserve(&mut used,&[(7,Some((0,2)),true),(7,Some((0,2)),true)]).unwrap();
+        reserve(&mut used,&[(7,Some((4,4)),true)]).unwrap();
+        let before=used.clone();
+        assert!(reserve(&mut used,&[(8,None,false),(7,Some((1,2)),false)]).is_err());
+        assert_eq!(used,before);
+        assert!(reserve(&mut used,&[(7,None,false)]).is_err());
+    }
     #[test]
     fn overlapping_and_adjacent_projected_spans() {
         let overlaps=Lowerer::loan_byte_ranges_overlap;

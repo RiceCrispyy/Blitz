@@ -1,0 +1,20 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+running 13 tests
+test conditional_static_scalar_returns_cross_backend ... ok
+test module_static_storage_execution ... ok
+test direct_static_reference_call_dereference_x86 ... ok
+test module_static_parameter_provenance ... ok
+test nested_static_record_projection_x86 ... ok
+test reconstructed_static_conditional_forwarding ... ok
+test static_aggregate_parameters_execution ... ok
+test static_aggregate_return_execution ... ok
+test static_aggregate_storage_execution ... ok
+test static_direct_reads_use_persistent_storage ... ok
+test static_pages_are_read_only_in_arm_guest ... ok
+test static_wide_binary_storage_execution ... ok
+test static_wide_typed_reference_execution ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 107 filtered out; finished in 6.07s
+
