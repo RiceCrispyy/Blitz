@@ -1,0 +1,310 @@
+Module {
+    procedures: [
+        Procedure {
+            name: "sum",
+            params: [
+                Usize,
+                Usize,
+            ],
+            result: I32,
+            operations: [
+                Parameter {
+                    id: 0,
+                    index: 0,
+                },
+                Parameter {
+                    id: 1,
+                    index: 1,
+                },
+                IndirectLoad {
+                    id: 2,
+                    pointer: 0,
+                    ty: I32,
+                },
+                IndirectLoad {
+                    id: 3,
+                    pointer: 1,
+                    ty: I32,
+                },
+                Binary {
+                    id: 4,
+                    operator: '+',
+                    lhs: 2,
+                    rhs: 3,
+                },
+                Return {
+                    value: Some(
+                        4,
+                    ),
+                },
+            ],
+        },
+        Procedure {
+            name: "pick",
+            params: [
+                Usize,
+                Usize,
+            ],
+            result: Usize,
+            operations: [
+                Parameter {
+                    id: 0,
+                    index: 0,
+                },
+                Parameter {
+                    id: 1,
+                    index: 1,
+                },
+                Return {
+                    value: Some(
+                        0,
+                    ),
+                },
+            ],
+        },
+        Procedure {
+            name: "main",
+            params: [],
+            result: I32,
+            operations: [
+                Constant {
+                    id: 12,
+                    value: 19,
+                },
+                Constant {
+                    id: 13,
+                    value: 23,
+                },
+                Copy {
+                    id: 14,
+                    value: 12,
+                },
+                Copy {
+                    id: 15,
+                    value: 13,
+                },
+                HeapAlloc {
+                    id: 16,
+                    size: None,
+                },
+                HeapStore {
+                    pointer: 16,
+                    value: 14,
+                    ty: I32,
+                },
+                UnsignedConstant {
+                    id: 17,
+                    value: 8,
+                    ty: Usize,
+                },
+                Binary {
+                    id: 18,
+                    operator: '+',
+                    lhs: 16,
+                    rhs: 17,
+                },
+                HeapStore {
+                    pointer: 18,
+                    value: 15,
+                    ty: I32,
+                },
+                Copy {
+                    id: 19,
+                    value: 16,
+                },
+                Constant {
+                    id: 20,
+                    value: 0,
+                },
+                Copy {
+                    id: 1,
+                    value: 20,
+                },
+                Constant {
+                    id: 21,
+                    value: 0,
+                },
+                Copy {
+                    id: 2,
+                    value: 21,
+                },
+                Label {
+                    label: 0,
+                },
+                Copy {
+                    id: 22,
+                    value: 2,
+                },
+                Constant {
+                    id: 23,
+                    value: 2,
+                },
+                Compare {
+                    id: 24,
+                    operator: "<",
+                    lhs: 22,
+                    rhs: 23,
+                },
+                BranchFalse {
+                    value: 24,
+                    label: 1,
+                },
+                UnsignedConstant {
+                    id: 25,
+                    value: 8,
+                    ty: Usize,
+                },
+                Binary {
+                    id: 26,
+                    operator: '+',
+                    lhs: 19,
+                    rhs: 25,
+                },
+                Copy {
+                    id: 6,
+                    value: 19,
+                },
+                Copy {
+                    id: 7,
+                    value: 26,
+                },
+                Call {
+                    id: Some(
+                        27,
+                    ),
+                    name: "sum",
+                    args: [
+                        6,
+                        7,
+                    ],
+                },
+                Binary {
+                    id: 28,
+                    operator: '+',
+                    lhs: 1,
+                    rhs: 27,
+                },
+                Copy {
+                    id: 1,
+                    value: 28,
+                },
+                UnsignedConstant {
+                    id: 29,
+                    value: 8,
+                    ty: Usize,
+                },
+                Binary {
+                    id: 30,
+                    operator: '+',
+                    lhs: 19,
+                    rhs: 29,
+                },
+                Copy {
+                    id: 10,
+                    value: 19,
+                },
+                Copy {
+                    id: 11,
+                    value: 30,
+                },
+                Call {
+                    id: Some(
+                        31,
+                    ),
+                    name: "pick",
+                    args: [
+                        10,
+                        11,
+                    ],
+                },
+                IndirectLoad {
+                    id: 32,
+                    pointer: 31,
+                    ty: I32,
+                },
+                Binary {
+                    id: 33,
+                    operator: '+',
+                    lhs: 1,
+                    rhs: 32,
+                },
+                Copy {
+                    id: 1,
+                    value: 33,
+                },
+                Constant {
+                    id: 34,
+                    value: 1,
+                },
+                Binary {
+                    id: 35,
+                    operator: '+',
+                    lhs: 2,
+                    rhs: 34,
+                },
+                Copy {
+                    id: 2,
+                    value: 35,
+                },
+                Jump {
+                    label: 0,
+                },
+                Label {
+                    label: 1,
+                },
+                Copy {
+                    id: 36,
+                    value: 1,
+                },
+                Constant {
+                    id: 37,
+                    value: 122,
+                },
+                Compare {
+                    id: 38,
+                    operator: "==",
+                    lhs: 36,
+                    rhs: 37,
+                },
+                BranchFalse {
+                    value: 38,
+                    label: 2,
+                },
+                Constant {
+                    id: 39,
+                    value: 42,
+                },
+                Copy {
+                    id: 40,
+                    value: 39,
+                },
+                Jump {
+                    label: 3,
+                },
+                Label {
+                    label: 2,
+                },
+                Constant {
+                    id: 41,
+                    value: 1,
+                },
+                Copy {
+                    id: 40,
+                    value: 41,
+                },
+                Label {
+                    label: 3,
+                },
+                HeapFree {
+                    pointer: 19,
+                    size: None,
+                },
+                Return {
+                    value: Some(
+                        40,
+                    ),
+                },
+            ],
+        },
+    ],
+}

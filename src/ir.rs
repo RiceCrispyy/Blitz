@@ -1859,7 +1859,19 @@ impl Lowerer<'_> {
                             self.check_borrow_access(base,*m)?;
                             Self::reserve_call_loans(&mut used_refs,&[(base,None,*m)])?;
                             let alias=self.heap_reference_layout(layout,base,*m);
-                            for (pointer,t) in aggregate_slots(&alias){let borrow_id=self.assign();let key=format!("$call_borrow_{borrow_id}");self.references.insert(key.clone(),(pointer,t,*m,base));temporary_borrows.push(key);inputs.push(pointer);}continue;
+                            // The heap offsets are runtime pointer computations; the ABI
+                            // leaf identities belong to the lexical argument site, not to
+                            // the order in which those computations allocate SSA values.
+                            // Each leaf has its own identity, even when all leaves share
+                            // one heap allocation and one conservative lifetime loan.
+                            for (leaf,(computed,t)) in aggregate_slots(&alias).into_iter().enumerate(){
+                                let pointer=if let Some(id)=self.call_aggregate_leaf_slots.get(&(arg as *const Expr as usize)).and_then(|ids|ids.get(leaf)).copied(){
+                                    self.operations.push(Op::Copy{id,value:computed});id
+                                }else{computed};
+                                let key=format!("$call_borrow_{pointer}");
+                                self.references.insert(key.clone(),(pointer,t,*m,base));
+                                temporary_borrows.push(key);inputs.push(pointer);
+                            }continue;
                         }}}
                         let (a,direct)=match arg{Expr::Borrow(n,m)=>{if writable&&!*m{return Err("mutable aggregate argument required".into());}(self.aggregates.get(n).cloned().ok_or("expected aggregate storage")?,Some(*m))},Expr::Name(n)=>{self.check_reference_access(n,writable)?;let key=format!("$call_reborrow_{}",self.call_argument_identity(arg,false));self.reborrows.insert(key.clone(),(n.clone(),writable));temporary_reborrows.push(key);(self.aggregate_refs.get(n).cloned().ok_or("expected aggregate reference")?,None)},_=>return Err("expected aggregate reference argument".into())};
                         if !aggregate_matches(&a,&element,writable||direct==Some(true))?{return Err("aggregate reference argument mismatch".into());}
@@ -4501,6 +4513,23 @@ mod replay_storage_identity_regression {
             "different call sites and aggregate leaves require distinct pointer identities");
         assert_eq!(a.iter().map(|v|v.1).collect::<std::collections::HashSet<_>>().len(),6,
             "independent aggregate backing leaves must remain distinct");
+    }
+    #[test]
+    fn boxed_aggregate_call_leaf_identities_ignore_unrelated_temporaries() {
+        fn args(prefix:&str)->Vec<usize> {
+            let src=format!("struct Pair{{a:i32,b:i32}} fn sum(p:&Pair)->i32{{p.a+p.b}} fn main()->i32{{{prefix}let p=Box::new(Pair{{a:19,b:23}});sum(&*p)}}");
+            let module=super::compile_source(&src).expect("supported boxed aggregate call");
+            let main=module.procedures.iter().find(|p|p.name=="main").unwrap();
+            main.operations.iter().find_map(|op|match op {
+                super::Op::Call{name,args,..} if name=="sum"=>Some(args.clone()),
+                _=>None,
+            }).expect("aggregate call")
+        }
+        let first=args("let padding=1;");
+        let second=args("let padding=1+2+3;");
+        assert_eq!(first.len(),2);
+        assert_ne!(first[0],first[1],"aggregate leaves must have distinct pointer values");
+        assert_eq!(first,second,"unrelated temporaries changed boxed call leaf pointer identities");
     }
     #[test]
     fn aggregate_call_leaf_identities_ignore_unrelated_temporaries() {

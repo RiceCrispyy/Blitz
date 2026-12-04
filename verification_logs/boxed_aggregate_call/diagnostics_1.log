@@ -1,0 +1,2 @@
+blitz provenance loop=0 pass=1 storage=0 reference=0 parent=0 join=0 facts=0 new_facts=0 cumulative_storage=0 cumulative_reference=0 cumulative_parent=0 cumulative_join=0 cumulative_facts=0 cumulative_ssa=24 allocation_events=24
+wall_s=0.00 max_rss_kb=5180

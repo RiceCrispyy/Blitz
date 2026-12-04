@@ -1,0 +1,24 @@
+
+running 19 tests
+test record_copy_and_assignment ... ok
+test reference_function_parameters ... ok
+test reference_function_returns ... ok
+test region_union_mutable_reborrow_forwarding ... ok
+test repeated_loop_reference_forwarding_x86 ... ok
+test repeatedly_joined_projected_aliases_keep_unique_origins_x86 ... ok
+test repr_c_boxed_record_byte_addressed_x86 ... ok
+test repr_c_boxed_whole_record_reference_bundle_x86 ... ok
+test repr_c_nested_record_x86_regression ... ok
+test repr_c_nested_returned_field_region_x86 ... ok
+test repr_c_packed_scalar_mutable_call_stores_x86 ... ok
+test reserved_aggregate_storage_nested_native_x86 ... ok
+test reserved_iteration_local_aggregate_escape_rejected_x86 ... ok
+test return_signature_loan_survives_conditional_join ... ok
+test return_signature_loan_survives_loop_edges_x86 ... ok
+test return_signature_loan_survives_reference_transfer ... ok
+test runtime_float_casts ... ok
+test runtime_float_execution ... ok
+test runtime_float_remainder_and_inference ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 133 filtered out; finished in 2.60s
+

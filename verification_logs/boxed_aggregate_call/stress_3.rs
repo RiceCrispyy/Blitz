@@ -1,0 +1,1 @@
+struct Pair{a:i32,b:i32} fn sum(p:&Pair)->i32{p.a+p.b} fn pick<'a>(p:&'a Pair)->&'a i32{&p.a} fn main()->i32{let p=Box::new(Pair{a:19,b:23});let mut total=0;let mut i0=0;while i0<2{let mut i1=0;while i1<2{let mut i2=0;while i2<2{total+=sum(&*p);let r=pick(&*p);total+=*r;i2+=1;}i1+=1;}i0+=1;}if total==488{42}else{1}}

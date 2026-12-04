@@ -1,0 +1,7 @@
+Baseline: d058335 (307 verified regressions)
+New tests: 1 library + 2 inference
+Final: 105 library, 152 inference, 22 native, 16 cli, 7 differential, 2 each casts/compound/graph/ir = 310 total, 0 failures
+cargo check --locked --offline: PASS
+cargo build --release --locked --offline: PASS
+release executable: blitz 0.4.47
+All suite logs and bounded inference batches in this directory.

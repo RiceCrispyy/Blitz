@@ -3697,6 +3697,54 @@ fn aggregate_call_leaf_identity_native_rustc() {
 }
 
 #[test]
+fn boxed_aggregate_call_leaves_and_returned_projection_x86() {
+    let _execution=EXECUTION.lock().unwrap_or_else(|e|e.into_inner());
+    let dir=isolated_dir("blitz-boxed-call-leaf-stability");
+    let valid="struct Pair{a:i32,b:i32} fn sum(p:&Pair)->i32{p.a+p.b} fn pick<'a>(p:&'a Pair)->&'a i32{&p.a} fn answer()->i32{let p=Box::new(Pair{a:19,b:23});let q=Box::new(Pair{a:20,b:22});let first=sum(&*p);let second=sum(&*q);let picked=pick(&*p);if first==42 && second==42 && *picked==19{42}else{1}}";
+    let module=ir::compile_source(&format!("{valid} fn main()->i32{{answer()}}")).expect("boxed call leaves and returned projection compile");
+    for optimize in [false,true] {
+        let mut module=module.clone();if optimize{optimizer::optimize(&mut module);}
+        let executable=dir.join(format!("blitz-{optimize}"));
+        fs::write(&executable,native::executable(&module).unwrap()).unwrap();
+        fs::set_permissions(&executable,fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(Command::new(&executable).status().unwrap().code(),Some(42));
+    }
+    let source_file=dir.join("rustc.rs");let executable=dir.join("rustc");
+    fs::write(&source_file,format!("{valid} fn main(){{std::process::exit(answer());}}")).unwrap();
+    assert!(Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&source_file).arg("-o").arg(&executable).output().unwrap().status.success());
+    assert_eq!(Command::new(&executable).status().unwrap().code(),Some(42));
+    for invalid in [
+        "struct Pair{a:i32,b:i32} fn pick<'a>(p:&'a Pair)->&'a i32{&p.a} fn answer()->i32{let p=Box::new(Pair{a:19,b:23});let r=pick(&*p);drop(p);*r}",
+        "struct Pair{a:i32,b:i32} fn edit(p:&mut Pair,q:&mut Pair){p.a+=1;q.b+=1;} fn answer()->i32{let mut p=Box::new(Pair{a:19,b:23});edit(&mut *p,&mut *p);42}",
+    ] {
+        assert!(ir::compile_source(&format!("{invalid} fn main()->i32{{answer()}}")).is_err(),"invalid boxed call escaped borrow check");
+        fs::write(&source_file,format!("{invalid} fn main(){{std::process::exit(answer());}}")).unwrap();
+        assert!(!Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&source_file).arg("--emit=metadata").arg("-o").arg(dir.join("invalid.rmeta")).output().unwrap().status.success());
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn boxed_aggregate_reference_call_nested_loop_stress_x86() {
+    let _execution=EXECUTION.lock().unwrap_or_else(|e|e.into_inner());
+    let dir=isolated_dir("blitz-boxed-call-loop-provenance");
+    let source="struct Pair{a:i32,b:i32} fn sum(p:&Pair)->i32{p.a+p.b} fn pick<'a>(p:&'a Pair)->&'a i32{&p.a} fn answer()->i32{let p=Box::new(Pair{a:19,b:23});let mut total=0;let mut i=0;while i<2{let mut j=0;while j<3{total+=sum(&*p);let r=pick(&*p);total+=*r;j+=1;}i+=1;}if total==366{42}else{1}}";
+    let module=ir::compile_source(&format!("{source} fn main()->i32{{answer()}}")).expect("boxed nested-loop calls compile");
+    for optimized in [false,true] {
+        let mut module=module.clone();if optimized{optimizer::optimize(&mut module);}
+        let exe=dir.join(format!("blitz-{optimized}"));
+        fs::write(&exe,native::executable(&module).unwrap()).unwrap();
+        fs::set_permissions(&exe,fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
+    }
+    let src=dir.join("rustc.rs");let exe=dir.join("rustc");
+    fs::write(&src,format!("{source} fn main(){{std::process::exit(answer());}}")).unwrap();
+    assert!(Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&src).arg("-o").arg(&exe).output().unwrap().status.success());
+    assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn aggregate_call_loops_provenance_stress_x86() {
     let _execution=EXECUTION.lock().unwrap_or_else(|e|e.into_inner());
     let dir=isolated_dir("blitz-aggregate-call-loop-stress");
