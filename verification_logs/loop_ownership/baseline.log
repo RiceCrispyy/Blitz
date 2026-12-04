@@ -1,0 +1,100 @@
+   Compiling blitz v0.4.47 (/mnt/data/recovery/repo)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.14s
+     Running unittests src/lib.rs (target/debug/deps/blitz-93c382f29f722e3e)
+
+running 1 test
+
+thread 'ir::loop_loan_edge_tests::loop_local_conditional_box_consumption_and_cleanup' panicked at src/ir.rs:4308:9:
+loop-local conditional consumption should compile
+stack backtrace:
+   0:     0x55c12344f34a - std::backtrace_rs::backtrace::libunwind::trace::h2740d05102fd9881
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/../../backtrace/src/backtrace/libunwind.rs:116:5
+   1:     0x55c12344f34a - std::backtrace_rs::backtrace::trace_unsynchronized::h93ae2edf130065c8
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/../../backtrace/src/backtrace/mod.rs:66:5
+   2:     0x55c12344f34a - std::sys::backtrace::_print_fmt::h7660a544e6110dd9
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/sys/backtrace.rs:66:9
+   3:     0x55c12344f34a - <std::sys::backtrace::BacktraceLock::print::DisplayBacktrace as core::fmt::Display>::fmt::hfc616348d9ad0abc
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/sys/backtrace.rs:39:26
+   4:     0x55c123477093 - core::fmt::rt::Argument::fmt::h3a92517f8117fcd5
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/core/src/fmt/rt.rs:177:76
+   5:     0x55c123477093 - core::fmt::write::h7ca648217bc79799
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/core/src/fmt/mod.rs:1440:21
+   6:     0x55c12344c1d3 - std::io::Write::write_fmt::h7960c58bfa5ccbcb
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/io/mod.rs:1887:15
+   7:     0x55c12344f192 - std::sys::backtrace::BacktraceLock::print::h3fb349e80cbe0423
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/sys/backtrace.rs:42:9
+   8:     0x55c123450880 - std::panicking::default_hook::{{closure}}::h3366e5842cba645d
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:295:22
+   9:     0x55c123450660 - std::panicking::default_hook::hd7573a5d4879884b
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:322:9
+  10:     0x55c123450fe2 - std::panicking::rust_panic_with_hook::h66e909d048c263a9
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:828:13
+  11:     0x55c123450d56 - std::panicking::begin_panic_handler::{{closure}}::h8d9aa8be7e8634cf
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:694:13
+  12:     0x55c12344f859 - std::sys::backtrace::__rust_end_short_backtrace::h7d7e47ef99abf6aa
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/sys/backtrace.rs:168:18
+  13:     0x55c123450a1d - rust_begin_unwind
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:692:5
+  14:     0x55c1230c9de0 - core::panicking::panic_fmt::hf8ffc7c15bfb58a0
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/core/src/panicking.rs:75:14
+  15:     0x55c1230f3275 - blitz::ir::loop_loan_edge_tests::loop_local_conditional_box_consumption_and_cleanup::h51c17ba5cb472367
+                               at /mnt/data/recovery/repo/src/ir.rs:4308:9
+  16:     0x55c1233cdaf7 - blitz::ir::loop_loan_edge_tests::loop_local_conditional_box_consumption_and_cleanup::{{closure}}::he8f5af791cb8fe60
+                               at /mnt/data/recovery/repo/src/ir.rs:4304:60
+  17:     0x55c123306866 - core::ops::function::FnOnce::call_once::hff14821e5380af72
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/core/src/ops/function.rs:250:5
+  18:     0x55c12341faab - core::ops::function::FnOnce::call_once::he1ae9338166eb2a5
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/core/src/ops/function.rs:250:5
+  19:     0x55c12341faab - test::__rust_begin_short_backtrace::h6b9d05c790574b6e
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/test/src/lib.rs:632:18
+  20:     0x55c12341e9c3 - test::run_test_in_process::{{closure}}::ha861f13dc759cdf1
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/test/src/lib.rs:655:60
+  21:     0x55c12341e9c3 - <core::panic::unwind_safe::AssertUnwindSafe<F> as core::ops::function::FnOnce<()>>::call_once::h731642319852604d
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/core/src/panic/unwind_safe.rs:272:9
+  22:     0x55c12341e9c3 - std::panicking::try::do_call::h0addb3ea375e3289
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:584:40
+  23:     0x55c12341e9c3 - std::panicking::try::hdf74352802aec702
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:547:19
+  24:     0x55c12341e9c3 - std::panic::catch_unwind::h15a83385fd44db4e
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panic.rs:358:14
+  25:     0x55c12341e9c3 - test::run_test_in_process::h04c90725f42eff0e
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/test/src/lib.rs:655:27
+  26:     0x55c12341e9c3 - test::run_test::{{closure}}::h4736f66e3e18a838
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/test/src/lib.rs:576:43
+  27:     0x55c1233e26c5 - test::run_test::{{closure}}::hde5a40de695efca0
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/test/src/lib.rs:606:41
+  28:     0x55c1233e26c5 - std::sys::backtrace::__rust_begin_short_backtrace::h160130b314e78d76
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/sys/backtrace.rs:152:18
+  29:     0x55c1233e6086 - std::thread::Builder::spawn_unchecked_::{{closure}}::{{closure}}::h015ee52be309757b
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/thread/mod.rs:564:17
+  30:     0x55c1233e6086 - <core::panic::unwind_safe::AssertUnwindSafe<F> as core::ops::function::FnOnce<()>>::call_once::h679a063b8efbcec1
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/core/src/panic/unwind_safe.rs:272:9
+  31:     0x55c1233e6086 - std::panicking::try::do_call::h7a09fe48d63686b4
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:584:40
+  32:     0x55c1233e6086 - std::panicking::try::hb6264256da9aa6fa
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panicking.rs:547:19
+  33:     0x55c1233e6086 - std::panic::catch_unwind::h9e7d6377787df0b2
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/panic.rs:358:14
+  34:     0x55c1233e6086 - std::thread::Builder::spawn_unchecked_::{{closure}}::hb5cd35d3a55a588f
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/thread/mod.rs:562:30
+  35:     0x55c1233e6086 - core::ops::function::FnOnce::call_once{{vtable.shim}}::h04f1b04bd62e4fae
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/core/src/ops/function.rs:250:5
+  36:     0x55c123454f1b - <alloc::boxed::Box<F,A> as core::ops::function::FnOnce<Args>>::call_once::h56a8539f31f3aa84
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/alloc/src/boxed.rs:1993:9
+  37:     0x55c123454f1b - <alloc::boxed::Box<F,A> as core::ops::function::FnOnce<Args>>::call_once::h8f385295f3a550fd
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/alloc/src/boxed.rs:1993:9
+  38:     0x55c123454f1b - std::sys::pal::unix::thread::Thread::new::thread_start::hc1bbaaa2227026bb
+                               at /rustc/4eb161250e340c8f48f66e2b929ef4a5bed7c181/library/std/src/sys/pal/unix/thread.rs:106:17
+  39:     0x7faa93e07b7b - <unknown>
+  40:     0x7faa93e857f8 - <unknown>
+  41:                0x0 - <unknown>
+test ir::loop_loan_edge_tests::loop_local_conditional_box_consumption_and_cleanup ... FAILED
+
+failures:
+
+failures:
+    ir::loop_loan_edge_tests::loop_local_conditional_box_consumption_and_cleanup
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 118 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `--lib`

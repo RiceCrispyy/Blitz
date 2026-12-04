@@ -1878,7 +1878,7 @@ impl Lowerer<'_> {
         if let Some((pointer,ty))=self.aggregate_ref_place(expr,false)?{let id=self.assign();self.operations.push(Op::IndirectLoad{id,pointer,ty});return Ok((id,ty));}
         match expr {
             Expr::Borrow(..)=>Err("reference creation requires a local let binding".into()),
-            Expr::Deref(n)=>{if let Some((pointer,ty,_))=self.box_binding(n){if ty==Type::Unit{return Err("whole aggregate Box dereference unsupported".into());}self.check_borrow_access(pointer,false)?;let id=self.assign();self.operations.push(Op::IndirectLoad{id,pointer,ty});return Ok((id,ty));}self.check_reference_access(n,false)?;let (pointer,ty,_,_)=self.deref_binding(n).copied().ok_or("unknown local reference or raw pointer dereference outside unsafe")?;if ty==Type::Unit{return Err("wide raw pointer dereference requires typed wide lowering".into());}let id=self.assign();self.operations.push(Op::IndirectLoad{id,pointer,ty});Ok((id,ty))},
+            Expr::Deref(n)=>{if self.conditional_box_owners.contains(n){return Err("conditionally consumed Box cannot be dereferenced".into());}if let Some((pointer,ty,_))=self.box_binding(n){if ty==Type::Unit{return Err("whole aggregate Box dereference unsupported".into());}self.check_borrow_access(pointer,false)?;let id=self.assign();self.operations.push(Op::IndirectLoad{id,pointer,ty});return Ok((id,ty));}self.check_reference_access(n,false)?;let (pointer,ty,_,_)=self.deref_binding(n).copied().ok_or("unknown local reference or raw pointer dereference outside unsafe")?;if ty==Type::Unit{return Err("wide raw pointer dereference requires typed wide lowering".into());}let id=self.assign();self.operations.push(Op::IndirectLoad{id,pointer,ty});Ok((id,ty))},
             Expr::Call(n,args) if n.starts_with("$deref_call$") => {
                 let callee=n.trim_start_matches("$deref_call$");
                 // A non-static reference return is sound to consume immediately: call_inputs
@@ -2732,7 +2732,7 @@ impl Lowerer<'_> {
                     let id=if mutable || self.borrowing{let id=if self.borrowing {self.local_slots[&(stmt as *const Stmt as usize)]} else {self.assign()};self.operations.push(Op::Copy{id,value});id}else{value};
                     self.variables.insert(name.clone(),(id,actual,mutable));
                 }
-                Stmt::DerefAssign(n,e)=>{if let Some((pointer,ty,mutable))=self.box_binding(n){if ty==Type::Unit{return Err("whole aggregate Box assignment unsupported".into());}if !mutable{return Err("immutable Box".into());}self.check_borrow_access(pointer,true)?;let (value,actual)=self.contextual(e,Some(ty))?;if self.box_binding(n).map(|v|v.0)!=Some(pointer){return Err("Box moved during assignment".into());}self.check_borrow_access(pointer,true)?;if actual!=ty{return Err("Box assignment type mismatch".into());}self.operations.push(Op::HeapStore{pointer,value,ty});continue;}self.check_reference_access(n,true)?;let (pointer,ty,mutable,_)=self.deref_binding(n).copied().ok_or("unknown local reference or raw pointer dereference outside unsafe")?;if !mutable{return Err("cannot write through shared reference".into());}let (value,actual)=self.contextual(e,Some(ty))?;if actual!=ty{return Err("reference assignment type mismatch".into());}self.operations.push(Op::HeapStore{pointer,value,ty});}
+                Stmt::DerefAssign(n,e)=>{if self.conditional_box_owners.contains(n){return Err("conditionally consumed Box cannot be written".into());}if let Some((pointer,ty,mutable))=self.box_binding(n){if ty==Type::Unit{return Err("whole aggregate Box assignment unsupported".into());}if !mutable{return Err("immutable Box".into());}self.check_borrow_access(pointer,true)?;let (value,actual)=self.contextual(e,Some(ty))?;if self.box_binding(n).map(|v|v.0)!=Some(pointer){return Err("Box moved during assignment".into());}self.check_borrow_access(pointer,true)?;if actual!=ty{return Err("Box assignment type mismatch".into());}self.operations.push(Op::HeapStore{pointer,value,ty});continue;}self.check_reference_access(n,true)?;let (pointer,ty,mutable,_)=self.deref_binding(n).copied().ok_or("unknown local reference or raw pointer dereference outside unsafe")?;if !mutable{return Err("cannot write through shared reference".into());}let (value,actual)=self.contextual(e,Some(ty))?;if actual!=ty{return Err("reference assignment type mismatch".into());}self.operations.push(Op::HeapStore{pointer,value,ty});}
                 Stmt::Compound(place,operator,expr)=>{
                     if self.projected_assignment(place,expr,Some(*operator))?{continue;}
                     // Primitive compound assignment evaluates RHS before the place.
@@ -2911,11 +2911,16 @@ impl Lowerer<'_> {
                     // enclosing continuation at this point.
                     let yes_after=if yes_effects.reaches_continuation || !self.loops.is_empty() {after.clone()} else {HashSet::new()};
                     let prior_uncertain=self.conditional_box_owners.clone();
+                    let entering_boxes=self.boxes.clone();
                     let (yes_ends,yes_boxes)=self.statements(yes,true,allow_merge,&yes_after)?;
                     let yes_uncertain=self.conditional_box_owners.clone();
                     self.conditional_box_owners=prior_uncertain.clone();
                     let yes_references=self.branch_reference_state.take();
                     self.variables=scope.clone();self.aggregates=aggregates.clone();
+                    // Both arms start with the same ownership bindings. Keeping
+                    // the first arm's consumed owners would miscompile the else
+                    // arm, especially for Boxes declared in a loop iteration.
+                    self.boxes=entering_boxes.clone();
                     if !yes_ends{self.operations.push(Op::Jump{label:end});}
                     self.operations.push(Op::Label{label:otherwise});
                     let no_effects=loan_branch_effects(no);
@@ -2960,13 +2965,20 @@ impl Lowerer<'_> {
                                 &mut self.references,&mut self.reborrows,&mut self.heap_field_loans);
                         }
                     }
-                    if allow_merge {
-                        let status=box_ownership_join(&self.boxes,&[(yes_ends,&yes_boxes),(no_ends,&no_boxes)]);
+                    if allow_merge || !self.loops.is_empty() {
+                        let status=box_ownership_join(&entering_boxes,&[(yes_ends,&yes_boxes),(no_ends,&no_boxes)]);
                         // A conditional available/moved value must not be used
                         // after the join. Keep the existing exact slot check:
                         // matching abstract availability alone cannot prove
                         // that two branches refer to the same live allocation.
                         for (name,state) in &status {
+                            // Loop-entry owners need a separate loop-header
+                            // ownership join. Only iteration-local owners are
+                            // supported here; their flags are reset by each
+                            // execution of the lexical declaration.
+                            if !allow_merge && self.loops.last().is_some_and(|(_,_,keep)|keep.contains(name)) {
+                                continue;
+                            }
                             if state.0.contains(&OwnerStatus::Available)
                                 && state.0.contains(&OwnerStatus::Moved) {
                                 if !self.box_drop_flags.contains_key(name){
@@ -2977,6 +2989,7 @@ impl Lowerer<'_> {
                         }
                         if !yes_ends&&!no_ends {
                             for (name,state) in &status {
+                                if !allow_merge && self.loops.last().is_some_and(|(_,_,keep)|keep.contains(name)) {continue;}
                                 if state.definitely_available()
                                     && yes_boxes.get(name)!=no_boxes.get(name) {
                                     return Err("conditional Box ownership identities disagree".into());
@@ -3133,8 +3146,8 @@ impl Lowerer<'_> {
                 Stmt::Expr(Expr::Call(n,args)) if n=="drop" && !self.signatures.contains_key(n) && args.len()==1=>{
                     let pointer=if let Expr::Name(owner)=&args[0] {
                         if self.boxes.contains_key(owner){
-                            if !self.loops.is_empty() && self.protected_boxes.contains(owner) {
-                                return Err("conditional Box destruction across loop unsupported".into());
+                            if self.loops.last().is_some_and(|(_,_,keep)|keep.contains(owner)) {
+                                return Err("conditional Box destruction of loop-entry owner unsupported".into());
                             }
                             self.consume_box_for_drop(owner)?
                         }
@@ -3150,7 +3163,13 @@ impl Lowerer<'_> {
         }
         if !nested{self.expire_reference_loans(self.tail_loan_uses.clone());}
         let exit_boxes=self.boxes.iter().filter(|(n,_)|saved_boxes.as_ref().is_none_or(|b|b.contains_key(*n))).map(|(n,v)|(n.clone(),*v)).collect();
-        if let Some(boxes)=saved_boxes{if !terminated{self.free_boxes_except(&boxes.keys().cloned().collect());}self.boxes=boxes;}if let Some(slots)=saved_box_slots{self.box_slots=slots;}if let Some(layouts)=saved_box_layouts{self.box_layouts=layouts;}
+        if let Some(boxes)=saved_boxes{
+            if !terminated{self.free_boxes_except(&boxes.keys().cloned().collect());}
+            // Iteration-local and branch-local uncertainty cannot escape its
+            // lexical owner scope. Retain uncertainty of outer owners only.
+            self.conditional_box_owners.retain(|name|boxes.contains_key(name));
+            self.boxes=boxes;
+        }if let Some(slots)=saved_box_slots{self.box_slots=slots;}if let Some(layouts)=saved_box_layouts{self.box_layouts=layouts;}
         if nested && (branch || !self.loops.is_empty()) {
             self.branch_reference_state=Some((self.references.clone(),self.reborrows.clone(),self.heap_field_loans.clone()));
         }
@@ -4301,10 +4320,20 @@ mod loop_loan_edge_tests {
     }
 
     #[test]
+    fn loop_local_conditional_box_consumption_and_cleanup() {
+        // The Box is created anew each iteration. Its drop flag must govern
+        // destruction on both arms, including the path that leaves the loop.
+        let valid="fn main()->i32{let mut n=0;while n<2{let b=Box::new(19i32);if n==0{drop(b);}else{}n+=1;}42}";
+        assert!(super::compile_source(valid).is_ok(),"loop-local conditional consumption: {:?}",super::compile_source(valid).err());
+        let invalid="fn main()->i32{let mut n=0;while n<2{let b=Box::new(19i32);if n==0{drop(b);}else{}let x=*b;n+=1;}42}";
+        assert!(super::compile_source(invalid).is_err(),"a potentially destroyed loop-local Box cannot be used");
+    }
+
+    #[test]
     fn conditional_box_ownership_in_loop_requires_path_join() {
         let invalid="fn main()->i32{let mut n=0;while n<1{let b=Box::new(19i32);if n==0{drop(b);}else{}n+=1;let value=*b;}42}";
         let error=super::compile_source(invalid).unwrap_err();
-        assert!(error.contains("conditional Box destruction across loop unsupported"),"{error}");
+        assert!(error.contains("conditionally consumed Box"),"{error}");
     }
 
     #[test]

@@ -1,0 +1,15 @@
+Final test inventory (executed):
+  library: 119/119
+  inference: 161/161 (40+40+40+40+1 in final exact-match batches)
+  native: 22/22
+  cli: 16/16
+  differential: 7/7
+  casts: 2/2
+  compound: 2/2
+  graph: 2/2
+  ir: 2/2
+  TOTAL: 333/333
+
+Native syscall pointer traces: 0/0, 2/2, 6/6, 3/3 (break/continue),
+and 6/6 (conditional reinitialization), each with no remaining live allocation.
+Linux x86-64, 128-pass safeguard preserved, compiler version 0.4.47.

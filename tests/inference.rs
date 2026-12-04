@@ -3996,3 +3996,42 @@ fn conditional_box_reassignment_and_transfer_native_x86() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn loop_local_box_drop_flags_native_x86() {
+    let _execution=EXECUTION.lock().unwrap_or_else(|e|e.into_inner());
+    let dir=isolated_dir("blitz-loop-ownership");
+    let bodies=[
+        "let b=Box::new(19i32);if n==0{drop(b);}else{}n+=1;",
+        "let b=Box::new(19i32);let c=Box::new(23i32);if n==0{drop(b);}else{drop(c);}n+=1;",
+        "let b=Box::new(19i32);if n==0{drop(b);}else{}n+=1;if n==1{continue;}if n==3{break;}",
+        "let mut b=Box::new(19i32);if n==0{drop(b);}else{}b=Box::new(23i32);n+=1;",
+    ];
+    for (i,body) in bodies.iter().enumerate() {
+        for limit in [0,1,3] {
+            let code=format!("fn run(limit:i32)->i32{{let mut n=0;while n<limit{{{body}}}42}} fn main()->i32{{run({limit})}}");
+            let module=ir::compile_source(&code).unwrap_or_else(|e|panic!("body {i} limit {limit}: {e}"));
+            for optimized in [false,true] {
+                let mut m=module.clone();if optimized{optimizer::optimize(&mut m);}
+                let exe=dir.join(format!("blitz-{i}-{limit}-{optimized}"));
+                fs::write(&exe,native::executable(&m).unwrap()).unwrap();
+                fs::set_permissions(&exe,fs::Permissions::from_mode(0o700)).unwrap();
+                assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42),"body {i} limit {limit} opt {optimized}");
+            }
+            let reference=dir.join("reference.rs");let exe=dir.join("reference");
+            fs::write(&reference,format!("fn run(limit:i32)->i32{{let mut n=0;while n<limit{{{body}}}42}}fn main(){{std::process::exit(run({limit}));}}")).unwrap();
+            let result=Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&reference).arg("-o").arg(&exe).output().unwrap();
+            assert!(result.status.success(),"rustc body {i}: {}",String::from_utf8_lossy(&result.stderr));
+            assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
+        }
+    }
+    for bad in [
+        "fn main()->i32{let mut n=0;while n<2{let b=Box::new(19i32);if n==0{drop(b);}else{}let x=*b;n+=1;}42}",
+        "fn main()->i32{let mut n=0;while n<2{let b=Box::new(19i32);let r=&*b;if n==0{drop(b);}else{}let x=*r;n+=1;}42}",
+    ] {
+        assert!(ir::compile_source(bad).is_err(),"invalid loop-local ownership must be rejected");
+        let path=dir.join("invalid.rs");fs::write(&path,bad).unwrap();
+        assert!(!Command::new("rustc").args(["--edition=2024","-Awarnings","--emit=metadata"]).arg(&path).output().unwrap().status.success());
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

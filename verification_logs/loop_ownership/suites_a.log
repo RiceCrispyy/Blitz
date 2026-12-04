@@ -1,0 +1,70 @@
+   Compiling blitz v0.4.47 (/mnt/data/recovery/repo)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.92s
+     Running tests/casts.rs (target/debug/deps/casts-a5b1e6629daa5cd1)
+
+running 2 tests
+test all_integer_casts_against_rustc ... ok
+test cast_folding_and_precedence ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.31s
+
+     Running tests/cli.rs (target/debug/deps/cli-aac613c98b86f0fc)
+
+running 16 tests
+test automatic_backend_and_host_dispatch ... ok
+test automatic_dependencies_and_path_changes ... ok
+test automatic_run_cache ... ok
+test backend_selection_and_probe ... ok
+test compiles_native_program ... ok
+test doctor_reports_healthy_and_missing_tools ... usage: blitz doctor
+ok
+test explicit_cache_reuses_and_invalidates ... ok
+test friendly_file_build_modes ... ok
+test friendly_run_and_release ... ok
+test included_source_and_bytes ... ok
+test package_custom_names ... ok
+test package_resources ... ok
+test package_strip ... ok
+test rejects_unknown_command ... blitz: unknown command; see --help
+ok
+test release_packaging ... ok
+test version ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.47s
+
+     Running tests/compound.rs (target/debug/deps/compound-5bfdd49ea53531f1)
+
+running 2 tests
+test compound_differential ... ok
+test compound_rejections_and_single_index ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 17.95s
+
+     Running tests/differential.rs (target/debug/deps/differential-af92f2af9e6f8406)
+
+running 7 tests
+test bitwise_matches_rustc ... ok
+test dynamic_usize_arrays_match_rustc ... ok
+test full_width_rust_semantics ... ok
+test shared_rust_semantics ... ok
+test shifts_match_rustc_and_trap_invalid_counts ... ok
+test signed_wide_x86_matches_rustc ... warning: unused variable: `b`
+ --> /tmp/blitz-i64-475479/case.rs:1:17
+  |
+1 | fn helper(a:i64,b:i32,c:i64,d:i32,e:i64,f:i64)->i64{a+c+e+f} fn answer(x:i64)->i64{let mut y=x*4294967296i64; if x<0i64 {y=y/3i64;} else ...
+  |                 ^ help: if this is intentional, prefix it with an underscore: `_b`
+  |
+  = note: `#[warn(unused_variables)]` on by default
+
+warning: unused variable: `d`
+ --> /tmp/blitz-i64-475479/case.rs:1:29
+  |
+1 | fn helper(a:i64,b:i32,c:i64,d:i32,e:i64,f:i64)->i64{a+c+e+f} fn answer(x:i64)->i64{let mut y=x*4294967296i64; if x<0i64 {y=y/3i64;} else ...
+  |                             ^ help: if this is intentional, prefix it with an underscore: `_d`
+
+warning: 2 warnings emitted
+
+ok
+test unsigned_x86_matches_rustc ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.90s

@@ -604,3 +604,29 @@ Implementation in `src/ir.rs` adds runtime initialized-owner bits for local Box 
 Verification: 331/331 tests passed (118 library, 160 inference, 22 native, 16 CLI, 7 differential, and 2 each casts, compound, graph, IR). Eight fixed 20-test inference batches, offline check, Linux x86-64 optimized/unoptimized execution, rustc comparison, IR instruction-level deallocation accounting, and optimized release succeeded. Release executable is Blitz 0.4.47. See `verification_logs/conditional_box_ownership/RESULTS.md`.
 
 Scope: mixed-ownership loop joins, arbitrary conditional-expression owner moves, and complete heap-instance abstraction remain unsupported or conservatively rejected. The IR trace records deallocation events independent of native exit codes but not kernel deallocation syscalls. The 128-pass safeguard is unchanged; no whole-solver termination proof is claimed.
+
+## 2026-12-04 — Loop-local conditional Box ownership and native syscall accounting
+
+From verified 277418c (331/331), enabled branch-dependent consumption of
+Box owners declared *inside* a loop body. Conditionals now lower their else
+arms from the same incoming concrete Box state as their then arms, and join
+loop-local ownership may-states using existing runtime initialized-owner flags.
+Loop-entry owners are deliberately excluded until loop-header/backedge ownership
+joins can be proven safe. Loop-local uncertainty is removed on scope exit;
+active borrows and read-after-conditional-destruction remain rejected.
+
+Regression-first: new loop-local Box test initially failed with
+`conditional Box destruction across loop unsupported`, then passed after the
+production correction. Linux x86-64 native debug/optimized execution and
+rustc comparisons passed for zero, one and three iterations, conditional
+destruction, continue/break and independent owners. Actual executed native
+mmap/munmap tracing with ptrace found 0/0, 2/2, 6/6, and 3/3 per-address
+allocations/frees in the tested cases, plus 6/6 for three
+conditional-reinitialization iterations. See
+`verification_logs/loop_ownership/VERIFICATION.md` for scope and limitations.
+
+Offline check, release build and all nine suites passed: 119 library,
+161 inference, 22 native, 16 CLI, 7 differential and 2 each casts,
+compound, graph, IR — total **333/333**. Inference was verified in bounded
+batches after a combined-run timeout. Release reports `blitz 0.4.47`.
+`AGENTS.md` and the 128-pass replay safeguard remain unchanged.
