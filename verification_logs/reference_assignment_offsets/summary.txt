@@ -1,0 +1,8 @@
+Commit candidate: reference-assignment alternative projection/parent transfer
+Source: src/ir.rs, tests/inference.rs
+Cargo check: PASS
+Library 69/69; casts 2/2; CLI 16/16; compound 2/2; differential 7/7; graph 2/2; inference 107/107 (bounded per test); IR 2/2; native 22/22. Total 229/229.
+Optimized release: PASS, blitz 0.4.47
+Negative rustc test: rejects E0506 mutation; Blitz compile rejects same.
+A combined verification command timed out during graph; graph, IR and native passed independently. A combined inference/release command timed out after inference 107/107; release passed in separate invocation.
+Limits: General reference-value fixed point and full Rust NLL remain incomplete; Windows native not verified.

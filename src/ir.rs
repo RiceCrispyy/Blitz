@@ -634,6 +634,19 @@ fn loop_predecessor_origins(
 }
 
 
+// Reassignment from a named reference must forward *all* of its alternatives,
+// not only their storage origins. Each projected alternative carries its own
+// parent loan and byte offset; dropping either loses range-aware protection
+// when the destination subsequently participates in a loop or branch join.
+fn reference_assignment_source_alternatives(
+    source:&str, slot:usize, ty:Type, writable:bool,
+    refs:&HashMap<String,(usize,Type,bool,usize)>,
+    parents:&HashMap<String,(String,bool)>, offsets:&HashMap<String,usize>,
+)->Result<Vec<(usize,Option<(String,bool)>,Option<usize>)>,String>{
+    Ok(loop_predecessor_origins(source,slot,ty,writable,refs,parents,offsets)?
+        .into_iter().skip(1).collect())
+}
+
 // Merge the provenance of branches that actually reach a conditional join.
 // Reuse the predecessor validator so a nested projected alternative retains
 // its own parent reborrow and byte offset rather than being flattened.
@@ -1980,30 +1993,39 @@ impl Lowerer<'_> {
                         // possible *old* value as well as those inherited from a
                         // named source. Otherwise an alternative origin can survive
                         // the loop join without its reborrow relationship.
-                        if origin!=old_origin {
+                        let old_parent=self.reborrows.get(name).cloned();
+                        let old_offset=self.heap_field_loans.get(name).copied();
+                        if origin!=old_origin || old_offset!=offset
+                            || old_parent.as_ref().map(|v|&v.0)!=parent.as_ref() {
                             let suffix=format!("previous{}",self.assign());
-                            self.references.insert(format!("$aggregate${name}${suffix}"),
-                                (slot,element,writable,old_origin));
-                            if let Some(parent)=self.reborrows.get(name).cloned() {
-                                self.reborrows.insert(format!("$region${name}${suffix}"),parent);
+                            let alternative=format!("$aggregate${name}${suffix}");
+                            let region=format!("$region${name}${suffix}");
+                            self.references.insert(alternative.clone(),(slot,element,writable,old_origin));
+                            if let Some(parent)=old_parent {
+                                self.reborrows.insert(region.clone(),parent);
+                            }
+                            if let Some(offset)=old_offset {
+                                self.heap_field_loans.insert(alternative,offset);
+                                self.heap_field_loans.insert(region,offset);
                             }
                         }
                         if let Some(source)=parent.as_ref() {
-                            let prefix=format!("$aggregate${source}$");
-                            let extras:Vec<_>=self.references.iter()
-                                .filter_map(|(key,value)|key.strip_prefix(&prefix)
-                                    .map(|suffix|(suffix.to_owned(),*value)))
-                                .collect();
-                            for (suffix,(_,t,m,o)) in extras {
-                                if t!=element || m!=writable {
-                                    return Err("reference assignment alternative type or mutability mismatch".into());
-                                }
-                                let inherited=self.reborrows.get(&format!("$region${source}${suffix}")).cloned();
+                            let (source_slot,_,_,_)=self.references.get(source).copied()
+                                .ok_or("reference assignment source disappeared")?;
+                            let extras=reference_assignment_source_alternatives(
+                                source,source_slot,element,writable,
+                                &self.references,&self.reborrows,&self.heap_field_loans)?;
+                            for (o,inherited,projected_offset) in extras {
                                 let new_suffix=format!("source{}",self.assign());
-                                self.references.insert(format!("$aggregate${name}${new_suffix}"),
-                                    (slot,t,m,o));
+                                let alternative=format!("$aggregate${name}${new_suffix}");
+                                let region=format!("$region${name}${new_suffix}");
+                                self.references.insert(alternative.clone(),(slot,element,writable,o));
                                 if let Some(parent)=inherited {
-                                    self.reborrows.insert(format!("$region${name}${new_suffix}"),parent);
+                                    self.reborrows.insert(region.clone(),parent);
+                                }
+                                if let Some(offset)=projected_offset {
+                                    self.heap_field_loans.insert(alternative,offset);
+                                    self.heap_field_loans.insert(region,offset);
                                 }
                             }
                         }
@@ -2913,6 +2935,37 @@ mod loop_loan_edge_tests {
             if let Some(previous)=&expected {assert_eq!(&actual,previous);}
             expected=Some(actual);
         }
+    }
+
+    #[test]
+    fn reference_reassignment_forwards_projection_offsets_and_parent_loans() {
+        use super::{reference_assignment_source_alternatives,Type};
+        let mut refs=HashMap::new();
+        refs.insert("source".into(),(9,Type::I32,false,11));
+        refs.insert("$aggregate$source$join2_0".into(),(9,Type::I32,false,17));
+        refs.insert("$aggregate$source$join2_1".into(),(9,Type::I32,false,23));
+        let mut parents=HashMap::new();
+        parents.insert("$region$source$join2_0".into(),("first_parent".into(),false));
+        parents.insert("$region$source$join2_1".into(),("second_parent".into(),false));
+        let mut offsets=HashMap::new();
+        offsets.insert("$aggregate$source$join2_0".into(),8);
+        offsets.insert("$region$source$join2_0".into(),8);
+        offsets.insert("$aggregate$source$join2_1".into(),16);
+        offsets.insert("$region$source$join2_1".into(),16);
+        let alternatives=reference_assignment_source_alternatives(
+            "source",9,Type::I32,false,&refs,&parents,&offsets).unwrap();
+        assert_eq!(alternatives,vec![
+            (17,Some(("first_parent".into(),false)),Some(8)),
+            (23,Some(("second_parent".into(),false)),Some(16)),
+        ]);
+        offsets.insert("$region$source$join2_1".into(),24);
+        assert!(reference_assignment_source_alternatives(
+            "source",9,Type::I32,false,&refs,&parents,&offsets)
+            .unwrap_err().contains("offset mismatch"));
+        offsets.insert("$region$source$join2_1".into(),16);
+        assert!(reference_assignment_source_alternatives(
+            "source",99,Type::I32,false,&refs,&parents,&offsets)
+            .unwrap_err().contains("storage slot mismatch"));
     }
 
     #[test]

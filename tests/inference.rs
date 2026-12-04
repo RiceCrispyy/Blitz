@@ -2379,6 +2379,54 @@ fn conditional_mutable_reference_binding_joins_x86() {
 }
 
 #[test]
+fn reassigned_conditional_reference_alternatives_x86() {
+    // Forward a conditional reference value into another mutable binding.
+    // Each possible origin must survive subsequent joins and borrow checks.
+    let source=r#"fn run(choice:bool)->i32 {
+        let left=7i32;let middle=19i32;let right=23i32;
+        let mut selected=&left;
+        if choice { selected=&middle; } else { selected=&right; }
+        let mut forwarded=&left;
+        forwarded=selected;
+        *forwarded
+    }
+    fn main()->i32 {run(true)+run(false)}"#;
+    let dir=std::env::temp_dir().join(format!("blitz-forward-reference-{}",std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let module=ir::compile_source(source).expect("forwarding conditional reference alternatives should lower");
+    for optimized in [false,true] {
+        let mut variant=module.clone();if optimized{optimizer::optimize(&mut variant);}
+        let binary=dir.join(format!("native-{optimized}"));
+        fs::write(&binary,native::executable(&variant).unwrap()).unwrap();
+        fs::set_permissions(&binary,fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(Command::new(&binary).status().unwrap().code(),Some(42));
+    }
+    let reference=dir.join("reference.rs");
+    fs::write(&reference,source.replace(
+        "fn main()->i32 {run(true)+run(false)}",
+        "fn main(){std::process::exit(run(true)+run(false));}")).unwrap();
+    let rustc_binary=dir.join("rustc-reference");
+    assert!(Command::new("rustc").args(["--edition=2024","-Awarnings"])
+        .arg(&reference).arg("-o").arg(&rustc_binary).status().unwrap().success());
+    assert_eq!(Command::new(&rustc_binary).status().unwrap().code(),Some(42));
+    let conflict=r#"fn main()->i32 {
+        let first=7;let mut second=19;let third=23;
+        let mut selected=&first;
+        if first==7 {selected=&second;} else {selected=&third;}
+        let mut forwarded=&first;forwarded=selected;
+        second=42;*forwarded
+    }"#;
+    assert!(ir::compile_source(conflict).is_err(),
+        "reassignment lost a possible conditional reference origin");
+    fs::write(&reference,conflict.replace("fn main()->i32 {","fn main(){").replace(
+        "second=42;*forwarded", "second=42;std::process::exit(*forwarded)" )).unwrap();
+    assert!(!Command::new("rustc").args(["--edition=2024","-Awarnings"])
+        .arg(&reference).arg("-o").arg(&rustc_binary).status().unwrap().success(),
+        "rustc unexpectedly accepted conflicting mutation");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn loop_mutable_reference_rebinding_x86() {
     let source=r#"fn run(n:i32)->i32 {
         let first=7i32;let second=19i32;let third=23i32;
