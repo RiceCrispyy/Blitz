@@ -1567,7 +1567,17 @@ impl Lowerer<'_> {
                                     if t!=element||(writable&&!*mutable){return Err("reference argument type or mutability mismatch".into());}
                                     inputs.push(pointer);continue;
                                 }}
-                                if !raw && !*mutable {if let Some(parent)=target.strip_prefix("$box_deref$"){if let Some((p,t,false,STATIC_ORIGIN))=self.references.get(parent).copied(){if t!=element||writable{return Err("static reborrow argument mismatch".into());}inputs.push(p);continue;}}}
+                                if !raw {if let Some(parent)=target.strip_prefix("$box_deref$"){if let Some((pointer,t,source_mut,_base))=self.references.get(parent).copied(){
+                                    self.check_reference_access(parent,*mutable)?;
+                                    if *mutable&&!source_mut{return Err("mutable reborrow of shared reference".into());}
+                                    let origins=loop_predecessor_origins(parent,pointer,t,source_mut,&self.references,&self.reborrows,&self.heap_field_loans)?;
+                                    for (origin,_,_) in &origins {if used_refs.get(origin).is_some_and(|p|*p||*mutable){return Err("conflicting reference arguments".into());} }
+                                    for (origin,_,_) in origins {used_refs.insert(origin,*mutable); }
+                                    let key=format!("$call_reborrow_{}",self.assign());self.reborrows.insert(key.clone(),(parent.into(),*mutable));temporary_reborrows.push(key);
+                                    if t!=element||(writable&&!*mutable){return Err("reference argument type or mutability mismatch".into());}
+                                    inputs.push(pointer);continue;
+                                }}}
+
                                 let (base,t,writable_local,heap)=self.scalar_borrow_place(target)?;
                                 if *mutable&&!writable_local{return Err("mutable reference requires mutable local".into());}
                                 if self.references.values().any(|r|r.3==base&&(*mutable||r.2)){return Err("conflicting argument borrow".into());}
@@ -1864,6 +1874,10 @@ impl Lowerer<'_> {
                                     match args.get(i).ok_or("missing region argument")? {
                                         Expr::Borrow(target,writable)=>{
                                             if *writable!=m{return Err("region union argument mismatch".into());}
+                                            if let Some(parent)=target.strip_prefix("$box_deref$"){if let Some((slot,actual,writable,_))=self.references.get(parent).copied(){
+                                                if actual!=t||(m&&!writable){return Err("region union argument mismatch".into());}
+                                                for (origin,_,offset) in loop_predecessor_origins(parent,slot,actual,writable,&self.references,&self.reborrows,&self.heap_field_loans)?{alternatives.push((origin,Some((parent.into(),m)),offset));}continue;
+                                            }}
                                             let mut offset=None;
                                             let (base,actual)=if let Some((_,actual,base,field_offset))=self.heap_field_borrow(target,*writable)?{offset=Some(field_offset);(base,actual)}
                                             else if let Some((parent,_,actual,_))=self.projected_reborrow(target,*writable)?{if actual!=t{return Err("region union argument mismatch".into());}for base in self.aggregate_return_origins(&parent)?{alternatives.push((base,Some((parent.clone(),m)),None));}continue;}
@@ -1918,6 +1932,8 @@ impl Lowerer<'_> {
                                 if let Some(parent)=parent{self.reborrows.insert(name.clone(),(parent,m));}
                                 continue;
                             }
+                            let deref_source=if !raw {if let Expr::Borrow(target,writable)=source {if *writable!=m{return Err("returned reference borrow mutability mismatch".into());}target.strip_prefix("$box_deref$").filter(|p|self.references.contains_key(*p)).map(|p|Expr::Name(p.into()))}else{None}}else{None};
+                            let source=deref_source.as_ref().unwrap_or(source);
                             let mut returned_parent=None;let mut returned_offset=None;let mut projected_origins=Vec::new();
                             let base=match source {
                                 Expr::Borrow(target,borrow_mut)=>{
