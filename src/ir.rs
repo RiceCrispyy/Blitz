@@ -1217,7 +1217,7 @@ impl Lowerer<'_> {
     // Whole children and dynamic projections conservatively reserve the entire parent.
     fn check_projected_reference_access(&self,name:&str,pointer:usize,write:bool)->Result<(),String>{
         for (child,(parent,exclusive)) in &self.reborrows {
-            if parent==name&&(write||*exclusive)&&self.references.get(child).is_none_or(|r|r.0==pointer||self.aggregate_refs.get(name).is_none_or(|a|!aggregate_slots(a).iter().any(|v|v.0==r.0))){return Err("conflicting projected reborrow".into());}
+            if parent==name&&(write||*exclusive)&&self.references.get(child).or_else(||child.strip_prefix("$region$").and_then(|suffix|self.references.get(&format!("$aggregate${suffix}")))).is_none_or(|r|r.0==pointer||self.aggregate_refs.get(name).is_none_or(|a|!aggregate_slots(a).iter().any(|v|v.0==r.0))){return Err("conflicting projected reborrow".into());}
         }Ok(())
     }
     // Compare half-open byte spans, not just the starting field offsets.
@@ -1273,7 +1273,8 @@ impl Lowerer<'_> {
         let (name,place)=if let Some((n,f))=target.split_once('.') {(n,Expr::Field(n.into(),f.into()))}else if let Some((n,indices))=target.split_once('['){(n,Expr::Index(n.into(),indices.split('[').map(|k|Expr::Integer(k.into())).collect()))}else{return Ok(None)};
         if !self.aggregate_refs.contains_key(name){return Ok(None);}
         let (pointer,t)=self.aggregate_ref_place(&place,m)?.ok_or("missing reference projection")?;
-        let base=self.references.values().find(|r|r.0==pointer).map(|r|r.3).unwrap_or(pointer);
+        let loans=self.projected_call_loans(name,pointer,t,m)?;
+        let base=loans.first().ok_or("missing projected storage origin")?.0;
         Ok(Some((name.into(),pointer,t,base)))
     }
     fn deref_binding(&self,n:&str)->Option<&(usize,Type,bool,usize)>{if let Some(n)=n.strip_prefix("$unsafe$"){self.references.get(&format!("$raw${n}")).or_else(||self.references.get(n))}else{self.references.get(n)}}
@@ -1628,8 +1629,8 @@ impl Lowerer<'_> {
                         if !raw {if let Expr::Name(binding)=arg {
                             let alternatives=loop_predecessor_origins(binding,pointer,actual,mutable,&self.references,&self.reborrows,&self.heap_field_loans)?;
                             let size=scalar_byte_layout(actual)?.0;
-                            let loans:Vec<_>=alternatives.into_iter().map(|(origin,parent,offset)|{
-                                let origin=if origin==usize::MAX || (offset.is_none() && parent.as_ref().is_some_and(|(p,_)|self.aggregate_refs.contains_key(p))){pointer}else{origin};
+                            let loans:Vec<_>=alternatives.into_iter().map(|(origin,_parent,offset)|{
+                                let origin=if origin==usize::MAX{pointer}else{origin};
                                 (origin,offset.map(|o|(o,size)),writable)
                             }).collect();
                             Self::reserve_call_loans(&mut used_refs,&loans)?;
@@ -2127,7 +2128,15 @@ impl Lowerer<'_> {
                         }}
                         if !raw{if let Some((parent,pointer,t,base))=self.projected_reborrow(target,*mutable)?{
                             if let Some(annotation)=ty{if reference_type(annotation)?!=Some((t,*mutable)){return Err("projected reference annotation mismatch".into());}}
-                            self.references.insert(name.clone(),(pointer,t,*mutable,base));self.reborrows.insert(name.clone(),(parent,*mutable));continue;
+                            let loans=self.projected_call_loans(&parent,pointer,t,*mutable)?;
+                            self.references.insert(name.clone(),(pointer,t,*mutable,base));
+                            if let Some((_,Some((offset,_)),_))=loans.first(){self.heap_field_loans.insert(name.clone(),*offset);}
+                            for (i,(origin,span,_)) in loans.into_iter().skip(1).enumerate(){
+                                let key=format!("$aggregate${name}$projection{i}");let region=format!("$region${name}$projection{i}");
+                                self.references.insert(key.clone(),(pointer,t,*mutable,origin));self.reborrows.insert(region.clone(),(parent.clone(),*mutable));
+                                if let Some((offset,_))=span{self.heap_field_loans.insert(key,offset);self.heap_field_loans.insert(region,offset);}
+                            }
+                            self.reborrows.insert(name.clone(),(parent,*mutable));continue;
                         }}
                         if raw && !*mutable && !self.variables.contains_key(target) && !self.aggregates.contains_key(target) && !self.references.contains_key(target) && !self.boxes.contains_key(target) {
                             if let Some(data)=self.statics.get(target) {
