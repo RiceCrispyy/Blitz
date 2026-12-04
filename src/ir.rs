@@ -343,6 +343,8 @@ struct Lowerer<'a> {
     aggregate_refs: HashMap<String,Aggregate>,
     // Reserved lexical scalar-local slots; AST addresses are lookup keys only.
     local_slots: std::rc::Rc<HashMap<usize,usize>>,
+    // Lexically reserved aggregate leaves, stable across replay and temporary expressions.
+    aggregate_local_slots: std::rc::Rc<HashMap<usize,Vec<usize>>>,
     next_id: usize,
     next_label: usize,
     loops: Vec<(usize,usize,HashSet<String>)>,
@@ -1490,6 +1492,22 @@ impl Lowerer<'_> {
         let ty=values[0].1;if let Some(index)=dynamic{let id=self.assign();self.operations.push(Op::IndexedLoad{id,base:values[0].0,len:values.len(),index});Ok((id,ty,Some((values[0].0,values.len(),index))))}else{self.check_borrow_access(values[flat].0,write)?;Ok((values[flat].0,ty,None))}
     }
     fn usize_constant(&mut self,n:usize)->usize{let id=self.assign();self.operations.push(Op::UnsignedConstant{id,value:n as u64,ty:Type::Usize});id}
+    fn stabilize_aggregate_storage(&mut self, stmt:&Stmt, aggregate:Aggregate)->Aggregate {
+        let Some(slots)=self.aggregate_local_slots.get(&(stmt as *const Stmt as usize)).cloned() else{return aggregate};
+        if slots.len()!=aggregate_slots(&aggregate).len(){return aggregate;}
+        match aggregate {
+            Aggregate::Record(mut fields,writable,record)=>{
+                let mut keys:Vec<_>=fields.keys().cloned().collect();keys.sort();
+                for (key,id) in keys.into_iter().zip(slots){let (value,ty)=fields[&key];self.operations.push(Op::Copy{id,value});fields.insert(key,(id,ty));}
+                Aggregate::Record(fields,writable,record)
+            },
+            Aggregate::Array(mut values,writable,shape)=>{
+                // The native stack grows downward: array element zero owns the highest slot.
+                for ((value,_),id) in values.iter_mut().zip(slots.into_iter().rev()){self.operations.push(Op::Copy{id,value:*value});*value=id;}
+                Aggregate::Array(values,writable,shape)
+            },
+        }
+    }
     fn assign(&mut self) -> usize { let n=self.next_id; self.next_id+=1; n }
     // Discover explicit type anchors without evaluating expressions or emitting IR.
     fn hint(&self, e: &Expr) -> Option<Type> {
@@ -2295,14 +2313,14 @@ impl Lowerer<'_> {
                         if self.references.values().any(|r|r.3==base && (*mutable||r.2)){return Err("conflicting local borrow".into());}
                         let pointer=if heap{base}else{let p=self.assign();self.operations.push(Op::Address{id:p,base});p};let origin=if !raw&&self.static_type(target).is_some(){STATIC_ORIGIN}else{base};self.references.insert(if raw{format!("$raw${name}")}else{name.clone()},(pointer,t,*mutable,origin));continue;
                     }
-                    if self.is_record(expr){let (record,values)=self.record_snapshot(expr)?;if let Some(rest)=name.strip_prefix("$destructure_"){let count=rest.split('_').next().and_then(|n|n.parse::<usize>().ok());if !record.starts_with("$tuple_")||count!=Some(values.len()){return Err("tuple pattern arity mismatch".into());}}if ty.as_ref().is_some_and(|t|t!=&record){return Err("struct annotation mismatch".into());}self.variables.remove(name);self.aggregates.insert(name.clone(),Aggregate::Record(values,matches!(stmt,Stmt::LetMut(..)),record));continue;}
-                    if name.starts_with("$destructure_"){return Err("expected tuple in destructuring".into());}if self.is_array(expr){let (mut values,shape)=self.array_snapshot(expr)?;if let Some(t)=ty{let (element,dims)=array_annotation(t)?;if dims!=shape||element!=values[0].1{return Err("array annotation mismatch".into());}}for v in values.iter_mut().rev(){let id=self.assign();self.operations.push(Op::Copy{id,value:v.0});v.0=id;}self.variables.remove(name);self.aggregates.insert(name.clone(),Aggregate::Array(values,matches!(stmt,Stmt::LetMut(..)),shape));continue;}
+                    if self.is_record(expr){let (record,values)=self.record_snapshot(expr)?;if let Some(rest)=name.strip_prefix("$destructure_"){let count=rest.split('_').next().and_then(|n|n.parse::<usize>().ok());if !record.starts_with("$tuple_")||count!=Some(values.len()){return Err("tuple pattern arity mismatch".into());}}if ty.as_ref().is_some_and(|t|t!=&record){return Err("struct annotation mismatch".into());}self.variables.remove(name);let aggregate=self.stabilize_aggregate_storage(stmt,Aggregate::Record(values,matches!(stmt,Stmt::LetMut(..)),record));self.aggregates.insert(name.clone(),aggregate);continue;}
+                    if name.starts_with("$destructure_"){return Err("expected tuple in destructuring".into());}if self.is_array(expr){let (mut values,shape)=self.array_snapshot(expr)?;if let Some(t)=ty{let (element,dims)=array_annotation(t)?;if dims!=shape||element!=values[0].1{return Err("array annotation mismatch".into());}}for v in values.iter_mut().rev(){let id=self.assign();self.operations.push(Op::Copy{id,value:v.0});v.0=id;}self.variables.remove(name);let aggregate=self.stabilize_aggregate_storage(stmt,Aggregate::Array(values,matches!(stmt,Stmt::LetMut(..)),shape));self.aggregates.insert(name.clone(),aggregate);continue;}
                     if matches!(expr,Expr::Record(..)|Expr::Array(..)|Expr::Repeat(..)) {
                         let mutable=matches!(stmt,Stmt::LetMut(..));
                         let aggregate=match expr {
                             Expr::Record(..)=>{let (record,values)=self.record_snapshot(expr)?;if ty.as_ref().is_some_and(|t|t!=&record){return Err("struct annotation mismatch".into());}Aggregate::Record(values,mutable,record)},
                             Expr::Array(..)|Expr::Repeat(..)=>{let shape=array_shape(expr)?;let count=shape.iter().try_fold(1usize,|a,b|a.checked_mul(*b)).ok_or("array size overflow")?;if count>256{return Err("array exceeds 256 scalar elements".into());}let hint=self.inferred.get(&(expr as *const Expr as usize)).copied();if let Some(t)=ty{let (_,dims)=array_annotation(t)?;if dims!=shape{return Err("array length mismatch".into());}}let mut values=self.array_values(expr,hint)?;if values.iter().any(|v|v.1==Type::Unit||v.1!=values[0].1){return Err("array element type mismatch".into());}for v in values.iter_mut().rev(){let id=self.assign();self.operations.push(Op::Copy{id,value:v.0});v.0=id;}Aggregate::Array(values,mutable,shape)},_=>unreachable!()};
-                        self.variables.remove(name);self.aggregates.insert(name.clone(),aggregate);continue;
+                        self.variables.remove(name);let aggregate=self.stabilize_aggregate_storage(stmt,aggregate);self.aggregates.insert(name.clone(),aggregate);continue;
                     }
                     let (value,actual)=self.contextual(expr,ty.as_deref().map(Type::parse).transpose()?.or_else(||self.inferred.get(&(expr as *const Expr as usize)).copied()))?;
                     self.aggregates.remove(name);
@@ -2531,6 +2549,7 @@ impl Lowerer<'_> {
                         if let Some(slot)=self.local_slots.get(&(stmt as *const Stmt as usize)) {
                             iteration_slots.insert(*slot);
                         }
+                        if let Some(slots)=self.aggregate_local_slots.get(&(stmt as *const Stmt as usize)) {iteration_slots.extend(slots.iter().copied());}
                     });
                     let mut header=(self.references.clone(),self.reborrows.clone(),self.heap_field_loans.clone());
                     let mut converged=false;
@@ -2861,11 +2880,21 @@ fn lower_records(functions:&[Function],records:&HashMap<String,HashMap<String,Ty
         let return_pointer=if return_shapes[&f.name].is_empty()&&!record_returns.contains_key(&f.name)&&!aggregate_returns.contains_key(&f.name){None}else{let id=physical.len();physical.push(Type::Usize);operations.push(Op::Parameter{id,index:id});Some(id)};
         let static_aggregate_bindings:HashSet<String>=f.params.iter().enumerate().filter(|(i,_)|static_params.contains(&(f.name.clone(),*i))&&aggregate_params[&f.name][*i].is_some()).map(|(_,p)|p.0.clone()).collect();
         let projection_return_origin=reference_returns.get(&f.name).map(|v|region_origins.get(&f.name).cloned().unwrap_or_else(||vec![v.2])).unwrap_or_default().into_iter().filter(|i|aggregate_params[&f.name][*i].is_some()).map(|i|f.params[i].0.clone()).collect();let scalar_return_origin=reference_returns.get(&f.name).map(|v|region_origins.get(&f.name).cloned().unwrap_or_else(||vec![v.2])).unwrap_or_default().into_iter().filter_map(|i|references.get(&if raw_returns.contains(&f.name){format!("$raw${}",f.params[i].0)}else{f.params[i].0.clone()}).map(|r|r.0)).collect();let box_slots=boxes.iter().filter_map(|(n,v)|v.map(|b|(n.clone(),b))).collect();let mut tail_loan_uses=HashSet::new();if let Some(e)=&f.tail{loan_expr(e,&mut tail_loan_uses);}let borrowing=aggregate_params.values().any(|v|v.iter().any(Option::is_some))||reference_params.values().any(|v|v.iter().any(Option::is_some))||has_borrows(&f.statements);
-        let mut local_slots=HashMap::new();let mut next_id=physical.len();
+        let mut local_slots=HashMap::new();let mut aggregate_local_slots=HashMap::new();let mut next_id=physical.len();
         if borrowing {visit_local_declarations(&f.statements,&mut |stmt| {
-            local_slots.insert(stmt as *const Stmt as usize,next_id);next_id+=1;
+            let key=stmt as *const Stmt as usize;
+            local_slots.insert(key,next_id);next_id+=1;
+            let (annotation,expr)=match stmt {Stmt::Let(_,t,e)|Stmt::LetMut(_,t,e)=>(t.as_deref(),e),_=>unreachable!()};
+            // Preallocate known aggregate leaves without changing their physical layout.
+            let count=match expr {
+                Expr::Record(name,_)=>records.get(name).map(|fields|fields.len()),
+                Expr::Array(..)|Expr::Repeat(..)=>array_shape(expr).ok().and_then(|shape|shape.iter().try_fold(1usize,|a,b|a.checked_mul(*b))),
+                Expr::Call(name,_)=>record_returns.get(name).and_then(|r|records.get(r)).map(|fields|fields.len()).or_else(||return_shapes.get(name).filter(|s|!s.is_empty()).and_then(|s|s.iter().try_fold(1usize,|a,b|a.checked_mul(*b)))),
+                _=>annotation.and_then(|t|records.get(t).map(|fields|fields.len()).or_else(||array_annotation(t).ok().and_then(|(_,shape)|shape.iter().try_fold(1usize,|a,b|a.checked_mul(*b))))),
+            };
+            if let Some(count)=count.filter(|n|*n>0 && *n<=256){aggregate_local_slots.insert(key,(next_id..next_id+count).collect());next_id+=count;}
         });}
-        let mut l=Lowerer{statics,static_aggregate_bindings,static_aggregate_returns:&static_aggregate_returns,static_returns:&static_returns,static_params:&static_params,region_origins:&region_origins,scalar_return_origin,projection_return_origin,direct_return_fields:&direct_return_fields,tail_loan_uses,box_layouts,box_slots,boxes,box_param_layouts:&box_param_layouts,box_return_layouts:&box_return_layouts,box_params:&box_params,box_returns:&box_returns,protected_boxes:HashSet::new(),aggregate_returns:&aggregate_returns,aggregate_origin:aggregate_returns.get(&f.name).map(|v|region_origins.get(&f.name).cloned().unwrap_or_else(||vec![v.2])).unwrap_or_default().into_iter().map(|i|f.params[i].0.clone()).collect(),aggregate_params:&aggregate_params,raw_returns:&raw_returns,raw_params:&raw_params,reference_returns:&reference_returns,record_params:&record_params,record_returns:&record_returns,return_pointer,return_shapes:&return_shapes,inferred:infer_locals(f,&inference_signatures,records,&inference_shapes,&inference_records)?,records,record_declarations,record_bytes,aggregates,signatures:&signatures,parameter_shapes:&parameter_shapes,name:&f.name,result,variables:scope,references,mutable_reference_bindings:HashSet::new(),branch_reference_state:None,join_loan_identities:JoinLoanIdentities::default(),reborrows:HashMap::new(),heap_field_loans:HashMap::new(),aggregate_refs,reference_params:&reference_params,borrowing,local_slots:std::rc::Rc::new(local_slots),next_id,next_label:0,loops:Vec::new(),loop_reference_exits:Vec::new(),operations};
+        let mut l=Lowerer{statics,static_aggregate_bindings,static_aggregate_returns:&static_aggregate_returns,static_returns:&static_returns,static_params:&static_params,region_origins:&region_origins,scalar_return_origin,projection_return_origin,direct_return_fields:&direct_return_fields,tail_loan_uses,box_layouts,box_slots,boxes,box_param_layouts:&box_param_layouts,box_return_layouts:&box_return_layouts,box_params:&box_params,box_returns:&box_returns,protected_boxes:HashSet::new(),aggregate_returns:&aggregate_returns,aggregate_origin:aggregate_returns.get(&f.name).map(|v|region_origins.get(&f.name).cloned().unwrap_or_else(||vec![v.2])).unwrap_or_default().into_iter().map(|i|f.params[i].0.clone()).collect(),aggregate_params:&aggregate_params,raw_returns:&raw_returns,raw_params:&raw_params,reference_returns:&reference_returns,record_params:&record_params,record_returns:&record_returns,return_pointer,return_shapes:&return_shapes,inferred:infer_locals(f,&inference_signatures,records,&inference_shapes,&inference_records)?,records,record_declarations,record_bytes,aggregates,signatures:&signatures,parameter_shapes:&parameter_shapes,name:&f.name,result,variables:scope,references,mutable_reference_bindings:HashSet::new(),branch_reference_state:None,join_loan_identities:JoinLoanIdentities::default(),reborrows:HashMap::new(),heap_field_loans:HashMap::new(),aggregate_refs,reference_params:&reference_params,borrowing,local_slots:std::rc::Rc::new(local_slots),aggregate_local_slots:std::rc::Rc::new(aggregate_local_slots),next_id,next_label:0,loops:Vec::new(),loop_reference_exits:Vec::new(),operations};
         let initial_continuation=l.tail_loan_uses.clone();let (terminated,_)=l.statements(&f.statements,false,false,&initial_continuation)?;
         if terminated {
             if f.tail.is_some() {return Err(format!("function '{}': unreachable tail expression",f.name));}
@@ -3941,6 +3970,35 @@ mod branch_loan_effect_tests {
 
 #[cfg(test)]
 mod replay_storage_identity_regression {
+    #[test]
+    fn aggregate_declaration_identity_independent_of_allocation_order() {
+        fn bases(prefix: &str) -> Vec<usize> {
+            let source = format!("struct Pair {{ a:i32,b:i32 }} fn main()->i32{{{prefix} let x=Pair{{a:20,b:22}}; let r=&x.a; let y=*r; if true {{let x=Pair{{a:7,b:8}}; let q=&x.a; let z=*q;}} let other=Pair{{a:22,b:20}}; let q=&other.a; y+*q}}");
+            let module = super::compile_source(&source).expect("valid aggregate field borrows");
+            module.procedures[0].operations.iter().filter_map(|op| match op {
+                super::Op::Address {base, ..} => Some(*base), _ => None,
+            }).collect()
+        }
+        let first = bases("let padding=1;");
+        let second = bases("let padding=1+2+3;");
+        assert_eq!(first.len(), 3);
+        assert_eq!(first.iter().collect::<std::collections::HashSet<_>>().len(), 3);
+        assert_eq!(first, second, "unrelated temporary allocation shifted aggregate storage");
+    }
+
+    #[test]
+    fn nested_record_and_array_storage_is_stable() {
+        fn bases(prefix:&str)->Vec<usize>{
+            let source=format!("struct Inner{{a:i32,b:i32}} struct Outer{{head:Inner,tail:i32}} fn main()->i32{{{prefix} let outer=Outer{{head:Inner{{a:20,b:3}},tail:22}};let x=&outer.head.a;let v=[10i32,20,30];let y=&v[2];if true {{let outer=Outer{{head:Inner{{a:7,b:8}},tail:9}};let z=&outer.head.a;let w=*z;}} *x+*y}} ");
+            let module=super::compile_source(&source).expect("nested and array borrows");
+            module.procedures[0].operations.iter().filter_map(|op|match op {super::Op::Address{base,..}=>Some(*base),_=>None}).collect()
+        }
+        let first=bases("let padding=1;");
+        let second=bases("let padding=1+2+3;");
+        assert_eq!(first,second,"temporary expressions shifted nested aggregate or array storage");
+        assert_eq!(first.iter().collect::<std::collections::HashSet<_>>().len(),3,"distinct borrowed declarations were conflated");
+    }
+
     #[test]
     fn local_declaration_identity_independent_of_allocation_order() {
         // Read the actual backing slots emitted by production lowering.

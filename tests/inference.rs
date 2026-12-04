@@ -3476,3 +3476,43 @@ fn canonical_nested_projected_loop_edges_x86() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn reserved_aggregate_storage_nested_native_x86() {
+    let _execution=EXECUTION.lock().unwrap_or_else(|e|e.into_inner());
+    let source="struct Inner{a:i32,b:i32} struct Outer{head:Inner,tail:i32} fn main()->i32{let outer=Outer{head:Inner{a:20,b:3},tail:22};let x=&outer.head.a;let v=[10i32,20,22];let y=&v[2];if true{let outer=Outer{head:Inner{a:7,b:8},tail:9};let z=&outer.head.a;let w=*z;}if *x+*y==42{42}else{1}}";
+    let mut module=ir::compile_source(source).expect("nested aggregate and array reference program");
+    let dir=isolated_dir("blitz-reserved-aggregate");
+    for optimized in [false,true] {
+        if optimized {optimizer::optimize(&mut module);}
+        let path=dir.join(if optimized{"optimized"}else{"native"});
+        fs::write(&path,native::executable(&module).unwrap()).unwrap();
+        fs::set_permissions(&path,fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(Command::new(&path).status().unwrap().code(),Some(42));
+    }
+    let reference=dir.join("reference.rs");
+    fs::write(&reference,source.replace("fn main()->i32","fn answer()->i32")+" fn main(){std::process::exit(answer());}").unwrap();
+    let executable=dir.join("rustc-reference");
+    assert!(Command::new("rustc").arg("-Awarnings").arg(&reference).arg("-o").arg(&executable).status().unwrap().success());
+    assert_eq!(Command::new(&executable).status().unwrap().code(),Some(42));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn reserved_iteration_local_aggregate_escape_rejected_x86() {
+    let _execution=EXECUTION.lock().unwrap_or_else(|e|e.into_inner());
+    let dir=isolated_dir("blitz-reserved-aggregate-escape");
+    for body in [
+        "let local=Pair{a:42,b:3};r=&local.a;i+=1;",
+        "let local=Pair{a:42,b:3};r=&local.a;break;",
+        "let local=Pair{a:42,b:3};r=&local.a;i+=1;continue;",
+        "let local=[42i32,3];r=&local[0];break;",
+    ] {
+        let source=format!("struct Pair{{a:i32,b:i32}} fn answer()->i32{{let outer=Pair{{a:7,b:2}};let mut r=&outer.a;let mut i=0i32;while i<1 {{{body}}} *r}}");
+        assert!(ir::compile_source(&format!("{source} fn main()->i32{{answer()}}")).is_err(),"accepted escaping iteration-local aggregate: {body}");
+        let reference=dir.join("reference.rs");
+        fs::write(&reference,format!("{source} fn main(){{std::process::exit(answer());}}")).unwrap();
+        assert!(!Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&reference).arg("-o").arg(dir.join("reference")).output().unwrap().status.success(),"rustc unexpectedly accepted {body}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
