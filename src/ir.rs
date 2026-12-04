@@ -1590,6 +1590,18 @@ impl Lowerer<'_> {
                             _=>return Err("expected scalar reference argument".into()),
                         };
                         if actual!=element || (writable&&!mutable){return Err("reference argument type or mutability mismatch".into());}
+                        // Named scalar arguments must reserve every possible backing
+                        // origin, just like explicit dereference reborrows. Preserve
+                        // the existing projected-field precision for single origins.
+                        if !raw {if let Expr::Name(binding)=arg {
+                            let alternatives=loop_predecessor_origins(binding,pointer,actual,mutable,&self.references,&self.reborrows,&self.heap_field_loans)?;
+                            if alternatives.len()>1 {
+                                let origins:HashSet<_>=alternatives.into_iter().map(|(origin,_,_)|if origin==usize::MAX{pointer}else{origin}).collect();
+                                for origin in &origins {if used_refs.get(origin).is_some_and(|p|*p||writable){return Err("conflicting reference arguments".into());}}
+                                for origin in origins {used_refs.insert(origin,writable);}
+                                inputs.push(pointer);continue;
+                            }
+                        }}
                         let origin=if base==usize::MAX || matches!(arg,Expr::Name(n) if self.heap_field_loans.contains_key(n)) || matches!(arg,Expr::Name(n) if self.reborrows.get(n).is_some_and(|(parent,_)|self.aggregate_refs.contains_key(parent))){pointer}else{base};
                         if let Some(previous)=used_refs.get(&origin){if *previous||writable{return Err("conflicting reference arguments".into());}}
                         used_refs.insert(origin,writable);inputs.push(pointer);continue;
