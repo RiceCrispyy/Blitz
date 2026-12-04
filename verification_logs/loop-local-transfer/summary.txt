@@ -1,0 +1,5 @@
+Baseline 3432031
+Library 70; casts 2; CLI 16; compound 2; rustc differential 7; graph 2; inference 107 individually; IR 2; native 22. Total 230/230.
+Cargo check --locked --offline PASS; Cargo build --release --locked --offline PASS; blitz --version: blitz 0.4.47.
+Initial combined suites command reached graph and was interrupted by the command timeout; graph was rerun independently and both tests passed.
+Feature scope: strong transfer only for loop-local alias origin maps; outer carried references remain conservative.

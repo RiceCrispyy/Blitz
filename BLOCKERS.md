@@ -259,3 +259,24 @@ Starting from `2fca338`, conditional mutable-reference joins now collect each re
 ## Verified reference-assignment alternative transfer (2026-12-03)
 
 The production scalar-reference reassignment path now forwards every named-source alternative with its individual parent reborrow and projected byte offset, using the validated predecessor-origin collector. It also snapshots an overwritten primary reference when its projected offset or parent changes even if its base origin is identical, and retains the overwritten projection metadata on synthetic keys. The new unit regression covers alternative provenance, conflicting offsets, and pointer-slot mismatches; `reassigned_conditional_reference_alternatives_x86` verifies optimized and unoptimized native x86-64 against rustc and confirms both reject a conflicting mutation. Nine suites passed (229/229: library 69, casts 2, CLI 16, compound 2, differential 7, graph 2, inference 107, IR 2, native 22). Offline Cargo check and optimized release passed; executable identifies `blitz 0.4.47`. Logs: `verification_logs/reference_assignment_offsets/`. This is a targeted reassignment provenance fix, not a complete path-sensitive lifetime solver. Next: implement fixed-point transfer semantics for reference assignments across repeated loop backedges and nested projected aggregates.
+
+## Verified loop-local alias strong transfer (2026-12-03)
+
+Production `src/ir.rs::loan_loop_edges` now treats reassignment of a
+**loop-local reference alias** as a replacement of its current per-path origin
+set, including after a nested conditional. Previously it accumulated old
+origins even when that local binding had been overwritten. Header-visible
+references remain conservative across zero-iteration paths and backedges;
+reads already performed by a previous initializer are never removed from the
+recorded edge reads. The new unit regression verifies replacement (including
+empty transfers) and conservative unions for carried outer bindings.
+
+Offline Cargo check, all nine regression suites (230/230: 70 library,
+2 casts, 16 CLI, 2 compound, 7 rustc differential, 2 graph, 107 inference,
+2 IR, 22 native), and optimized release build passed. The graph test was
+rerun separately after a combined invocation exceeded its command deadline;
+all 107 inference tests ran individually. The executable remains `blitz
+0.4.47`. Logs: `verification_logs/loop-local-transfer/`. Scope: precision in
+loop-edge *alias liveness*, not a general fixed-point borrow checker or
+reference-value phi solver. Next: implement convergent loop-header origin
+transfers and negative differential tests for nested projected reborrows.

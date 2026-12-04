@@ -393,6 +393,22 @@ impl LoopLoanEdges {
         reads
     }
 }
+// A loop-local reference binding is a value, not an append-only origin set.
+// An assignment replaces that value on the current path. Header-visible
+// reference bindings remain conservative because their prior values can
+// survive on zero-iteration and alternate backedge paths.
+fn transfer_loop_alias_origins(
+    name:&str, origins:HashSet<String>, shadowed:&HashSet<String>,
+    aliases:&mut HashMap<String,HashSet<String>>,
+) {
+    if shadowed.contains(name) {
+        aliases.insert(name.to_owned(),origins);
+    } else if !origins.is_empty() || aliases.contains_key(name) {
+        aliases.entry(name.to_owned()).or_insert_with(||HashSet::from([name.to_owned()]))
+            .extend(origins);
+    }
+}
+
 fn loan_loop_edges(body:&[Stmt])->LoopLoanEdges {
     // A loop-local `let` shadows a binding at the loop header. Its initializer
     // may read the old value, but subsequent uses of the new binding cannot
@@ -466,7 +482,14 @@ fn loan_loop_edges(body:&[Stmt])->LoopLoanEdges {
                                 let mut joined=path.aliases.clone();
                                 for (name,origins) in outcome.aliases {
                                     if !branch_locals.contains(&name) {
-                                        joined.entry(name).or_default().extend(origins);
+                                        if path.shadowed.contains(&name) {
+                                            // This path overwrote a loop-local alias.
+                                            // Do not resurrect its old value merely
+                                            // because the containing `if` has a join.
+                                            joined.insert(name,origins);
+                                        } else {
+                                            joined.entry(name).or_default().extend(origins);
+                                        }
                                     }
                                 }
                                 outcome.aliases=joined;
@@ -491,13 +514,7 @@ fn loan_loop_edges(body:&[Stmt])->LoopLoanEdges {
                         // well as the assignment's incoming origins.
                         if !path.shadowed.contains(name) {path.reads.insert(name.clone());}
                         let origins=alias_origins(value,&path);
-                        if !origins.is_empty() || path.aliases.contains_key(name) {
-                            let old=path.aliases.entry(name.clone()).or_insert_with(|| {
-                                if path.shadowed.contains(name) {HashSet::new()}
-                                else {HashSet::from([name.clone()])}
-                            });
-                            old.extend(origins);
-                        }
+                        transfer_loop_alias_origins(name,origins,&path.shadowed,&mut path.aliases);
                         next.push(path);
                     }
                     _=>{
@@ -2935,6 +2952,26 @@ mod loop_loan_edge_tests {
             if let Some(previous)=&expected {assert_eq!(&actual,previous);}
             expected=Some(actual);
         }
+    }
+
+    #[test]
+    fn loop_local_alias_reassignment_replaces_value_but_header_join_retains_origins() {
+        use super::transfer_loop_alias_origins;
+        let mut aliases=HashMap::new();
+        let local=HashSet::from(["selected".to_owned()]);
+        aliases.insert("selected".to_owned(),HashSet::from(["old".to_owned()]));
+        transfer_loop_alias_origins("selected",HashSet::from(["new".to_owned()]),&local,&mut aliases);
+        assert_eq!(aliases["selected"],HashSet::from(["new".to_owned()]));
+        // An assignment whose source cannot be resolved still replaces a
+        // loop-local alias rather than silently retaining its old referent.
+        transfer_loop_alias_origins("selected",HashSet::new(),&local,&mut aliases);
+        assert!(aliases["selected"].is_empty());
+
+        let outer=HashSet::new();
+        transfer_loop_alias_origins("carried",HashSet::from(["next".to_owned()]),&outer,&mut aliases);
+        assert_eq!(aliases["carried"],HashSet::from(["carried".to_owned(),"next".to_owned()]));
+        transfer_loop_alias_origins("carried",HashSet::from(["last".to_owned()]),&outer,&mut aliases);
+        assert_eq!(aliases["carried"],HashSet::from(["carried".to_owned(),"next".to_owned(),"last".to_owned()]));
     }
 
     #[test]
