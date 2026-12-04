@@ -1,0 +1,57 @@
+   Compiling blitz v0.4.47 (/mnt/data/recovery/repo)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.65s
+     Running tests/casts.rs (target/debug/deps/casts-a5b1e6629daa5cd1)
+
+running 2 tests
+test cast_folding_and_precedence ... ok
+test all_integer_casts_against_rustc ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.36s
+
+     Running tests/cli.rs (target/debug/deps/cli-aac613c98b86f0fc)
+
+running 16 tests
+test backend_selection_and_probe ... ok
+test automatic_backend_and_host_dispatch ... ok
+test compiles_native_program ... ok
+usage: blitz doctor
+test doctor_reports_healthy_and_missing_tools ... ok
+test automatic_dependencies_and_path_changes ... ok
+test automatic_run_cache ... ok
+test explicit_cache_reuses_and_invalidates ... ok
+test friendly_file_build_modes ... ok
+test friendly_run_and_release ... ok
+test package_custom_names ... ok
+blitz: unknown command; see --help
+test rejects_unknown_command ... ok
+test included_source_and_bytes ... ok
+test version ... ok
+test package_resources ... ok
+test package_strip ... ok
+test release_packaging ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.51s
+
+     Running tests/compound.rs (target/debug/deps/compound-5bfdd49ea53531f1)
+
+running 2 tests
+test compound_rejections_and_single_index ... ok
+test compound_differential ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 18.26s
+
+     Running tests/graph.rs (target/debug/deps/graph-1a5d7e41911d5599)
+
+running 2 tests
+test parallel_and_serial_share_cache ... ok
+test selective_rebuild ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.84s
+
+     Running tests/ir.rs (target/debug/deps/ir-bbb8f86187ac7fb5)
+
+running 2 tests
+test cli_lowers_forward_calls ... ok
+test cli_reports_semantic_error ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

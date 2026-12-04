@@ -1,0 +1,49 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+running 1 test
+blitz provenance loop=2 pass=1 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=2 cumulative_storage=2 cumulative_reference=2 cumulative_parent=0 cumulative_join=3 cumulative_facts=3 cumulative_ssa=38 allocation_events=38
+blitz provenance loop=2 pass=2 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=1 cumulative_storage=2 cumulative_reference=2 cumulative_parent=0 cumulative_join=3 cumulative_facts=3 cumulative_ssa=38 allocation_events=45
+blitz provenance loop=2 pass=3 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=0 cumulative_storage=2 cumulative_reference=2 cumulative_parent=0 cumulative_join=3 cumulative_facts=3 cumulative_ssa=38 allocation_events=52
+blitz provenance loop=0 pass=1 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=3 cumulative_storage=2 cumulative_reference=2 cumulative_parent=0 cumulative_join=3 cumulative_facts=3 cumulative_ssa=40 allocation_events=54
+blitz provenance loop=2 pass=1 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=0 cumulative_storage=2 cumulative_reference=2 cumulative_parent=0 cumulative_join=3 cumulative_facts=3 cumulative_ssa=40 allocation_events=65
+blitz provenance loop=0 pass=2 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=0 cumulative_storage=2 cumulative_reference=2 cumulative_parent=0 cumulative_join=3 cumulative_facts=3 cumulative_ssa=40 allocation_events=67
+nested projected loop "j+=1;", valid=true: 3.504451ms
+blitz provenance loop=2 pass=1 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=2 cumulative_storage=2 cumulative_reference=2 cumulative_parent=0 cumulative_join=3 cumulative_facts=3 cumulative_ssa=38 allocation_events=38
+blitz provenance loop=2 pass=2 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=1 cumulative_storage=2 cumulative_reference=2 cumulative_parent=0 cumulative_join=3 cumulative_facts=3 cumulative_ssa=38 allocation_events=45
+blitz provenance loop=2 pass=3 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=0 cumulative_storage=2 cumulative_reference=2 cumulative_parent=0 cumulative_join=3 cumulative_facts=3 cumulative_ssa=38 allocation_events=52
+blitz provenance loop=0 pass=1 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=3 cumulative_storage=2 cumulative_reference=2 cumulative_parent=0 cumulative_join=3 cumulative_facts=3 cumulative_ssa=40 allocation_events=54
+blitz provenance loop=2 pass=1 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=0 cumulative_storage=2 cumulative_reference=2 cumulative_parent=0 cumulative_join=3 cumulative_facts=3 cumulative_ssa=40 allocation_events=65
+blitz provenance loop=0 pass=2 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=0 cumulative_storage=2 cumulative_reference=2 cumulative_parent=0 cumulative_join=3 cumulative_facts=3 cumulative_ssa=40 allocation_events=67
+nested projected loop "j+=1;", valid=false: 3.813668ms
+blitz provenance loop=2 pass=1 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=2 cumulative_storage=2 cumulative_reference=2 cumulative_parent=0 cumulative_join=3 cumulative_facts=3 cumulative_ssa=38 allocation_events=38
+blitz provenance loop=2 pass=2 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=1 cumulative_storage=2 cumulative_reference=2 cumulative_parent=0 cumulative_join=3 cumulative_facts=3 cumulative_ssa=38 allocation_events=45
+blitz provenance loop=2 pass=3 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=0 cumulative_storage=2 cumulative_reference=2 cumulative_parent=0 cumulative_join=3 cumulative_facts=3 cumulative_ssa=38 allocation_events=52
+blitz provenance loop=0 pass=1 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=3 cumulative_storage=2 cumulative_reference=2 cumulative_parent=0 cumulative_join=3 cumulative_facts=3 cumulative_ssa=40 allocation_events=54
+blitz provenance loop=2 pass=1 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=0 cumulative_storage=2 cumulative_reference=2 cumulative_parent=0 cumulative_join=3 cumulative_facts=3 cumulative_ssa=40 allocation_events=65
+blitz provenance loop=0 pass=2 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=0 cumulative_storage=2 cumulative_reference=2 cumulative_parent=0 cumulative_join=3 cumulative_facts=3 cumulative_ssa=40 allocation_events=67
+nested projected loop "j+=1;continue;", valid=true: 3.439032ms
+blitz provenance loop=2 pass=1 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=2 cumulative_storage=2 cumulative_reference=2 cumulative_parent=0 cumulative_join=3 cumulative_facts=3 cumulative_ssa=38 allocation_events=38
+blitz provenance loop=2 pass=2 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=1 cumulative_storage=2 cumulative_reference=2 cumulative_parent=0 cumulative_join=3 cumulative_facts=3 cumulative_ssa=38 allocation_events=45
+blitz provenance loop=2 pass=3 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=0 cumulative_storage=2 cumulative_reference=2 cumulative_parent=0 cumulative_join=3 cumulative_facts=3 cumulative_ssa=38 allocation_events=52
+blitz provenance loop=0 pass=1 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=3 cumulative_storage=2 cumulative_reference=2 cumulative_parent=0 cumulative_join=3 cumulative_facts=3 cumulative_ssa=40 allocation_events=54
+blitz provenance loop=2 pass=1 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=0 cumulative_storage=2 cumulative_reference=2 cumulative_parent=0 cumulative_join=3 cumulative_facts=3 cumulative_ssa=40 allocation_events=65
+blitz provenance loop=0 pass=2 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=0 cumulative_storage=2 cumulative_reference=2 cumulative_parent=0 cumulative_join=3 cumulative_facts=3 cumulative_ssa=40 allocation_events=67
+nested projected loop "j+=1;continue;", valid=false: 3.478601ms
+blitz provenance loop=2 pass=1 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=0 cumulative_storage=2 cumulative_reference=2 cumulative_parent=0 cumulative_join=3 cumulative_facts=3 cumulative_ssa=36 allocation_events=36
+blitz provenance loop=0 pass=1 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=2 cumulative_storage=2 cumulative_reference=2 cumulative_parent=0 cumulative_join=3 cumulative_facts=3 cumulative_ssa=38 allocation_events=38
+blitz provenance loop=2 pass=1 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=0 cumulative_storage=2 cumulative_reference=2 cumulative_parent=0 cumulative_join=3 cumulative_facts=3 cumulative_ssa=38 allocation_events=47
+blitz provenance loop=0 pass=2 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=1 cumulative_storage=2 cumulative_reference=2 cumulative_parent=0 cumulative_join=3 cumulative_facts=3 cumulative_ssa=38 allocation_events=49
+blitz provenance loop=2 pass=1 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=0 cumulative_storage=2 cumulative_reference=2 cumulative_parent=0 cumulative_join=3 cumulative_facts=3 cumulative_ssa=38 allocation_events=58
+blitz provenance loop=0 pass=3 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=0 cumulative_storage=2 cumulative_reference=2 cumulative_parent=0 cumulative_join=3 cumulative_facts=3 cumulative_ssa=38 allocation_events=60
+nested projected loop "break;", valid=true: 20.787631ms
+blitz provenance loop=2 pass=1 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=0 cumulative_storage=2 cumulative_reference=2 cumulative_parent=0 cumulative_join=3 cumulative_facts=3 cumulative_ssa=36 allocation_events=36
+blitz provenance loop=0 pass=1 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=2 cumulative_storage=2 cumulative_reference=2 cumulative_parent=0 cumulative_join=3 cumulative_facts=3 cumulative_ssa=38 allocation_events=38
+blitz provenance loop=2 pass=1 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=0 cumulative_storage=2 cumulative_reference=2 cumulative_parent=0 cumulative_join=3 cumulative_facts=3 cumulative_ssa=38 allocation_events=47
+blitz provenance loop=0 pass=2 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=1 cumulative_storage=2 cumulative_reference=2 cumulative_parent=0 cumulative_join=3 cumulative_facts=3 cumulative_ssa=38 allocation_events=49
+blitz provenance loop=2 pass=1 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=0 cumulative_storage=2 cumulative_reference=2 cumulative_parent=0 cumulative_join=3 cumulative_facts=3 cumulative_ssa=38 allocation_events=58
+blitz provenance loop=0 pass=3 storage=2 reference=2 parent=0 join=3 facts=3 new_facts=0 cumulative_storage=2 cumulative_reference=2 cumulative_parent=0 cumulative_join=3 cumulative_facts=3 cumulative_ssa=38 allocation_events=60
+nested projected loop "break;", valid=false: 3.026638ms
+test canonical_nested_projected_loop_edges_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 155 filtered out; finished in 0.40s

@@ -3836,3 +3836,55 @@ fn heap_allocation_site_repeats_distinct_dynamic_instances_x86() {
     assert_eq!(Command::new(&rust_exe).status().unwrap().code(),Some(42));
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn heap_return_site_two_live_owners_cross_backend_x86() {
+    let _execution=EXECUTION.lock().unwrap_or_else(|e|e.into_inner());
+    let source="fn create(x:i32)->Box<i32>{Box::new(x)} fn main()->i32{let first=create(19);let second=create(23);let r=&*first;let value=*second;drop(second);*r+value}";
+    let dir=isolated_dir("blitz-heap-return-two-live");
+    let mut module=ir::compile_source(source).expect("two live runtime allocations from the same lexical heap site");
+    for optimized in [false,true] {
+        if optimized {optimizer::optimize(&mut module);}
+        let path=dir.join(if optimized{"optimized"}else{"unoptimized"});
+        fs::write(&path,native::executable(&module).expect("valid heap native executable")).unwrap();
+        fs::set_permissions(&path,fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(Command::new(&path).status().unwrap().code(),Some(42));
+    }
+    let rust_src=dir.join("reference.rs");
+    fs::write(&rust_src,"fn create(x:i32)->Box<i32>{Box::new(x)} fn main(){let first=create(19);let second=create(23);let r=&*first;let value=*second;drop(second);std::process::exit(*r+value);}").unwrap();
+    let rust_exe=dir.join("rustc-exe");
+    assert!(Command::new("rustc").args(["-Awarnings"]).arg(&rust_src).arg("-o").arg(&rust_exe).status().unwrap().success());
+    assert_eq!(Command::new(&rust_exe).status().unwrap().code(),Some(42));
+    let invalid="fn create(x:i32)->Box<i32>{Box::new(x)} fn main()->i32{let first=create(19);let second=create(23);let r=&*first;drop(first);*r+*second}";
+    assert!(ir::compile_source(invalid).is_err(),"cannot destroy an instance retaining a live borrow");
+    let invalid_src=dir.join("invalid.rs");
+    fs::write(&invalid_src,"fn create(x:i32)->Box<i32>{Box::new(x)} fn main(){let first=create(19);let second=create(23);let r=&*first;drop(first);std::process::exit(*r+*second);}").unwrap();
+    assert!(!Command::new("rustc").arg(&invalid_src).arg("-o").arg(dir.join("invalid-exe")).output().unwrap().status.success());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn heap_return_site_multiple_live_owner_scaling_x86() {
+    let _execution=EXECUTION.lock().unwrap_or_else(|e|e.into_inner());
+    let dir=isolated_dir("blitz-heap-site-owner-scaling");
+    for values in [vec![19,23],vec![10,11,21],vec![7,9,11,15]] {
+        let bindings=values.iter().enumerate().map(|(i,v)|format!("let b{i}=create({v});")).collect::<String>();
+        let borrows=values.iter().enumerate().map(|(i,_)|format!("let r{i}=&*b{i};")).collect::<String>();
+        let total=(0..values.len()).map(|i|format!("*r{i}")).collect::<Vec<_>>().join("+");
+        let source=format!("fn create(x:i32)->Box<i32>{{Box::new(x)}} fn main()->i32{{{bindings}{borrows}{total}}}");
+        let mut module=ir::compile_source(&source).expect("simultaneously live distinct heap owners");
+        for optimized in [false,true] {
+            if optimized {optimizer::optimize(&mut module);}
+            let path=dir.join(if optimized{"opt"}else{"debug"});
+            fs::write(&path,native::executable(&module).expect("native executable")).unwrap();
+            fs::set_permissions(&path,fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!(Command::new(&path).status().unwrap().code(),Some(42));
+        }
+        let rust_src=dir.join("reference.rs");
+        fs::write(&rust_src,format!("fn create(x:i32)->Box<i32>{{Box::new(x)}} fn main(){{{bindings}{borrows}std::process::exit({total});}}")).unwrap();
+        let path=dir.join("rustc-exe");
+        assert!(Command::new("rustc").arg("-Awarnings").arg(&rust_src).arg("-o").arg(&path).status().unwrap().success());
+        assert_eq!(Command::new(&path).status().unwrap().code(),Some(42));
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

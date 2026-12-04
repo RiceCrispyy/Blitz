@@ -285,6 +285,39 @@ fn visit_local_declarations(stmts: &[Stmt], visit: &mut impl FnMut(&Stmt)) {
     }
 }
 
+// Reserve the lexical instruction ID of every Box::new expression, including
+// calls, returns, conditions, assignments and nested aggregate initializers.
+// An allocation instruction can execute multiple times; the stable SSA site
+// never asserts that the resulting concrete heap objects alias or are equal.
+fn visit_heap_allocation_sites(stmts:&[Stmt],tail:Option<&Expr>,visit:&mut impl FnMut(&Expr)) {
+    fn expr(e:&Expr,visit:&mut impl FnMut(&Expr)) {
+        if matches!(e,Expr::Call(name,_) if name=="$box_new") {visit(e);}
+        match e {
+            Expr::Call(_,args)|Expr::Array(args)|Expr::Index(_,args)=>for arg in args {expr(arg,visit)},
+            Expr::Record(_,fields)=>for (_,value) in fields {expr(value,visit)},
+            Expr::Repeat(value,_)|Expr::Cast(value,_)|Expr::Neg(value)|Expr::Not(value)=>expr(value,visit),
+            Expr::Logical(_,a,b)|Expr::Compare(_,a,b)|Expr::Binary(_,a,b)=>{expr(a,visit);expr(b,visit)},
+            Expr::If(condition,yes,no)=>{expr(condition,visit);expr(yes,visit);expr(no,visit)},
+            Expr::Borrow(..)|Expr::Deref(..)|Expr::Field(..)|Expr::Bool(..)|Expr::Integer(..)|Expr::Name(..)=>{},
+        }
+    }
+    fn statements(stmts:&[Stmt],visit:&mut impl FnMut(&Expr)) {
+        for stmt in stmts {
+            match stmt {
+                Stmt::Let(_,_,e)|Stmt::LetMut(_,_,e)|Stmt::Assign(_,e)|Stmt::DerefAssign(_,e)|Stmt::FieldAssign(_,_,e)|Stmt::Expr(e)=>expr(e,visit),
+                Stmt::Compound(a,_,b)=>{expr(a,visit);expr(b,visit)},
+                Stmt::IndexAssign(_,indices,value)=>{for index in indices{expr(index,visit);}expr(value,visit)},
+                Stmt::Return(Some(value))=>expr(value,visit),
+                Stmt::While(condition,body)=>{expr(condition,visit);statements(body,visit)},
+                Stmt::If(condition,yes,no)=>{expr(condition,visit);statements(yes,visit);statements(no,visit)},
+                Stmt::Return(None)|Stmt::Continue|Stmt::Break=>{},
+            }
+        }
+    }
+    statements(stmts,visit);
+    if let Some(tail)=tail {expr(tail,visit)}
+}
+
 // Stable reassignment-site identities: a reference transfer may synthesize
 // multiple origin alternatives but must never derive its loan name from a
 // temporary SSA allocation or from predecessor enumeration order.
@@ -3191,11 +3224,9 @@ fn lower_records(functions:&[Function],records:&HashMap<String,HashMap<String,Ty
         let mut heap_allocation_slots=HashMap::new();
         // These are instruction/site IDs, not concrete allocation identities.
         // One instruction may execute repeatedly and allocate distinct objects.
-        visit_local_declarations(&f.statements,&mut |stmt| {
-            let expr=match stmt {Stmt::Let(_,_,expr)|Stmt::LetMut(_,_,expr)=>expr,_=>unreachable!()};
-            if matches!(expr,Expr::Call(name,_) if name=="$box_new") {
-                heap_allocation_slots.insert(expr as *const Expr as usize,next_id);next_id+=1;
-            }
+        visit_heap_allocation_sites(&f.statements,f.tail.as_ref(),&mut |expr| {
+            heap_allocation_slots.insert(expr as *const Expr as usize,next_id);
+            next_id+=1;
         });
         let mut conditional_arm_slots=HashMap::new();let mut aggregate_borrow_slots=HashMap::new();let mut dynamic_projection_slots=HashMap::new();
         let mut call_argument_slots=HashMap::new();let mut call_aggregate_leaf_slots=HashMap::new();
@@ -4754,5 +4785,71 @@ mod recursive_parent_identity_tests {
             assert_eq!(ids.0.borrow().len(),facts.len());
         }
         assert_eq!(baseline.iter().copied().collect::<std::collections::HashSet<_>>().len(),facts.len());
+    }
+}
+
+#[cfg(test)]
+mod nested_heap_allocation_site_tests {
+    use super::{compile_source,Op};
+    // A Box created as a call argument is a distinct dynamic allocation on
+    // every execution, but its compiler *instruction* is one lexical site.
+    #[test]
+    fn returned_heap_site_and_dynamic_call_instances_are_stable() {
+        fn ids(prefix:&str)->Vec<usize>{
+            let src=format!("fn create(x:i32)->Box<i32>{{{prefix}Box::new(x)}} fn main()->i32{{let first=create(19);let second=create(23);*first+*second}}");
+            let module=compile_source(&src).expect("supported returned Box constructor");
+            module.procedures.iter().find(|p|p.name=="create").unwrap().operations.iter().filter_map(|op|match op{Op::HeapAlloc{id,..}=>Some(*id),_=>None}).collect()
+        }
+        let first=ids("let pad=1;");
+        let second=ids("let pad=1+2+3;");
+        assert_eq!(first.len(),1);
+        assert_eq!(first,second,"return-expression Box instruction identity depends on unrelated temporaries");
+    }
+    #[test]
+    fn box_argument_site_ignores_unrelated_temporary_order() {
+        fn ids(prefix:&str)->Vec<usize>{
+            let source=format!("fn consume(x:Box<i32>)->i32{{*x}} fn main()->i32{{{prefix}consume(Box::new(19i32))+consume(Box::new(23i32))}}");
+            let module=compile_source(&source).expect("supported Box argument allocation");
+            module.procedures.iter().find(|p|p.name=="main").unwrap().operations.iter().filter_map(|op|match op{Op::HeapAlloc{id,..}=>Some(*id),_=>None}).collect()
+        }
+        let plain=ids("let padding=1;");
+        let extra=ids("let padding=1+2+3;");
+        assert_eq!(plain.len(),2);
+        assert_ne!(plain[0],plain[1],"independent call sites require distinct SSA allocations");
+        assert_eq!(plain,extra,"unrelated temporaries changed Box call argument identity");
+    }
+}
+
+#[cfg(test)]
+mod heap_parent_transfer_domain_tests {
+    use super::{JoinLoanIdentities,Type,retain_loop_join_alternatives,loop_predecessor_origins};
+    use std::collections::{HashMap,BTreeSet};
+    #[test]
+    fn repeated_real_loop_parent_transfers_reuse_semantic_tokens() {
+        // Exercise the actual join transfer and predecessor reader, not just
+        // direct calls to the semantic interning map.
+        let identities=JoinLoanIdentities::default();
+        let mut references=HashMap::from([("carried".to_string(),(5,Type::I32,true,11))]);
+        let mut parents=HashMap::new();
+        let mut offsets=HashMap::new();
+        let facts=vec![(11,None,None),(13,Some(("owned_a".into(),true)),Some(8)),
+            (17,Some(("owned_b".into(),true)),Some(16))];
+        let expected:BTreeSet<_>=facts.iter().cloned().collect();
+        for replay in 0..256 {
+            let mut incoming=facts.clone();
+            if replay%2==1 {incoming.reverse();}
+            retain_loop_join_alternatives(&identities,"carried",42,5,Type::I32,true,
+                incoming,&mut references,&mut parents,&mut offsets);
+            let observed=loop_predecessor_origins("carried",5,Type::I32,true,
+                &references,&parents,&offsets).expect("valid independently owned mutable ancestry");
+            assert_eq!(observed.into_iter().collect::<BTreeSet<_>>(),expected);
+            assert_eq!(identities.0.borrow().len(),3,"equivalent loop transfer created synthetic identity growth at pass {replay}");
+            assert_eq!(parents.len(),2,"each independent parent relation must survive");
+        }
+        // Cyclic mutable ancestry must remain a compile-time failure, not be
+        // hidden by identity deduplication.
+        parents.insert("owned_a".into(),("owned_a".into(),true));
+        assert!(loop_predecessor_origins("carried",5,Type::I32,true,
+            &references,&parents,&offsets).is_err());
     }
 }
