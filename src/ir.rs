@@ -276,6 +276,7 @@ type ReferenceState = (
     HashMap<String,usize>,
 );
 
+#[derive(Clone)]
 struct Lowerer<'a> {
     box_param_layouts: &'a HashMap<(String,usize),String>,
     box_return_layouts: &'a HashMap<String,String>,
@@ -2014,7 +2015,7 @@ impl Lowerer<'_> {
                             Expr::Name(source)=>{
                                 let (p,t,m,o)=self.references.get(source).copied().ok_or("reference assignment requires a reference source")?;
                                 self.check_reference_access(source,m)?;
-                                (p,t,m,o,Some(source.clone()),self.heap_field_loans.get(source).copied())
+                                (p,t,m,o,if m {Some(source.clone())} else {self.reborrows.get(source).map(|v|v.0.clone())},self.heap_field_loans.get(source).copied())
                             },
                             Expr::Borrow(target,m)=>{
                                 if let Some((parent,p,t,o))=self.projected_reborrow(target,*m)?{
@@ -2052,7 +2053,7 @@ impl Lowerer<'_> {
                                 self.heap_field_loans.insert(region,offset);
                             }
                         }
-                        if let Some(source)=parent.as_ref() {
+                        if let Expr::Name(source)=expr {
                             let (source_slot,_,_,_)=self.references.get(source).copied()
                                 .ok_or("reference assignment source disappeared")?;
                             let extras=reference_assignment_source_alternatives(
@@ -2159,7 +2160,18 @@ impl Lowerer<'_> {
                     self.variables=scope;self.aggregates=aggregates;
                     self.operations.push(Op::Label{label:end});terminated=yes_ends&&no_ends;
                 }
-                Stmt::While(cond,body)=>{let start=self.next_label;let end=start+1;self.next_label+=2;self.operations.push(Op::Label{label:start});let (value,ty)=self.conditional_value(cond,None)?;if ty!=Type::Bool{return Err("while condition must be bool".into());}self.operations.push(Op::BranchFalse{value,label:end});let scope=self.variables.clone();let aggregates=self.aggregates.clone();
+                Stmt::While(cond,body)=>{
+                    let baseline=self.clone();
+                    let mut header=(self.references.clone(),self.reborrows.clone(),self.heap_field_loans.clone());
+                    let mut converged=false;
+                    // Replay lowering from the same allocation state. Only the
+                    // final stable pass contributes runtime instructions.
+                    for _ in 0..128 {
+                    *self=baseline.clone();
+                    (self.references,self.reborrows,self.heap_field_loans)=header.clone();
+                    let mut changed=false;
+                    let mut next_header=header.clone();
+                    let start=self.next_label;let end=start+1;self.next_label+=2;self.operations.push(Op::Label{label:start});let (value,ty)=self.conditional_value(cond,None)?;if ty!=Type::Bool{return Err("while condition must be bool".into());}self.operations.push(Op::BranchFalse{value,label:end});let scope=self.variables.clone();let aggregates=self.aggregates.clone();
                     // Every body iteration can be followed by another condition
                     // evaluation and body iteration. Preserve only references
                     // actually read on that cycle, plus those needed after exit.
@@ -2189,7 +2201,9 @@ impl Lowerer<'_> {
                     // pointer values in their stable binding slots.
                     {
                         let incoming=(incoming_refs,incoming_parents,incoming_offsets);
-                        for name in self.mutable_reference_bindings.clone() {
+                        let mut names:Vec<_>=self.mutable_reference_bindings.iter().cloned().collect();
+                        names.sort();
+                        for name in names {
                             let Some(&(slot,ty,writable,_))=incoming.0.get(&name) else {continue};
                             // Fallthrough and continue edges feed the header;
                             // only break edges feed the exit directly. A later
@@ -2199,6 +2213,12 @@ impl Lowerer<'_> {
                                 if returns {None}else{body_state.as_ref()},
                                 &edge_states,
                             )?;
+                            let previous=loop_predecessor_origins(&name,slot,ty,writable,&header.0,&header.1,&header.2)?;
+                            if joined.header.iter().any(|origin| !previous.contains(origin)) {
+                                changed=true;
+                                retain_loop_join_alternatives(&name,start,slot,ty,writable,joined.header,
+                                    &mut next_header.0,&mut next_header.1,&mut next_header.2);
+                            }
                             let origins=joined.exit;
                             self.reborrows.remove(&name);
                             self.heap_field_loans.remove(&name);
@@ -2214,7 +2234,12 @@ impl Lowerer<'_> {
                         }
                     }
                     self.variables=scope;self.aggregates=aggregates;
-                    if !returns{self.operations.push(Op::Jump{label:start});}self.operations.push(Op::Label{label:end});}
+                    if !returns{self.operations.push(Op::Jump{label:start});}self.operations.push(Op::Label{label:end});
+                    if !changed {converged=true;break;}
+                    header=next_header;
+                    }
+                    if !converged{return Err("loop reference metadata did not converge".into());}
+                }
                 Stmt::Break|Stmt::Continue=>{let (start,end,keep)=self.loops.last().cloned().ok_or("break or continue outside loop")?;
                     let state=(self.references.clone(),self.reborrows.clone(),self.heap_field_loans.clone());
                     self.loop_reference_exits.last_mut().expect("active loop reference edges")

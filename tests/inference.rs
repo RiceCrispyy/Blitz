@@ -2703,3 +2703,32 @@ fn loop_reassignment_preserves_conditional_source_origins_x86() {
         .output().unwrap().status.success(),"rustc accepted conflicting alternative loan");
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn repeated_loop_reference_forwarding_x86() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
+    let source=r#"fn run()->i32 {
+        let a=7i32;let b=19i32;let c=42i32;
+        let mut first=&a;let mut second=&b;let mut i=0i32;
+        while i<2 {first=second;second=&c;i+=1;}
+        *first
+    }"#;
+    let dir=isolated_dir("blitz-loop-replay");
+    let module=ir::compile_source(&format!("{source} fn main()->i32 {{run()}}")).unwrap();
+    for optimized in [false,true] {
+        let mut compiled=module.clone();if optimized{optimizer::optimize(&mut compiled);}
+        let binary=dir.join(format!("native-{optimized}"));
+        fs::write(&binary,native::executable(&compiled).unwrap()).unwrap();
+        fs::set_permissions(&binary,fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(Command::new(&binary).status().unwrap().code(),Some(42));
+    }
+    let reference=dir.join("reference.rs");let binary=dir.join("rustc-reference");
+    fs::write(&reference,format!("{source} fn main(){{std::process::exit(run());}}")).unwrap();
+    assert!(Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&reference).arg("-o").arg(&binary).status().unwrap().success());
+    assert_eq!(Command::new(&binary).status().unwrap().code(),Some(42));
+    let conflict=source.replace("let c=42i32", "let mut c=42i32").replace("*first", "c=12;*first");
+    assert!(ir::compile_source(&format!("{conflict} fn main()->i32 {{run()}}")).is_err());
+    fs::write(&reference,format!("{conflict} fn main(){{std::process::exit(run());}}")).unwrap();
+    assert!(!Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&reference).arg("-o").arg(&binary).output().unwrap().status.success());
+    fs::remove_dir_all(dir).unwrap();
+}
