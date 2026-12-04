@@ -1,0 +1,211 @@
+   Compiling blitz v0.4.47 (/mnt/data/recovery/repo)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.59s
+     Running tests/inference.rs (target/debug/deps/inference-8bfd5234d54ab62d)
+
+running 142 tests
+test aggregate_reborrowing_and_last_use ... ok
+test aggregate_backward_constraints ... ok
+warning: field `b` is never read
+ --> /tmp/blitz-aggregate-param-98567-2/ref.rs:1:19
+  |
+1 | struct Pair{a:i32,b:i32} fn update(p:&mut Pair,v:&mut [i32;2]){p.a+=2;v[1]+=4;} fn forward(p:&mut Pair,v:&mut [i32;2]){update(p,v);} fn r...
+  |        ----       ^
+  |        |
+  |        field in this struct
+  |
+  = note: `#[warn(dead_code)]` on by default
+
+warning: 1 warning emitted
+
+test aggregate_reference_parameters ... ok
+warning: field `b` is never read
+ --> /tmp/blitz-aggregate-return-98567-3/ref.rs:1:19
+  |
+1 | struct Pair{a:i32,b:i32} fn update(p:&mut Pair)->&mut Pair{p.a+=2;p} fn array(v:&[i32;2])->&[i32;2]{return v;} fn answer()->i32{let mut p...
+  |        ----       ^
+  |        |
+  |        field in this struct
+  |
+  = note: `#[warn(dead_code)]` on by default
+
+warning: 1 warning emitted
+
+test aggregate_reference_returns ... ok
+test aggregate_region_return_reborrow_x86 ... ok
+test aggregate_region_unions ... ok
+test array_parameters_execution ... ok
+test array_returns_execution ... ok
+test array_value_copies ... ok
+test borrowed_array_dynamic_bounds ... ok
+test borrowed_array_dynamic_indexing ... ok
+test bounded_raw_pointer_offsets ... ok
+test branch_effects_nested_aggregate_continuation_x86 ... ok
+error[E0506]: cannot assign to `box_value.inner.small` because it is borrowed
+  --> /tmp/blitz-break-edge-98567-27/invalid.rs:13:21
+   |
+5  |             let borrowed=&box_value.inner.small;
+   |                          ---------------------- `box_value.inner.small` is borrowed here
+...
+9  |                     let seen=*borrowed;
+   |                              --------- borrow later used here
+...
+13 |                     box_value.inner.small+=1;
+   |                     ^^^^^^^^^^^^^^^^^^^^^^^^ `box_value.inner.small` is assigned to here but it was already borrowed
+
+error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0506`.
+test break_only_projected_loan_remains_protected_x86 ... ok
+test byte_ranged_projected_field_loans_x86 ... ok
+test call_disjoint_aggregate_projections_x86 ... ok
+test call_disjoint_mutable_deref_spans_x86 ... ok
+test call_whole_aggregate_reborrow_x86 ... ok
+test canonical_nested_projected_loop_edges_x86 ... ok
+test conditional_aggregate_all_origins_cross_backend ... ok
+test conditional_aggregate_reborrow_x86 ... ok
+test conditional_boxed_aggregate_x86 ... ok
+test conditional_boxed_nested_field_borrow_x86 ... ok
+test conditional_direct_aggregate_x86 ... ok
+test conditional_direct_borrow_origins_x86 ... ok
+test conditional_local_reference_origin_union_x86 ... ok
+test conditional_mutable_reference_binding_joins_x86 ... ok
+test conditional_nested_aggregate_lazy_condition_x86 ... ok
+test conditional_nested_aggregate_x86 ... ok
+test conditional_outer_loans_expire_after_last_branch_use_x86 ... ok
+test conditional_projected_byte_ranges_remain_disjoint_x86 ... ok
+test conditional_projected_external_origins_x86 ... ok
+test conditional_projected_reassignment_cross_backend ... ok
+test conditional_projected_region_keys_expire_at_last_use_x86 ... ok
+test conditional_projected_return_cross_backend ... ok
+test conditional_reborrow_of_named_scalar_references_x86 ... ok
+test conditional_reference_return_regions_x86 ... ok
+test conditional_same_storage_aggregate_x86 ... ok
+test conditional_static_scalar_returns_cross_backend ... ok
+test contextual_inference_execution ... ok
+test contextual_ranges_and_conflicts ... ok
+test direct_borrowed_reference_call_dereference_x86 ... ok
+test direct_return_leaf_preserves_signature_borrow ... ok
+test direct_static_reference_call_dereference_x86 ... ok
+test explicit_and_repeated_arrays ... ok
+test explicit_lifetimes_and_projected_return_provenance ... ok
+test float_constant_execution ... ok
+test heap_allocation_foundations ... ok
+test isize_execution ... ok
+test later_scalar_constraints ... ok
+test lexical_scalar_reborrowing_and_disjoint_fields ... ok
+test local_raw_pointers ... ok
+test local_scalar_references ... ok
+error[E0506]: cannot assign to `x` because it is borrowed
+ --> /tmp/blitz-loop-origin-union-98567-65/invalid.rs:3:9
+  |
+1 | fn run()->i32 {let mut x=19;let y=23;let a=&x;let b=&y;
+  |                                            -- `x` is borrowed here
+2 |         let mut i=0;while i<2 {let selected=if i==0 {a}else{b};
+  |                                                      - borrow later used here
+3 |         x+=1;let seen=*selected;i+=1;}x}
+  |         ^^^^ `x` is assigned to here but it was already borrowed
+
+error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0506`.
+test loop_carried_conditional_reference_origins_x86 ... ok
+test loop_carried_reference_reassignment_frontend_boundary_x86 ... ok
+test loop_distinct_signature_parents_x86 ... ok
+test loop_header_signature_conflicts_x86 ... ok
+test loop_iteration_local_reference_escape_x86 ... ok
+test loop_join_deref_reborrow_assignment_x86 ... ok
+test loop_join_deref_reborrow_x86 ... ok
+test loop_join_direct_deref_return_x86 ... ok
+test loop_join_multi_direct_deref_return_x86 ... ok
+test loop_join_multi_returned_reference_x86 ... ok
+test loop_join_returned_reference_x86 ... ok
+test loop_local_projected_borrow_expires_before_next_iteration_x86 ... ok
+test loop_mutable_reference_rebinding_x86 ... ok
+test loop_path_reference_origin_x86 ... ok
+test loop_reassignment_preserves_conditional_source_origins_x86 ... ok
+test loop_static_origin_requires_all_predecessors ... ok
+test loop_terminal_reference_rebinding_edges_x86 ... ok
+test mixed_region_origins ... ok
+test module_constants_execution ... ok
+test module_float_constants_execution ... ok
+test module_static_parameter_provenance ... ok
+test module_static_storage_execution ... ok
+test module_wide_constants_execution ... ok
+test multi_direct_projected_return_cross_backend ... ok
+test multidimensional_arrays ... ok
+test mutable_shared_reference_binding_reassignment_x86 ... ok
+test narrow_integer_edges ... ok
+test narrow_integer_execution ... ok
+test nested_conditional_named_projected_borrow_x86 ... ok
+test nested_local_record_assignment_x86 ... ok
+test nested_local_record_literal_x86 ... ok
+test nested_loop_projected_forwarding_x86 ... ok
+test nested_projected_conditional_alias_expires_after_last_use_x86 ... ok
+test nested_static_record_projection_x86 ... ok
+test nested_terminating_aggregate_borrow_paths_x86 ... ok
+test ordinary_return_all_loop_origins_x86 ... ok
+test owned_aggregate_box_borrowing ... ok
+test owned_aggregate_box_function_transfer ... ok
+test owned_box_balanced_conditional_moves ... ok
+test owned_box_function_transfer ... ok
+test owned_box_lexical_scope_and_loop_cleanup ... ok
+test owned_box_pointee_borrowing ... ok
+test owned_box_reassignment_and_aggregate_storage ... ok
+warning: unused return value of `Box::<T>::new` that must be used
+ --> /tmp/blitz-box-temp-98567-108/ref.rs:1:163
+  |
+1 | ...er()->i32{let a=Box::new(21);let mut n=0;while n<4200{make();Box::new(1);n+=1;}combine(&*a,read(&*a))} fn main(){std::process::exit(an...
+  |                                                                 ^^^^^^^^^^^
+  |
+  = note: `#[warn(unused_must_use)]` on by default
+help: use `let _ = ...` to ignore the resulting value
+  |
+1 | fn make()->Box<i32>{Box::new(1)} fn read(r:&i32)->i32{*r} fn combine(r:&i32,x:i32)->i32{*r+x} fn answer()->i32{let a=Box::new(21);let mut n=0;while n<4200{make();let _ = Box::new(1);n+=1;}combine(&*a,read(&*a))} fn main(){std::process::exit(answer());}
+  |                                                                                                                                                                   +++++++
+
+warning: 1 warning emitted
+
+test owned_box_temporary_cleanup_and_nested_borrows ... ok
+test owned_heap_projection_safety_and_bounds ... ok
+test owned_scalar_boxes_move_and_drop ... ok
+test projected_reborrows_and_disjoint_loans ... ok
+test projected_scalar_borrows ... ok
+test raw_pointer_identity_and_lexical_scopes ... ok
+test raw_pointer_parameters ... ok
+test raw_pointer_returns ... ok
+error[E0506]: cannot assign to `second` because it is borrowed
+ --> /tmp/blitz-forward-reference-98567-116/reference.rs:6:9
+  |
+4 |         if first==7 {selected=&second;} else {selected=&third;}
+  |                               ------- `second` is borrowed here
+5 |         let mut forwarded=&first;forwarded=selected;
+6 |         second=42;std::process::exit(*forwarded)
+  |         ^^^^^^^^^                    ---------- borrow later used here
+  |         |
+  |         `second` is assigned to here but it was already borrowed
+
+error: aborting due to 1 previous error
+
+For more information about this error, try `rustc --explain E0506`.
+test reassigned_conditional_reference_alternatives_x86 ... ok
+test reconstructed_static_conditional_forwarding ... ok
+test record_calls_execution ... ok
+test record_copy_and_assignment ... ok
+test reference_function_parameters ... ok
+test reference_function_returns ... ok
+test region_union_mutable_reborrow_forwarding ... ok
+test repeated_loop_reference_forwarding_x86 ... ok
+test repeatedly_joined_projected_aliases_keep_unique_origins_x86 ... ok
+test repr_c_boxed_record_byte_addressed_x86 ... ok
+test repr_c_boxed_whole_record_reference_bundle_x86 ... ok
+test repr_c_nested_record_x86_regression ... ok
+test repr_c_nested_returned_field_region_x86 ... ok
+test repr_c_packed_scalar_mutable_call_stores_x86 ... ok
+test return_signature_loan_survives_conditional_join ... ok
+test return_signature_loan_survives_loop_edges_x86 ... ok
+test return_signature_loan_survives_reference_transfer ... ok
+test runtime_float_casts ... ok
+test runtime_float_execution ... ok
+test runtime_float_remainder_and_inference ... ok
+test runtime_wide_execution ... ok
+test scalar_last_use_loan_expiration ... ok
