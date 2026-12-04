@@ -2022,7 +2022,7 @@ impl Lowerer<'_> {
                                             }}
                                             let mut offset=None;
                                             let (base,actual)=if let Some((_,actual,base,field_offset))=self.heap_field_borrow(target,*writable)?{offset=Some(field_offset);(base,actual)}
-                                            else if let Some((parent,_,actual,_))=self.projected_reborrow(target,*writable)?{if actual!=t{return Err("region union argument mismatch".into());}for base in self.aggregate_return_origins(&parent)?{alternatives.push((base,Some((parent.clone(),m)),None));}continue;}
+                                            else if let Some((parent,pointer,actual,_))=self.projected_reborrow(target,*writable)?{if actual!=t{return Err("region union argument mismatch".into());}for (base,span,_) in self.projected_call_loans(&parent,pointer,actual,*writable)?{alternatives.push((base,Some((parent.clone(),m)),span.map(|(offset,_)|offset)));}continue;}
                                             else{let (base,actual,_,_)=self.scalar_borrow_place(target)?;(base,actual)};
                                             if actual!=t{return Err("region union argument mismatch".into());}alternatives.push((base,None,offset));
                                         },
@@ -2081,7 +2081,7 @@ impl Lowerer<'_> {
                                 Expr::Borrow(target,borrow_mut)=>{
                                     if *borrow_mut!=m{return Err("returned reference borrow mutability mismatch".into());}
                                     let target=target.strip_prefix("$raw$").unwrap_or(target);
-                                    if !raw{if let Some((_,_,base,offset))=self.heap_field_borrow(target,*borrow_mut)?{returned_offset=Some(offset);base}else if let Some((parent,_,_,_))=self.projected_reborrow(target,*borrow_mut)?{projected_origins=self.aggregate_return_origins(&parent)?;let base=*projected_origins.first().ok_or("missing projected return storage")?;returned_parent=Some(parent);base}else{self.scalar_borrow_place(target)?.0}}
+                                    if !raw{if let Some((_,_,base,offset))=self.heap_field_borrow(target,*borrow_mut)?{returned_offset=Some(offset);base}else if let Some((parent,pointer,actual,_))=self.projected_reborrow(target,*borrow_mut)?{if actual!=t{return Err("projected return argument mismatch".into());}projected_origins=self.projected_call_loans(&parent,pointer,actual,*borrow_mut)?;let &(base,span,_)=projected_origins.first().ok_or("missing projected return storage")?;returned_offset=span.map(|(offset,_)|offset);returned_parent=Some(parent);base}else{self.scalar_borrow_place(target)?.0}}
                                     else{self.scalar_borrow_place(target)?.0}
                                 },
                                 Expr::Name(binding)=>{let (_,_,mutable,base)=self.references.get(&if raw{format!("$raw${binding}")}else{binding.clone()}).copied().ok_or("expected reference argument")?;if raw&&mutable{return Err("returning a named mutable raw pointer is not supported".into());}base},
@@ -2092,9 +2092,11 @@ impl Lowerer<'_> {
                                 loop_predecessor_origins(parent,slot,actual,writable,&self.references,&self.reborrows,&self.heap_field_loans)?
                             }else{Vec::new()}}else{Vec::new()};
                             let inputs=self.call_inputs(callee,args)?;let pointer=self.assign();self.operations.push(Op::Call{id:Some(pointer),name:callee.clone(),args:inputs});self.references.insert(if raw{format!("$raw${name}")}else{name.clone()},(pointer,t,m,base));
-                            for (i,origin) in projected_origins.into_iter().skip(1).enumerate(){
-                                self.references.insert(format!("$aggregate${name}$projection{i}"),(pointer,t,m,origin));
-                                if let Some(ref parent)=returned_parent{self.reborrows.insert(format!("$region${name}$projection{i}"),(parent.clone(),m));}
+                            for (i,(origin,span,_)) in projected_origins.into_iter().skip(1).enumerate(){
+                                let key=format!("$aggregate${name}$projection{i}");let region=format!("$region${name}$projection{i}");
+                                self.references.insert(key.clone(),(pointer,t,m,origin));
+                                if let Some(ref parent)=returned_parent{self.reborrows.insert(region.clone(),(parent.clone(),m));}
+                                if let Some((offset,_))=span{self.heap_field_loans.insert(key,offset);self.heap_field_loans.insert(region,offset);}
                             }
                             if let Expr::Name(parent)=source {for (i,(origin,_,offset)) in alternatives.into_iter().skip(1).enumerate(){
                                 let key=format!("$aggregate${name}$call{i}");let region=format!("$region${name}$call{i}");

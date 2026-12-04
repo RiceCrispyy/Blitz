@@ -3228,3 +3228,24 @@ fn conditional_projected_reassignment_cross_backend() {
     assert!(ir::compile_source(&format!("{invalid} fn main()->i32{{0}}")).is_err());
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn conditional_projected_return_cross_backend() {
+    let _execution=EXECUTION.lock().unwrap_or_else(|e|e.into_inner());
+    let source="struct Pair{a:i32,b:i32} fn identity(a:&mut i32)->&mut i32{a} fn add(a:&mut i32,b:&mut i32)->i32{*a+=1;*a+*b} fn run(p:&mut Pair,q:&mut Pair,flag:bool)->i32{let c=if flag {&mut *p} else {&mut *q};let a=identity(&mut c.a);let b=&mut c.b;add(a,b)}";
+    let dir=isolated_dir("blitz-projection-return");
+    for flag in [false,true] {
+        let body=format!("let mut p=Pair{{a:20,b:21}};let mut q=Pair{{a:19,b:22}};run(&mut p,&mut q,{flag})");
+        let module=ir::compile_source(&format!("{source} fn main()->i32{{{body}}}")).unwrap();
+        for optimized in [false,true] {
+            let mut m=module.clone();if optimized{optimizer::optimize(&mut m);}
+            assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),10000),Ok(42));
+            assert_eq!(arm64::Cpu::default().run_elf(&arm_codegen::executable(&m).unwrap(),10000),Ok(42));
+            let exe=dir.join(format!("native-{flag}-{optimized}"));fs::write(&exe,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&exe,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
+        }
+        let src=dir.join("reference.rs");let exe=dir.join("rustc");fs::write(&src,format!("{source} fn main(){{std::process::exit({{{body}}});}}")).unwrap();assert!(Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&src).arg("-o").arg(&exe).status().unwrap().success());assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
+    }
+    let invalid=source.replace("let b=&mut c.b;","let b=&mut c.a;");
+    assert!(ir::compile_source(&format!("{invalid} fn main()->i32{{0}}")).is_err());
+    fs::remove_dir_all(dir).unwrap();
+}
