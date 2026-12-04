@@ -393,20 +393,14 @@ impl LoopLoanEdges {
         reads
     }
 }
-// A loop-local reference binding is a value, not an append-only origin set.
-// An assignment replaces that value on the current path. Header-visible
-// reference bindings remain conservative because their prior values can
-// survive on zero-iteration and alternate backedge paths.
+// Each statement transfers a reference *value* on its own execution path.
+// Alternative values from other iterations belong at the loop-header join,
+// not in this assignment's state: otherwise overwritten origins reappear.
 fn transfer_loop_alias_origins(
-    name:&str, origins:HashSet<String>, shadowed:&HashSet<String>,
+    name:&str, origins:HashSet<String>, _shadowed:&HashSet<String>,
     aliases:&mut HashMap<String,HashSet<String>>,
 ) {
-    if shadowed.contains(name) {
-        aliases.insert(name.to_owned(),origins);
-    } else if !origins.is_empty() || aliases.contains_key(name) {
-        aliases.entry(name.to_owned()).or_insert_with(||HashSet::from([name.to_owned()]))
-            .extend(origins);
-    }
+    aliases.insert(name.to_owned(),origins);
 }
 
 fn loan_loop_edges(body:&[Stmt])->LoopLoanEdges {
@@ -479,20 +473,15 @@ fn loan_loop_edges(body:&[Stmt])->LoopLoanEdges {
                                 let branch_locals:HashSet<_>=outcome.shadowed
                                     .difference(&path.shadowed).cloned().collect();
                                 outcome.shadowed=path.shadowed.clone();
-                                let mut joined=path.aliases.clone();
-                                for (name,origins) in outcome.aliases {
-                                    if !branch_locals.contains(&name) {
-                                        if path.shadowed.contains(&name) {
-                                            // This path overwrote a loop-local alias.
-                                            // Do not resurrect its old value merely
-                                            // because the containing `if` has a join.
-                                            joined.insert(name,origins);
-                                        } else {
-                                            joined.entry(name).or_default().extend(origins);
-                                        }
-                                    }
+                                // Each outcome is already a clone of this
+                                // predecessor. Preserve its strong updates;
+                                // restoring the incoming value here would
+                                // resurrect references killed by reassignment.
+                                for name in branch_locals {
+                                    if let Some(old)=path.aliases.get(&name) {
+                                        outcome.aliases.insert(name,old.clone());
+                                    } else {outcome.aliases.remove(&name);}
                                 }
-                                outcome.aliases=joined;
                                 next.push(outcome);
                             }
                         }
@@ -505,10 +494,9 @@ fn loan_loop_edges(body:&[Stmt])->LoopLoanEdges {
                         next.push(path);
                     }
                     Stmt::Assign(name,value)=>{
-                        // A reference binding visible at the loop header may be
-                        // reassigned on an iteration or a conditional predecessor.
-                        // Keep its old and new possible origins: dropping either
-                        // would incorrectly release a live loan on a backedge.
+                        // The current path receives the new value. The
+                        // fixed-point header merge below retains alternatives
+                        // from other iterations and from paths without writes.
                         read_expr(value,&mut path);
                         // Preserve the original conservative target read as
                         // well as the assignment's incoming origins.
@@ -549,12 +537,29 @@ fn loan_loop_edges(body:&[Stmt])->LoopLoanEdges {
         states
     }
     let mut edges=LoopLoanEdges::default();
-    for path in paths(body,Path{edge:0,reads:HashSet::new(),shadowed:HashSet::new(),aliases:HashMap::new()}) {
-        match path.edge {
-            0=>edges.fallthrough.extend(path.reads),
-            1=>edges.continues.extend(path.reads),
-            _=>edges.exits.extend(path.reads),
+    // A monotone finite-height dataflow fixed point. Only fallthrough and
+    // continue are backedges; break/return may contribute reads on their own
+    // path but can never carry a value to a subsequent iteration.
+    let mut header_aliases:HashMap<String,HashSet<String>>=HashMap::new();
+    loop {
+        let mut next_header=header_aliases.clone();
+        for path in paths(body,Path{edge:0,reads:HashSet::new(),
+            shadowed:HashSet::new(),aliases:header_aliases.clone()}) {
+            match path.edge {
+                0=>edges.fallthrough.extend(path.reads.iter().cloned()),
+                1=>edges.continues.extend(path.reads.iter().cloned()),
+                _=>edges.exits.extend(path.reads.iter().cloned()),
+            }
+            if path.edge!=2 {
+                for (name,origins) in path.aliases {
+                    if !path.shadowed.contains(&name) {
+                        next_header.entry(name).or_default().extend(origins);
+                    }
+                }
+            }
         }
+        if next_header==header_aliases {break;}
+        header_aliases=next_header;
     }
     edges
 }
@@ -2955,7 +2960,7 @@ mod loop_loan_edge_tests {
     }
 
     #[test]
-    fn loop_local_alias_reassignment_replaces_value_but_header_join_retains_origins() {
+    fn loop_alias_assignment_replaces_current_path_origins() {
         use super::transfer_loop_alias_origins;
         let mut aliases=HashMap::new();
         let local=HashSet::from(["selected".to_owned()]);
@@ -2969,9 +2974,9 @@ mod loop_loan_edge_tests {
 
         let outer=HashSet::new();
         transfer_loop_alias_origins("carried",HashSet::from(["next".to_owned()]),&outer,&mut aliases);
-        assert_eq!(aliases["carried"],HashSet::from(["carried".to_owned(),"next".to_owned()]));
+        assert_eq!(aliases["carried"],HashSet::from(["next".to_owned()]));
         transfer_loop_alias_origins("carried",HashSet::from(["last".to_owned()]),&outer,&mut aliases);
-        assert_eq!(aliases["carried"],HashSet::from(["carried".to_owned(),"next".to_owned(),"last".to_owned()]));
+        assert_eq!(aliases["carried"],HashSet::from(["last".to_owned()]));
     }
 
     #[test]
@@ -3135,6 +3140,36 @@ mod loop_loan_edge_tests {
         assert!(reads.contains("carried"),"lost pre-loop origin");
         assert!(reads.contains("alternate"),"lost assigned origin");
         assert!(reads.contains("select"));
+    }
+
+    #[test]
+    fn loop_value_fixed_point_carries_chain_through_continue_not_break() {
+        // An earlier iteration makes `source` point at `remote`; a later
+        // iteration copies it into `carried` and reads it on a continue.
+        let body=vec![
+            Stmt::If(Expr::Name("first_iteration".into()),
+                vec![Stmt::Assign("source".into(),Expr::Name("remote".into())),Stmt::Continue],
+                vec![]),
+            Stmt::Assign("carried".into(),Expr::Name("source".into())),
+            Stmt::Expr(Expr::Deref("carried".into())),
+            Stmt::Continue,
+        ];
+        let edges=loan_loop_edges(&body);
+        assert!(edges.continues.contains("remote"),"lost transferred remote origin");
+        assert!(edges.continues.contains("source"),"lost pre-loop source origin");
+        // A break-only assignment must not transfer an origin to a later
+        // loop iteration.
+        let break_body=vec![
+            Stmt::If(Expr::Name("choose_break".into()),
+                vec![Stmt::Assign("source".into(),Expr::Name("exit_only".into())),Stmt::Break],
+                vec![]),
+            Stmt::Assign("carried".into(),Expr::Name("source".into())),
+            Stmt::Expr(Expr::Deref("carried".into())),
+            Stmt::Continue,
+        ];
+        let break_edges=loan_loop_edges(&break_body);
+        assert!(!break_edges.continues.contains("exit_only"));
+        assert!(break_edges.exits.contains("exit_only"));
     }
 
     #[test]

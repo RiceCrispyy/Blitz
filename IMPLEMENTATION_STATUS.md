@@ -394,3 +394,24 @@ all 107 inference tests ran individually. The executable remains `blitz
 loop-edge *alias liveness*, not a general fixed-point borrow checker or
 reference-value phi solver. Next: implement convergent loop-header origin
 transfers and negative differential tests for nested projected reborrows.
+
+## Verified loop-value liveness fixed point (2026-12-03)
+Starting from `98a58f8`, `src/ir.rs::loan_loop_edges` now performs
+strong replacement of reference-alias origins within each execution path,
+restores only branch-local declarations at conditional scope exit, and joins
+header-visible alias values from normal fallthrough and `continue` edges to
+a finite, monotone fixed point. `break` and `return` remain exit-only and
+cannot feed a later iteration. The regression test checks a two-iteration
+forwarding chain and isolation of break-only assignments. Existing negative
+borrow safety and native/rustc differential suites remain green.
+
+Verification: offline Cargo check, 231/231 tests across all nine suites
+(71 library, 2 casts, 16 CLI, 2 compound, 7 differential, 2 graph, 107
+inference, 2 IR, 22 native), optimized release and binary `blitz 0.4.47`.
+Evidence: `verification_logs/loop_value_fixedpoint/`. The analysis is a
+liveness transfer over binding-origin names; it does not implement complete
+runtime pointer-value joins, projected-record fixed-point provenance or
+Rust non-lexical lifetimes. Next: integrate edge-specific reference-value
+metadata (projected byte offsets and parent reborrows) into the fixed-point
+join, backed by negative rustc comparisons. Linux x86-64 is the verified
+primary target; Windows native execution remains unverified.

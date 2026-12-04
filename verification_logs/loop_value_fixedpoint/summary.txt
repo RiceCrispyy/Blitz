@@ -1,0 +1,17 @@
+Baseline: 98a58f8
+Feature: path-local reference-value replacement and finite monotone loop-header origin convergence (fallthrough/continue only).
+Compiler version: 0.4.47
+Offline cargo check: PASS
+Library: 71/71 PASS
+Casts: 2/2 PASS
+CLI: 16/16 PASS
+Compound: 2/2 PASS
+Differential: 7/7 PASS
+Graph: 2/2 PASS
+Inference: 107/107 PASS (six bounded batches)
+IR: 2/2 PASS
+Native: 22/22 PASS
+TOTAL: 231/231 PASS
+Optimized release: PASS
+Binary --version: blitz 0.4.47
+Caveat: loop liveness-only origin convergence, not runtime pointer-value SSA phi or full NLL; no new Windows native test.

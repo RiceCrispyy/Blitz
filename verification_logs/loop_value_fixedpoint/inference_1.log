@@ -1,0 +1,126 @@
+
+running 1 test
+test conditional_outer_loans_expire_after_last_branch_use_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 106 filtered out; finished in 0.32s
+
+
+
+running 1 test
+test conditional_projected_byte_ranges_remain_disjoint_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 106 filtered out; finished in 0.21s
+
+
+
+running 1 test
+test conditional_projected_region_keys_expire_at_last_use_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 106 filtered out; finished in 0.21s
+
+
+
+running 1 test
+test conditional_reborrow_of_named_scalar_references_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 106 filtered out; finished in 0.18s
+
+
+
+running 1 test
+test conditional_reference_return_regions_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 106 filtered out; finished in 0.17s
+
+
+
+running 1 test
+test conditional_static_scalar_returns_cross_backend ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 106 filtered out; finished in 0.00s
+
+
+
+running 1 test
+test contextual_inference_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 106 filtered out; finished in 0.53s
+
+
+
+running 1 test
+test contextual_ranges_and_conflicts ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 106 filtered out; finished in 0.00s
+
+
+
+running 1 test
+test direct_borrowed_reference_call_dereference_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 106 filtered out; finished in 0.27s
+
+
+
+running 1 test
+test direct_static_reference_call_dereference_x86 ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 106 filtered out; finished in 0.09s
+
+
+
+running 1 test
+test explicit_and_repeated_arrays ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 106 filtered out; finished in 0.44s
+
+
+
+running 1 test
+test explicit_lifetimes_and_projected_return_provenance ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 106 filtered out; finished in 1.54s
+
+
+
+running 1 test
+test float_constant_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 106 filtered out; finished in 0.10s
+
+
+
+running 1 test
+test heap_allocation_foundations ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 106 filtered out; finished in 0.10s
+
+
+
+running 1 test
+test isize_execution ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 106 filtered out; finished in 0.09s
+
+
+
+running 1 test
+test later_scalar_constraints ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 106 filtered out; finished in 0.43s
+
+
+
+running 1 test
+test lexical_scalar_reborrowing_and_disjoint_fields ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 106 filtered out; finished in 0.08s
+
+
+
+running 1 test
+test local_raw_pointers ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 106 filtered out; finished in 0.09s
+
+
