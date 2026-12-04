@@ -448,3 +448,7 @@ Completed isolated lexical reference creation identity stabilization using pre-r
 
 ## Conditional-arm reference identity increment (2026-12-04)
 Implemented lexical identity reservation for conditional reference bindings and direct borrow arms. Verified baseline identity instability before production correction. Continue with stable projected reborrow/call-site identities and independently tracked parent-loan ancestry; retain 128-pass convergence safeguard until whole-state termination is proven.
+
+## Projected aggregate reference identity checkpoint (2026-12-04)
+
+Production `src/ir.rs` now reserves stable lexical pointer IDs per leaf for annotated record/array reference declarations, preventing unrelated temporaries from changing aggregate parent-pointer identities. Original targeted regression failed on (11,12) vs (15,16) and passed after correction. A second regression verifies six distinct stable pointer identities for two records and one array. Opt-in `BLITZ_PROVENANCE_DIAGNOSTICS` reports bounded loop replay identity/fact counts and new facts per pass without changing analysis. Offline check, optimized release and nine test suites passed (289/289); logs in `verification_logs/projected_reference_identity/`. Version is still 0.4.47. `ProvenanceFacts`, `JoinLoanIdentities`, and 128-pass guard remain. Unannotated/dynamic aggregate borrows are not yet covered by stable lexical leaf reservations; full finite-height convergence is unproven.

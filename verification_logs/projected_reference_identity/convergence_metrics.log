@@ -1,0 +1,28 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s
+     Running unittests src/lib.rs (target/debug/deps/blitz-93c382f29f722e3e)
+
+running 1 test
+blitz provenance loop=2 pass=1 storage=3 reference=2 parent=0 join=3 facts=3 new_facts=2
+blitz provenance loop=2 pass=2 storage=3 reference=2 parent=0 join=3 facts=3 new_facts=1
+blitz provenance loop=2 pass=3 storage=3 reference=2 parent=0 join=3 facts=3 new_facts=0
+blitz provenance loop=0 pass=1 storage=3 reference=2 parent=0 join=3 facts=3 new_facts=3
+blitz provenance loop=2 pass=1 storage=3 reference=2 parent=0 join=3 facts=3 new_facts=0
+blitz provenance loop=0 pass=2 storage=3 reference=2 parent=0 join=3 facts=3 new_facts=0
+nested loop lowering: 6 replay passes (including nested passes), 2.777911ms
+blitz provenance loop=2 pass=1 storage=3 reference=2 parent=0 join=3 facts=3 new_facts=2
+blitz provenance loop=2 pass=2 storage=3 reference=2 parent=0 join=3 facts=3 new_facts=1
+blitz provenance loop=2 pass=3 storage=3 reference=2 parent=0 join=3 facts=3 new_facts=0
+blitz provenance loop=0 pass=1 storage=3 reference=2 parent=0 join=3 facts=3 new_facts=3
+blitz provenance loop=2 pass=1 storage=3 reference=2 parent=0 join=3 facts=3 new_facts=0
+blitz provenance loop=0 pass=2 storage=3 reference=2 parent=0 join=3 facts=3 new_facts=0
+nested loop lowering: 6 replay passes (including nested passes), 1.897649ms
+blitz provenance loop=2 pass=1 storage=3 reference=2 parent=0 join=3 facts=3 new_facts=2
+blitz provenance loop=2 pass=2 storage=3 reference=2 parent=0 join=3 facts=3 new_facts=1
+blitz provenance loop=2 pass=3 storage=3 reference=2 parent=0 join=3 facts=3 new_facts=0
+blitz provenance loop=0 pass=1 storage=3 reference=2 parent=0 join=3 facts=3 new_facts=3
+blitz provenance loop=2 pass=1 storage=3 reference=2 parent=0 join=3 facts=3 new_facts=0
+blitz provenance loop=0 pass=2 storage=3 reference=2 parent=0 join=3 facts=3 new_facts=0
+nested loop lowering: 6 replay passes (including nested passes), 1.777038ms
+test ir::loop_loan_edge_tests::nested_loop_provenance_replay_measurement ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 90 filtered out; finished in 0.01s

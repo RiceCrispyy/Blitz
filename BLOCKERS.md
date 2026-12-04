@@ -431,3 +431,7 @@ Reference creation identity limitations: only direct lexical stack reference cre
 
 ## Conditional-arm reference identity increment (2026-12-04)
 Only lexical scalar conditional reference bindings and direct conditional stack-borrow arms are newly stabilized. General projected reborrow creation, conditional aggregate field projection IDs, call-site temporary loans and multiple dynamic instances still require dedicated validation. This does not prove a finite complete fact universe; 128-pass replay safeguard retained. Linux x86-64 verified; Windows not executed, ARM64/BlitzVM expansion deferred.
+
+## Projected aggregate reference identity checkpoint (2026-12-04)
+
+Production `src/ir.rs` now reserves stable lexical pointer IDs per leaf for annotated record/array reference declarations, preventing unrelated temporaries from changing aggregate parent-pointer identities. Original targeted regression failed on (11,12) vs (15,16) and passed after correction. A second regression verifies six distinct stable pointer identities for two records and one array. Opt-in `BLITZ_PROVENANCE_DIAGNOSTICS` reports bounded loop replay identity/fact counts and new facts per pass without changing analysis. Offline check, optimized release and nine test suites passed (289/289); logs in `verification_logs/projected_reference_identity/`. Version is still 0.4.47. `ProvenanceFacts`, `JoinLoanIdentities`, and 128-pass guard remain. Unannotated/dynamic aggregate borrows are not yet covered by stable lexical leaf reservations; full finite-height convergence is unproven.
