@@ -3162,3 +3162,29 @@ fn conditional_same_storage_aggregate_x86() {
     assert!(ir::compile_source(&format!("{invalid} fn main()->i32{{run()}}")).is_err());
     fs::write(&src,format!("{invalid} fn main(){{std::process::exit(run());}}")).unwrap();assert!(!Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&src).arg("-o").arg(&exe).output().unwrap().status.success());fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn conditional_aggregate_all_origins_cross_backend() {
+    let _execution=EXECUTION.lock().unwrap_or_else(|e|e.into_inner());
+    let source="struct Pair{a:i32,b:i32} fn run(flag:bool)->i32{let mut p=Pair{a:19,b:19};let mut q=Pair{a:18,b:20};let c=if flag {&mut p} else {if false {&mut p} else {&mut q}};c.a+=4;c.a+c.b}";
+    let dir=isolated_dir("blitz-conditional-all-origins");
+    for flag in [false,true] {
+        let module=ir::compile_source(&format!("{source} fn main()->i32{{run({flag})}}")).unwrap();
+        for optimized in [false,true] {
+            let mut m=module.clone();if optimized{optimizer::optimize(&mut m);}
+            assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),10000),Ok(42));
+            assert_eq!(arm64::Cpu::default().run_elf(&arm_codegen::executable(&m).unwrap(),10000),Ok(42));
+            let exe=dir.join(format!("native-{flag}-{optimized}"));fs::write(&exe,native::executable(&m).unwrap()).unwrap();fs::set_permissions(&exe,fs::Permissions::from_mode(0o700)).unwrap();assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
+        }
+        let src=dir.join("reference.rs");let exe=dir.join("rustc");
+        fs::write(&src,format!("{source} fn main(){{std::process::exit(run({flag}));}}")).unwrap();
+        assert!(Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&src).arg("-o").arg(&exe).status().unwrap().success());assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
+    }
+    for owner in ["p","q"] {
+        let invalid=source.replace("c.a+=4;",&format!("{owner}.a=12;c.a+=4;"));
+        assert!(ir::compile_source(&format!("{invalid} fn main()->i32{{run(true)}}")).is_err());
+        let src=dir.join("invalid.rs");fs::write(&src,format!("{invalid} fn main(){{std::process::exit(run(true));}}")).unwrap();
+        assert!(!Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&src).arg("-o").arg(dir.join("invalid")).output().unwrap().status.success());
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

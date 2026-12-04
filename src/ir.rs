@@ -1693,9 +1693,30 @@ impl Lowerer<'_> {
         let right=self.aggregate_refs[&b].clone();
         if m!=bm||!Self::same_box_layout(&left,&right){return Err("conditional aggregate reference mismatch".into());}
         for ((id,t),(pointer,_)) in slots.iter().zip(aggregate_slots(&right)){self.operations.push(Op::Copy{id:*id,value:pointer});for (origin,span,_) in self.projected_call_loans(&b,pointer,*t,m)?{loans.push((*id,*t,origin,span));}}
-        self.references.extend(left_refs);
-        self.reborrows.extend(left_parents);
-        self.heap_field_loans.extend(left_offsets);
+        // Existing keys must agree across siblings. A divergent entry cannot
+        // be represented by overwriting one branch with the other.
+        for (key, loan) in left_refs {
+            if self.references.get(&key).is_some_and(|right| *right != loan) {
+                return Err("conditional aggregate loan state mismatch".into());
+            }
+            self.references.insert(key, loan);
+        }
+        for (key, parent) in left_parents {
+            if self.reborrows.get(&key).is_some_and(|right| *right != parent) {
+                return Err("conditional aggregate parent state mismatch".into());
+            }
+            self.reborrows.insert(key, parent);
+        }
+        for (key, offset) in left_offsets {
+            if self.heap_field_loans.get(&key).is_some_and(|right| *right != offset) {
+                return Err("conditional aggregate offset state mismatch".into());
+            }
+            self.heap_field_loans.insert(key, offset);
+        }
+        // Repeated nested arms can select the same leaf and storage range.
+        // Keep one reservation per identical alternative, in stable order.
+        loans.sort_unstable_by_key(|(id, _, origin, span)| (*id, *origin, *span));
+        loans.dedup();
         self.operations.push(Op::Label{label:end});
         for (i,(id,t,origin,span)) in loans.into_iter().enumerate(){let key=format!("$aggregate${name}${i}");self.references.insert(key.clone(),(id,t,m,origin));if let Some((offset,_))=span{self.heap_field_loans.insert(key,offset);}}
         for (i,parent) in [a,b].into_iter().enumerate(){self.reborrows.insert(format!("$region${name}${i}"),(parent,m));}
