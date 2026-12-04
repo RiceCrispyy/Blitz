@@ -1557,7 +1557,7 @@ impl Lowerer<'_> {
                                 if (writable&&!*m)||!aggregate_matches(&alias,&element,*m)?{return Err("aggregate reborrow argument mismatch".into());}
                                 self.check_reference_access(n,*m)?;
                                 let key=format!("$call_reborrow_{}",self.assign());self.reborrows.insert(key.clone(),(n.into(),*m));temporary_reborrows.push(key);
-                                let mut origins=HashSet::new();for (pointer,_) in aggregate_slots(&alias){let origin=self.references.values().find(|r|r.0==pointer).map(|r|r.3).filter(|b|*b!=usize::MAX).unwrap_or(pointer);if origins.insert(origin){Self::reserve_call_loans(&mut used_refs,&[(origin,None,*m)])?;}inputs.push(pointer);}continue;
+                                let mut loans=Vec::new();for (pointer,t) in aggregate_slots(&alias){loans.extend(self.projected_call_loans(n,pointer,t,*m)?);inputs.push(pointer);}loans.sort_unstable();loans.dedup();Self::reserve_call_loans(&mut used_refs,&loans)?;continue;
                             }
                             if let Some(layout)=self.box_layouts.get(n).cloned(){
                             // Project each leaf using the boxed byte layout;
@@ -1571,9 +1571,9 @@ impl Lowerer<'_> {
                         }}}
                         let (a,direct)=match arg{Expr::Borrow(n,m)=>{if writable&&!*m{return Err("mutable aggregate argument required".into());}(self.aggregates.get(n).cloned().ok_or("expected aggregate storage")?,Some(*m))},Expr::Name(n)=>{self.check_reference_access(n,writable)?;let key=format!("$call_reborrow_{}",self.assign());self.reborrows.insert(key.clone(),(n.clone(),writable));temporary_reborrows.push(key);(self.aggregate_refs.get(n).cloned().ok_or("expected aggregate reference")?,None)},_=>return Err("expected aggregate reference argument".into())};
                         if !aggregate_matches(&a,&element,writable||direct==Some(true))?{return Err("aggregate reference argument mismatch".into());}
-                        let mut argument_origins=HashSet::new();for (slot,t) in aggregate_slots(&a){let (pointer,origin)=if let Some(m)=direct{self.check_borrow_access(slot,m)?;let p=self.assign();self.operations.push(Op::Address{id:p,base:slot});let key=format!("$call_borrow_{p}");self.references.insert(key.clone(),(p,t,m,slot));temporary_borrows.push(key);(p,slot)}else{(slot,self.references.values().find(|r|r.0==slot).map(|r|r.3).filter(|b|*b!=usize::MAX).unwrap_or(slot))};
-                            let exclusive=writable||direct==Some(true);if argument_origins.insert(origin){Self::reserve_call_loans(&mut used_refs,&[(origin,None,exclusive)])?;}inputs.push(pointer);
-                        }continue;
+                        let mut argument_loans=Vec::new();for (slot,t) in aggregate_slots(&a){let (pointer,origin)=if let Some(m)=direct{self.check_borrow_access(slot,m)?;let p=self.assign();self.operations.push(Op::Address{id:p,base:slot});let key=format!("$call_borrow_{p}");self.references.insert(key.clone(),(p,t,m,slot));temporary_borrows.push(key);(p,slot)}else{(slot,slot)};
+                            let exclusive=writable||direct==Some(true);if let Expr::Name(n)=arg{argument_loans.extend(self.projected_call_loans(n,pointer,t,exclusive)?);}else{argument_loans.push((origin,None,exclusive));}inputs.push(pointer);
+                        }argument_loans.sort_unstable();argument_loans.dedup();Self::reserve_call_loans(&mut used_refs,&argument_loans)?;continue;
                     }
                     if let Some((element,writable))=self.reference_params[name][i]{
                         let raw=self.raw_params.contains(&(name.to_string(),i));
