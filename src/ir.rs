@@ -2076,6 +2076,21 @@ impl Lowerer<'_> {
                                         if actual!=t{return Err("returned field type mismatch".into());}
                                         let loans=self.projected_call_loans(parent,leaf,t,m)?;
                                         let &(base,span,_)=loans.first().ok_or("missing returned leaf storage")?;
+                                        // Carry signature-wide storage reservations through the same
+                                        // transfer domain as returned leaf provenance. A standalone
+                                        // region edge would otherwise disappear when a reference is
+                                        // copied or joined into another binding.
+                                        let mut signature_origins=Vec::new();
+                                        for (slot,ty) in aggregate_slots(self.aggregate_refs.get(parent).unwrap()) {
+                                            signature_origins.extend(self.projected_call_loans(parent,slot,ty,m)?.into_iter().map(|(origin,_,_)|origin));
+                                        }
+                                        signature_origins.sort_unstable();
+                                        signature_origins.dedup();
+                                        for (i,origin) in signature_origins.into_iter().enumerate(){
+                                            let suffix=format!("signature{i}");
+                                            self.references.insert(format!("$aggregate${name}${suffix}"),(pointer,t,m,origin));
+                                            self.reborrows.insert(format!("$region${name}${suffix}"),(parent.clone(),m));
+                                        }
                                         self.references.insert(name.clone(),(pointer,t,m,base));
                                         self.reborrows.insert(name.clone(),(parent.clone(),m));
                                         // The signature borrows the entire aggregate, even when the
