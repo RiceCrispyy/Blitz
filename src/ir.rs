@@ -587,12 +587,14 @@ fn loop_predecessor_origins(
     refs:&HashMap<String,(usize,Type,bool,usize)>,
     parents:&HashMap<String,(String,bool)>, offsets:&HashMap<String,usize>,
 )->Result<Vec<(usize,Option<(String,bool)>,Option<usize>)>,String> {
-    let mut origins=Vec::new();
-    if let Some(&(pointer,t,m,o))=refs.get(name) {
-        if pointer!=slot {return Err("loop-carried reference storage slot mismatch".into());}
-        if t!=ty||m!=writable {return Err("loop-carried reference type mismatch".into());}
-        origins.push((o,parents.get(name).cloned(),offsets.get(name).copied()));
-    }
+    // Every reachable predecessor must carry the header-visible binding.
+    // If it disappears, an empty origin set would silently discard a loan
+    // and could make a conflicting mutation appear safe after the join.
+    let &(pointer,t,m,o)=refs.get(name)
+        .ok_or("loop-carried reference binding missing from predecessor")?;
+    if pointer!=slot {return Err("loop-carried reference storage slot mismatch".into());}
+    if t!=ty||m!=writable {return Err("loop-carried reference type mismatch".into());}
+    let mut origins=vec![(o,parents.get(name).cloned(),offsets.get(name).copied())];
     let prefix=format!("$aggregate${name}$");
     for (key,&(pointer,t,m,o)) in refs {
         if let Some(suffix)=key.strip_prefix(&prefix) {
@@ -2704,6 +2706,29 @@ mod loop_loan_edge_tests {
         refs.remove("$aggregate$carried$join3_2");
         refs.insert("carried".into(),(6,Type::I32,false,11));
         assert!(loop_predecessor_origins("carried",5,Type::I32,false,&refs,&parents,&offsets).is_err());
+    }
+
+    #[test]
+    fn loop_join_rejects_missing_carried_binding_on_each_reachable_edge() {
+        use super::{loop_reference_origin_edges,ReferenceState,Type};
+        fn state(origin:Option<usize>)->ReferenceState {
+            let mut refs=HashMap::new();
+            if let Some(origin)=origin {
+                refs.insert("carried".into(),(5,Type::I32,false,origin));
+            }
+            (refs,HashMap::new(),HashMap::new())
+        }
+        let incoming=state(Some(11));
+        let missing=state(None);
+        // A dropped reference must not silently lose its loan when an edge
+        // merges into the next-iteration header or post-loop continuation.
+        assert!(loop_reference_origin_edges("carried",5,Type::I32,false,&missing,None,&[]).is_err());
+        assert!(loop_reference_origin_edges("carried",5,Type::I32,false,&incoming,Some(&missing),&[]).is_err());
+        assert!(loop_reference_origin_edges("carried",5,Type::I32,false,&incoming,None,&[(false,missing.clone())]).is_err());
+        assert!(loop_reference_origin_edges("carried",5,Type::I32,false,&incoming,None,&[(true,missing)]).is_err());
+        let valid=loop_reference_origin_edges("carried",5,Type::I32,false,&incoming,None,&[]).unwrap();
+        assert_eq!(valid.header.len(),1);
+        assert_eq!(valid.exit.len(),1);
     }
 
     #[test]

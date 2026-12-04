@@ -318,3 +318,6 @@ Production `src/ir.rs` separates incoming/fallthrough/continue provenance (heade
 
 ### Loop predecessor reference-slot invariant (2026-12-03)
 Verified production `src/ir.rs` changes ensure loop predecessor reference alternatives use the stable runtime pointer storage slot; conflicting slot/type/mutability is rejected. Synthetic projected alternatives retain their recorded byte offsets. New library regression coverage passes; nine suites total 220/220 pass, offline Cargo check and release build pass. Compiler remains `0.4.47`; full NLL/convergence is not complete. Verification: `verification/loop-slot-join/`.
+
+### 2026-12-03 — missing loop-edge binding guard (unverified)
+Production `src/ir.rs` now rejects a reachable loop predecessor that lacks an expected header-visible mutable reference binding rather than dropping that predecessor's loan origins. A unit regression covers preheader, fallthrough, continue and break states. `git diff --check` passed. The attempt to run `cargo test --locked --offline --lib loop_join_rejects_missing_carried_binding_on_each_reachable_edge` failed with `cargo: command not found` (exit 127). Full regressions and release compilation are pending; do not promote the compiler version or call this release verified.

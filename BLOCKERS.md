@@ -204,3 +204,6 @@ The loop-join implementation preserves additional parent provenance for named co
 
 ### Loop reference convergence remains incomplete (2026-12-03)
 Storage-slot consistency and projected alternative offsets are verified at joins, but the compiler still conservatively unions loop-header and exit provenance rather than solving fully path-sensitive reference definitions/replacements to convergence. This is a correctness/precision development limitation, not a toolchain blocker. The offline Rust/Cargo 1.85.1 toolchain is available at `/mnt/data/blitz-local/bin`. Windows native execution remains unverified.
+
+### 2026-12-03 — missing loop-edge binding guard (unverified)
+Production `src/ir.rs` now rejects a reachable loop predecessor that lacks an expected header-visible mutable reference binding rather than dropping that predecessor's loan origins. A unit regression covers preheader, fallthrough, continue and break states. `git diff --check` passed. The attempt to run `cargo test --locked --offline --lib loop_join_rejects_missing_carried_binding_on_each_reachable_edge` failed with `cargo: command not found` (exit 127). Full regressions and release compilation are pending; do not promote the compiler version or call this release verified.

@@ -1,0 +1,3 @@
+Attempt: cargo test --locked --offline --lib loop_join_rejects_missing_carried_binding_on_each_reachable_edge
+Exit: 127 (cargo: command not found)
+Result: NOT VERIFIED; no tests executed

@@ -221,3 +221,6 @@ Replace conservative loop-header summary with explicit fixed-point transfer func
 - [x] Preserve projected offsets from synthetic alternative or matching region metadata.
 - [x] Add positive and negative unit tests, check Cargo, nine regressions (220/220), and optimized release.
 - [ ] Implement actual iterative value-transfer convergence and edge-specific expiration for nested aggregate projections, with rustc-positive and -negative native tests.
+
+### 2026-12-03 — missing loop-edge binding guard (unverified)
+Production `src/ir.rs` now rejects a reachable loop predecessor that lacks an expected header-visible mutable reference binding rather than dropping that predecessor's loan origins. A unit regression covers preheader, fallthrough, continue and break states. `git diff --check` passed. The attempt to run `cargo test --locked --offline --lib loop_join_rejects_missing_carried_binding_on_each_reachable_edge` failed with `cargo: command not found` (exit 127). Full regressions and release compilation are pending; do not promote the compiler version or call this release verified.
