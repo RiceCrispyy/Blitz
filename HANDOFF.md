@@ -889,3 +889,25 @@ and `git diff --check`. Record the commands and results in verification
 artifacts, inspect the final diff, then create the milestone commit and push it
 to `origin`. A failed test, missing artifact, or unresolved blocker means no
 GitHub upload.
+### Finite-universe phase — next milestone
+
+The next implementation phase is to replace dynamically discovered replay
+identities with a finite, canonical provenance universe `U` constructed before
+loop replay. `U` must cover permitted origins, parent-loan edges, projected
+offsets, and program points, with correlations preserved. Replay may retain
+only facts in `U`; an out-of-domain or contradictory fact must fail closed
+before mutating compiler state. Keep the defensive 128-pass limit until this
+bounded implementation is proven.
+
+Acceptance requires deterministic enumeration of `U`, stable identities across
+repeated lowering and predecessor-order variation, monotone replay transfers,
+first-fixed-point detection, and convergence within `|U| + 1` passes. Add
+nested-loop traces plus optimized/unoptimized and rustc-differential tests, and
+record the universe size and pass bound. Telemetry alone does not satisfy this
+phase.
+
+Before the next GitHub upload, run the full offline check and all library and
+integration suites, the optimized release build and version check, focused
+finite-universe/out-of-domain tests in both lowering modes, rustc comparisons,
+and `git diff --check`. Record results and review the complete diff; push only
+a clean, zero-failure milestone commit.

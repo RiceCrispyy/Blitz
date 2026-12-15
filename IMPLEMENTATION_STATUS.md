@@ -931,3 +931,29 @@ regression, run `git diff --check`, record verification artifacts, and review
 the final diff. Only then create and push the milestone commit to GitHub
 `origin`; until every item passes, no upload or release-readiness claim is
 allowed.
+### Finite-universe phase — acceptance criteria
+
+The next phase is a pre-replay finite provenance universe `U`. For each loop,
+the compiler must canonically enumerate allowed origin, parent-loan,
+projected-offset, and program-point identities, freeze that domain before
+replay, preserve component correlations, and reject out-of-domain or
+contradictory facts before mutating replay state. The current 128-pass guard
+remains a defensive backstop until this phase is verified.
+
+Acceptance evidence must show deterministic `U` construction, identical
+identity observations across repeated lowering and predecessor-order variation,
+monotone replay transfers, first-fixed-point detection, and a pass count no
+greater than `|U| + 1`. Require nested-loop traces, focused negative
+out-of-domain cases, optimized/unoptimized execution, and rustc comparisons;
+diagnostic counters alone do not satisfy the criteria.
+
+### Validation gate for the next GitHub upload
+
+Do not upload until the finite-universe tests and full offline gate are clean:
+`cargo check --locked --offline`; all library and integration suites; optimized
+release build and binary version check; focused finite-universe, ownership, and
+rustc-differential tests in both lowering modes; recorded convergence traces
+and universe sizes; and `git diff --check`. Review the complete diff and
+preserve verification artifacts before committing and pushing to `origin`.
+Any failed test, missing trace, non-deterministic identity, or unresolved
+out-of-domain path blocks upload.

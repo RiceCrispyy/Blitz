@@ -4233,14 +4233,31 @@ fn provenance_diagnostics_cover_nested_loop_replay_telemetry_x86() {
         }
         fn main()->i32 { if run()==54 {42} else {1} }
     "#;
+    let baseline = ir::compile_source(source)
+        .expect("nested-loop lowering without diagnostics must compile");
+    let baseline_snapshot = baseline.procedures.iter()
+        .map(|procedure| (procedure.name.clone(), procedure.operations.clone()))
+        .collect::<Vec<_>>();
     let previous = std::env::var_os("BLITZ_PROVENANCE_DIAGNOSTICS");
     unsafe { std::env::set_var("BLITZ_PROVENANCE_DIAGNOSTICS", "1"); }
-    let result = ir::compile_source(source);
+    let first = ir::compile_source(source);
+    let second = ir::compile_source(source);
     match previous {
         Some(value) => unsafe { std::env::set_var("BLITZ_PROVENANCE_DIAGNOSTICS", value) },
         None => unsafe { std::env::remove_var("BLITZ_PROVENANCE_DIAGNOSTICS") },
     }
-    assert!(result.is_ok(), "diagnostics must not alter nested-loop lowering: {result:?}");
+    let first = first.expect("diagnostics must not reject nested-loop lowering");
+    let second = second.expect("repeated diagnostics lowering must compile");
+    let first_snapshot = first.procedures.iter()
+        .map(|procedure| (procedure.name.clone(), procedure.operations.clone()))
+        .collect::<Vec<_>>();
+    let second_snapshot = second.procedures.iter()
+        .map(|procedure| (procedure.name.clone(), procedure.operations.clone()))
+        .collect::<Vec<_>>();
+    assert_eq!(first_snapshot, baseline_snapshot,
+        "diagnostics changed lowered provenance operations");
+    assert_eq!(second_snapshot, first_snapshot,
+        "repeated diagnostics lowering changed operation identities");
 }
 
 #[test]
@@ -4816,6 +4833,24 @@ fn nested_loop_projected_borrow_join_replay_identities_stable_x86() {
 }
 
 #[test]
+fn nested_loop_provenance_replay_stays_within_canonical_identities_x86() {
+    let _execution=EXECUTION.lock().unwrap_or_else(|e|e.into_inner());
+    let source="struct Pair{left:i32,right:i32} fn run()->i32{let pair=Pair{left:5,right:8};let mut total=0;let mut outer=0;while outer<3{let mut inner=0;while inner<3{let selected=if (outer+inner)%2==0{&pair.left}else{&pair.right};total+=*selected;inner+=1;}outer+=1;}total}fn main()->i32{run()}";
+    let mut canonical=None;
+    for _ in 0..8 {
+        let module=ir::compile_source(source).expect("nested provenance replay must compile");
+        let identities=module.procedures.iter()
+            .map(|procedure| procedure.operations.clone())
+            .collect::<Vec<_>>();
+        if let Some(previous)=&canonical {
+            assert_eq!(previous,&identities,"replay introduced canonical identity churn");
+        } else {
+            canonical=Some(identities);
+        }
+    }
+}
+
+#[test]
 fn conditional_box_function_transfer_continue_break_exit_x86() {
     let _execution=EXECUTION.lock().unwrap_or_else(|e|e.into_inner());
     let dir=isolated_dir("blitz-conditional-box-transfer-exit");
@@ -4853,4 +4888,11 @@ fn box_transfer_reinitialized_on_break_after_continue_x86() {
         assert_eq!(Command::new(&exe).status().unwrap().code(),Some(49));
     }
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn nested_conditional_box_join_rejects_out_of_domain_use_x86() {
+    let _execution=EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
+    let source="fn take(value:Box<i32>)->i32{*value} fn main()->i32{let b=Box::new(19i32);let mut n=0;while n<1{if n==0{if true{take(b);}else{}}n+=1;}*b}";
+    assert!(ir::compile_source(source).is_err(), "unsupported out-of-domain ownership fact was accepted");
 }

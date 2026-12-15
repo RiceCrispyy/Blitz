@@ -849,3 +849,23 @@ verified, and `git diff --check` passes. Capture the commands/results and
 review the complete diff. Only after that evidence is recorded may the verified
 milestone be committed and pushed to GitHub `origin`; any failure or unresolved
 blocker keeps upload disabled.
+## Finite-universe phase
+
+Implement the next provenance milestone as a bounded, fail-closed replay
+domain. Before replay begins for each loop, enumerate a canonical finite set
+`U` of allowed origin, parent-loan, projection-offset, and program-point
+identities. Preserve correlations, freeze the set for replay, and reject any
+fact not in `U` before state is updated. Keep the existing 128-pass guard as a
+defensive backstop during this phase.
+
+Accept the phase only when enumeration is deterministic, repeated lowering
+produces identical identities, replay transfers are monotone, and the first
+unchanged state is reached within `|U| + 1` passes. Cover nested loops,
+predecessor-order variation, out-of-domain rejection, optimized/unoptimized
+lowering, and rustc behavioral comparisons. Telemetry supports the evidence but
+does not replace the frozen domain or bound.
+
+The next upload gate is zero-failure offline `cargo check`, complete library
+and integration suites, optimized release build/version check, focused finite-
+universe and rustc-differential tests, recorded universe sizes/convergence
+traces, and `git diff --check`. Review and push only after all evidence exists.

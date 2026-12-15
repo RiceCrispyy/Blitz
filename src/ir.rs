@@ -1123,13 +1123,40 @@ fn write_loan_alternative(
 // later returns. Parent names are opaque keys, never recursively expanded
 // into the generated loan name. Tokens are not predecessor positions.
 #[derive(Clone, Default)]
-struct JoinLoanIdentities(std::rc::Rc<std::cell::RefCell<std::collections::BTreeMap<LoanFact,usize>>>);
+struct JoinLoanIdentities(
+    std::rc::Rc<std::cell::RefCell<std::collections::BTreeMap<LoanFact,usize>>>,
+    std::rc::Rc<std::cell::RefCell<Option<LoopProvenanceUniverse>>>,
+);
 impl JoinLoanIdentities {
+    fn begin_loop_universe(&self) {
+        let facts=self.0.borrow().keys().cloned().collect();
+        *self.1.borrow_mut()=Some(LoopProvenanceUniverse{facts,frozen:false,violation:false});
+    }
+    fn freeze_loop_universe(&self) {
+        if let Some(universe)=self.1.borrow_mut().as_mut() { universe.frozen=true; }
+    }
+    fn loop_universe_violation(&self)->bool {
+        self.1.borrow().as_ref().is_some_and(|u|u.violation)
+    }
     fn identity(&self, fact:LoanFact)->usize {
+        if let Some(universe)=self.1.borrow_mut().as_mut() {
+            if universe.frozen && !universe.facts.contains(&fact) { universe.violation=true; }
+            universe.facts.insert(fact.clone());
+        }
         let mut facts=self.0.borrow_mut();
         let next=facts.len();
         *facts.entry(fact).or_insert(next)
     }
+}
+
+/// Loop-local guard for replay-created provenance identities. The first pass
+/// is the bounded discovery pass; later passes are not allowed to enlarge its
+/// domain. This is an intermediate gate, not yet the final `|U| + 1` proof.
+#[derive(Clone, Default)]
+struct LoopProvenanceUniverse {
+    facts:BTreeSet<LoanFact>,
+    frozen:bool,
+    violation:bool,
 }
 
 fn retain_loop_join_alternatives(
@@ -1138,21 +1165,21 @@ fn retain_loop_join_alternatives(
     refs:&mut HashMap<String,(usize,Type,bool,usize)>,
     parents:&mut HashMap<String,(String,bool)>,
     offsets:&mut HashMap<String,usize>,
-) {
+) -> Result<(),String> {
     // Rebuilding a loop-header value is a replacement transfer, not an
     // append-only accumulation. A second convergence pass can have fewer
     // alternatives than the first; stale synthetic alternatives must not
     // survive and silently resurrect an origin that no predecessor carries.
     // Restrict cleanup to this loop's keys: enclosing/other loop joins and
     // conditional alternatives still belong to their respective regions.
-    retain_join_alternatives(identities,name,&format!("loop{start}_"),slot,ty,writable,origins,refs,parents,offsets);
+    retain_join_alternatives(identities,name,&format!("loop{start}_"),slot,ty,writable,origins,refs,parents,offsets)
 }
 
 fn retain_join_alternatives(
     identities:&JoinLoanIdentities,name:&str,site:&str,slot:usize,ty:Type,writable:bool,
     origins:Vec<LoanFact>,refs:&mut HashMap<String,(usize,Type,bool,usize)>,
     parents:&mut HashMap<String,(String,bool)>,offsets:&mut HashMap<String,usize>,
-) {
+) -> Result<(),String> {
     let aggregate_prefix=format!("$aggregate${name}${site}");
     let region_prefix=format!("$region${name}${site}");
     refs.retain(|key,_|!key.starts_with(&aggregate_prefix));
@@ -1165,6 +1192,7 @@ fn retain_join_alternatives(
         let region=format!("{region_prefix}{identity}");
         write_loan_alternative(alternative,region,slot,ty,writable,origin,parent,offset,refs,parents,offsets);
     }
+    Ok(())
 }
 
 impl Lowerer<'_> {
@@ -2458,7 +2486,7 @@ impl Lowerer<'_> {
                                 inherited.insert(0,right);
                             }
                             retain_join_alternatives(&self.join_loan_identities,&name,&format!("conditional{otherwise}_"),selected,lt,lm,inherited,
-                                &mut self.references,&mut self.reborrows,&mut self.heap_field_loans);
+                                &mut self.references,&mut self.reborrows,&mut self.heap_field_loans)?;
                             continue;
                         }
                     }
@@ -3051,7 +3079,7 @@ impl Lowerer<'_> {
                                 if let Some(offset)=offset {self.heap_field_loans.insert(name.clone(),*offset);}
                             }
                             retain_join_alternatives(&self.join_loan_identities,&name,&format!("join{otherwise}_"),slot,element,writable,variants,
-                                &mut self.references,&mut self.reborrows,&mut self.heap_field_loans);
+                                &mut self.references,&mut self.reborrows,&mut self.heap_field_loans)?;
                         }
                     }
                     let status=self.box_flow_join(&entering_boxes,&[
@@ -3080,6 +3108,7 @@ impl Lowerer<'_> {
                         (false,&baseline.boxes,&baseline.conditional_box_owners),
                     ])?;
                     let mut converged=false;
+                    self.join_loan_identities.begin_loop_universe();
                     // Optional, bounded diagnostics of the semantic state.
                     // Instrumentation never affects the join or convergence test.
                     let trace_provenance=self.diagnostics_enabled;
@@ -3179,7 +3208,7 @@ impl Lowerer<'_> {
                                 newly_joined_facts+=before.join_assign(&after);
                                 changed=true;
                                 retain_loop_join_alternatives(&self.join_loan_identities,&name,start,slot,ty,writable,joined.header,
-                                    &mut next_header.0,&mut next_header.1,&mut next_header.2);
+                                    &mut next_header.0,&mut next_header.1,&mut next_header.2)?;
                             }
                             let origins=joined.exit;
                             self.reborrows.remove(&name);
@@ -3192,7 +3221,7 @@ impl Lowerer<'_> {
                             retain_loop_join_alternatives(
                                 &self.join_loan_identities,&name,start,slot,ty,writable,origins,
                                 &mut self.references,&mut self.reborrows,&mut self.heap_field_loans,
-                            );
+                            )?;
                         }
                     }
                     self.variables=scope;self.aggregates=aggregates;
@@ -3267,6 +3296,10 @@ impl Lowerer<'_> {
                         converged_join_identity_count=Some(join_identity_count_after);
                         break;
                     }
+                    if self.join_loan_identities.loop_universe_violation() {
+                        return Err("loop provenance fact escaped the pre-replay universe".into());
+                    }
+                    if replay_pass==0 { self.join_loan_identities.freeze_loop_universe(); }
                     header=next_header;
                     }
                     if trace_provenance {
