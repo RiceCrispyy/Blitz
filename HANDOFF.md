@@ -911,3 +911,26 @@ integration suites, the optimized release build and version check, focused
 finite-universe/out-of-domain tests in both lowering modes, rustc comparisons,
 and `git diff --check`. Record results and review the complete diff; push only
 a clean, zero-failure milestone commit.
+### Authoritative finite-U status — current phase
+The uploaded `b642e75` milestone implements an intermediate loop-scoped
+fail-closed replay gate. `JoinLoanIdentities` seeds its provenance domain from
+identities known before replay, permits the first replay pass to discover
+facts, freezes the discovered domain before later passes, and rejects a later
+fact that escapes that frozen domain. The existing defensive `0..128` replay
+bound and first-unchanged stopping remain in force. This is not yet the full
+finite-`U` implementation.
+The compiler does not yet exhaustively pre-enumerate `U` before replay, prove
+that all permitted origin/parent/offset/program-point combinations are
+represented, or enforce convergence at `|U| + 1` passes. The intermediate
+escape rejection must not be described as that proof. The current working
+tree also contains an uncommitted `tests/inference.rs` change; no new upload
+is authorized until it and the complete validation gate pass.
+### Upload gate for the complete finite-U phase
+Require deterministic pre-replay `U` enumeration, correlated canonical
+identities, fail-closed out-of-domain and contradictory-fact handling,
+monotone transfer evidence, and traces showing the first unchanged state no
+later than `|U| + 1` passes. Then run the full offline check, all library and
+integration suites, optimized release build/version check, focused nested-loop
+and out-of-domain tests in both modes with rustc comparisons, and
+`git diff --check`. Review artifacts and push to `origin` only after every
+check is zero-failure.

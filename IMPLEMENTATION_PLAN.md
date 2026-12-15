@@ -869,3 +869,18 @@ The next upload gate is zero-failure offline `cargo check`, complete library
 and integration suites, optimized release build/version check, focused finite-
 universe and rustc-differential tests, recorded universe sizes/convergence
 traces, and `git diff --check`. Review and push only after all evidence exists.
+## Authoritative phase status — intermediate replay-universe gate
+Commit `b642e75` is uploaded and represents an intermediate finite-provenance
+phase. The loop-scoped guard seeds its domain from identities known before
+replay, permits first-pass discovery, freezes the domain for later passes, and
+rejects a later fact outside it. First-unchanged stopping and the defensive
+128-pass guard remain.
+This does not satisfy finite `U`/`|U|+1` acceptance. A complete canonical
+universe is not enumerated before replay; permitted origin, parent-loan,
+offset, and program-point combinations are not independently closed; and
+convergence is not yet required at `|U|+1`. Diagnostics and stability tests
+support only this intermediate gate. The current tree has an uncommitted
+`tests/inference.rs` modification, so no additional upload is permitted.
+The next upload requires complete finite-U implementation, negative
+out-of-domain/contradictory-fact tests, deterministic nested-loop convergence
+traces, and the full zero-failure validation gate.

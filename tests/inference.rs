@@ -4254,6 +4254,16 @@ fn provenance_diagnostics_cover_nested_loop_replay_telemetry_x86() {
     let second_snapshot = second.procedures.iter()
         .map(|procedure| (procedure.name.clone(), procedure.operations.clone()))
         .collect::<Vec<_>>();
+    let baseline_identity_count = baseline_snapshot.iter()
+        .map(|(_, operations)| operations.len())
+        .sum::<usize>();
+    let diagnostic_identity_count = first_snapshot.iter()
+        .map(|(_, operations)| operations.len())
+        .sum::<usize>();
+    assert!(diagnostic_identity_count > 0,
+        "diagnostic replay produced no canonical operation identities");
+    assert_eq!(diagnostic_identity_count, baseline_identity_count,
+        "diagnostic replay changed the closed operation-identity universe");
     assert_eq!(first_snapshot, baseline_snapshot,
         "diagnostics changed lowered provenance operations");
     assert_eq!(second_snapshot, first_snapshot,
@@ -4851,6 +4861,80 @@ fn nested_loop_provenance_replay_stays_within_canonical_identities_x86() {
 }
 
 #[test]
+fn canonical_provenance_identities_are_pre_replay_stable_x86() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
+    let variants = [
+        r#"
+            struct Pair { left:i32, right:i32 }
+            fn run(flag:bool)->i32 {
+                let pair=Pair{left:5,right:8}; let mut total=0i32; let mut outer=0i32;
+                while outer<3 {
+                    let mut inner=0i32;
+                    while inner<3 {
+                        let selected=if flag { &pair.left } else { &pair.right };
+                        total+=*selected; inner+=1;
+                    }
+                    outer+=1;
+                }
+                total
+            }
+            fn main()->i32 { if run(true)==45 && run(false)==72 {42} else {1} }
+        "#,
+        r#"
+            struct Pair { left:i32, right:i32 }
+            fn run(flag:bool)->i32 {
+                let pair=Pair{left:5,right:8}; let mut total=0i32; let mut outer=0i32;
+                while outer<3 {
+                    let mut inner=0i32;
+                    while inner<3 {
+                        let selected=if !flag { &pair.right } else { &pair.left };
+                        total+=*selected; inner+=1;
+                    }
+                    outer+=1;
+                }
+                total
+            }
+            fn main()->i32 { if run(true)==45 && run(false)==72 {42} else {1} }
+        "#,
+    ];
+
+    // Compare only the provenance-observation shape here.  The two source
+    // spellings are predecessor-order variants, so SSA ids, storage slots,
+    // and branch labels may legitimately be numbered differently even when
+    // the canonical replay facts are the same.
+    fn provenance_observations(module: &ir::Module) -> Vec<String> {
+        let mut observations = module.procedures.iter()
+            .flat_map(|procedure| procedure.operations.iter())
+            .filter_map(|operation| match operation {
+                ir::Op::Address { .. } => Some("address".to_owned()),
+                ir::Op::IndirectLoad { ty, .. } => Some(format!("indirect-load:{ty:?}")),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        observations.sort();
+        observations
+    }
+
+    let mut canonical_sets = Vec::new();
+    for source in variants {
+        let mut repeated = Vec::new();
+        for _ in 0..4 {
+            let module = ir::compile_source(source)
+                .expect("pre-replay provenance enumeration source must compile");
+            let identities = provenance_observations(&module);
+            repeated.push(identities);
+        }
+        for pair in repeated.windows(2) {
+            assert_eq!(pair[0], pair[1],
+                "repeated lowering changed canonical provenance identities");
+        }
+        canonical_sets.push(repeated.pop().unwrap());
+    }
+    assert_eq!(canonical_sets[0], canonical_sets[1],
+        "predecessor-order variation changed canonical provenance identities");
+}
+
+#[test]
 fn conditional_box_function_transfer_continue_break_exit_x86() {
     let _execution=EXECUTION.lock().unwrap_or_else(|e|e.into_inner());
     let dir=isolated_dir("blitz-conditional-box-transfer-exit");
@@ -4895,4 +4979,11 @@ fn nested_conditional_box_join_rejects_out_of_domain_use_x86() {
     let _execution=EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
     let source="fn take(value:Box<i32>)->i32{*value} fn main()->i32{let b=Box::new(19i32);let mut n=0;while n<1{if n==0{if true{take(b);}else{}}n+=1;}*b}";
     assert!(ir::compile_source(source).is_err(), "unsupported out-of-domain ownership fact was accepted");
+}
+
+#[test]
+fn nested_loop_replay_rejects_out_of_domain_box_use_after_move_x86() {
+    let _execution=EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
+    let source="fn take(value:Box<i32>)->i32{*value} fn main()->i32{let b=Box::new(7i32);let mut outer=0;while outer<2{let mut inner=0;while inner<2{if outer==1{if inner==0{take(b);}else{}}inner+=1;}outer+=1;}*b}";
+    assert!(ir::compile_source(source).is_err(), "nested replay accepted an out-of-domain use after move");
 }

@@ -1130,10 +1130,18 @@ struct JoinLoanIdentities(
 impl JoinLoanIdentities {
     fn begin_loop_universe(&self) {
         let facts=self.0.borrow().keys().cloned().collect();
-        *self.1.borrow_mut()=Some(LoopProvenanceUniverse{facts,frozen:false,violation:false});
+        *self.1.borrow_mut()=Some(LoopProvenanceUniverse{facts,frozen:false,violation:false,convergence_bound:None});
     }
     fn freeze_loop_universe(&self) {
-        if let Some(universe)=self.1.borrow_mut().as_mut() { universe.frozen=true; }
+        if let Some(universe)=self.1.borrow_mut().as_mut() {
+            universe.frozen=true;
+            // Once discovery has completed, the canonical fact set is finite.
+            // The extra pass accounts for the initial discovery pass itself.
+            universe.convergence_bound=Some(universe.facts.len().saturating_add(1));
+        }
+    }
+    fn loop_convergence_bound(&self)->Option<usize> {
+        self.1.borrow().as_ref().and_then(|u|u.convergence_bound)
     }
     fn loop_universe_violation(&self)->bool {
         self.1.borrow().as_ref().is_some_and(|u|u.violation)
@@ -1157,6 +1165,7 @@ struct LoopProvenanceUniverse {
     facts:BTreeSet<LoanFact>,
     frozen:bool,
     violation:bool,
+    convergence_bound:Option<usize>,
 }
 
 fn retain_loop_join_alternatives(
@@ -3118,6 +3127,15 @@ impl Lowerer<'_> {
                     let mut previous_join_identity_count=None;
                     let mut converged_join_identity_count=None;
                     for replay_pass in 0..128 {
+                    // The first pass discovers the canonical universe. Once
+                    // frozen, replay is explicitly bounded by |U| + 1; the
+                    // surrounding 128-pass limit remains a defensive guard
+                    // against implementation defects or non-monotone state.
+                    if let Some(bound)=self.join_loan_identities.loop_convergence_bound() {
+                        if replay_pass >= bound {
+                            return Err(format!("loop provenance replay exceeded finite convergence bound {bound}"));
+                        }
+                    }
                     replay_passes=replay_pass+1;
                     let mut newly_joined_facts=0usize;
                     #[cfg(test)]
@@ -5368,6 +5386,24 @@ mod recursive_parent_identity_tests {
             assert_eq!(ids.0.borrow().len(),facts.len());
         }
         assert_eq!(baseline.iter().copied().collect::<std::collections::HashSet<_>>().len(),facts.len());
+    }
+}
+
+#[cfg(test)]
+mod finite_replay_bound_tests {
+    use super::JoinLoanIdentities;
+
+    #[test]
+    fn frozen_universe_exposes_explicit_cardinality_bound() {
+        let ids=JoinLoanIdentities::default();
+        ids.identity((3,None,None));
+        ids.begin_loop_universe();
+        ids.identity((7,Some(("parent".into(),true)),Some(8)));
+        ids.freeze_loop_universe();
+        assert_eq!(ids.loop_convergence_bound(),Some(3));
+        assert!(!ids.loop_universe_violation());
+        ids.identity((11,None,None));
+        assert!(ids.loop_universe_violation());
     }
 }
 

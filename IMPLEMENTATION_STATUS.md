@@ -957,3 +957,29 @@ and universe sizes; and `git diff --check`. Review the complete diff and
 preserve verification artifacts before committing and pushing to `origin`.
 Any failed test, missing trace, non-deterministic identity, or unresolved
 out-of-domain path blocks upload.
+### Exact current implementation status — finite `U` and `|U|+1`
+
+Status: **intermediate fail-closed gate implemented; complete finite-U phase
+not implemented or accepted**.
+
+Uploaded commit `b642e75` freezes a loop-scoped replay domain after the first
+pass discovers identities and rejects later provenance facts that escape that
+domain. It preserves first-unchanged fixed-point behavior and the defensive
+128-pass limit, but is not pre-replay enumeration of a complete finite `U`.
+
+Not yet implemented or proven are exhaustive canonical enumeration of
+origins, parent-loan edges, projected offsets, and program points; closure and
+correlation of permitted tuples; universal rejection of contradictory facts
+before state mutation; and an enforced first-fixed-point bound of `|U| + 1`.
+The finite-U phase is therefore not accepted, and no new upload should be
+made. The working tree has an uncommitted `tests/inference.rs` modification.
+
+### Validation gate before the next GitHub upload
+
+Require zero failures from `cargo check --locked --offline`, all library and
+integration suites, `cargo build --release --locked --offline`, the release
+binary version check, focused nested-loop/predecessor-order/out-of-domain and
+contradictory-fact tests in both modes with rustc comparisons, deterministic
+universe-size and `|U|+1` convergence traces, and `git diff --check`. Review
+the complete diff and ensure a clean tree before committing and pushing to
+GitHub `origin`; any missing trace or unresolved domain escape blocks upload.
