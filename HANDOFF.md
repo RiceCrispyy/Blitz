@@ -645,3 +645,8 @@ and Windows verification.
 
 ### Loop break-edge ownership increment (2026-12-04)
 Loop-exit break-edge ownership: added explicit owner snapshots on break/continue, preserving zero-iteration ownership and marking potentially consumed outer Boxes unavailable after break. New native + rustc regression passes; ptrace confirms exact mmap/munmap pairs on three paths. 336/336 complete tests. 128-pass safeguard retained.
+
+
+### 2026-12-15 — Verified ownership continuation
+
+Continue from the sanitized main lineage and the verified generalized normal/continue backedge implementation. Baseline `f7713ed` rejected the new valid continue regression; corrected source passed all 338 tests, including the 336 historical test identities. Native cleanup, rustc differential checks, offline check and optimized release passed. Keep version 0.4.47 and the 128-pass safeguard. Next target: consuming function-call ownership in protected loop/control-flow paths, with caller and callee cleanup verification. See `verification_logs/loop_backedges/RESULTS.md` for reproduction and limitations.

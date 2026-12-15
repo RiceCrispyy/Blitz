@@ -981,17 +981,22 @@ impl OwnershipState {
 // abstraction: slot and pointer equivalence must still be checked separately.
 fn box_ownership_join(
     before:&HashMap<String,Option<(usize,Type,bool)>>,
-    predecessors:&[(bool,&HashMap<String,Option<(usize,Type,bool)>>)],
+    predecessors:&[(bool,&HashMap<String,Option<(usize,Type,bool)>>,&HashSet<String>)],
 )->HashMap<String,OwnershipState>{
     before.keys().map(|name|{
         let mut merged=OwnershipState::default();
-        for (ends,boxes) in predecessors {
+        for (ends,boxes,uncertain) in predecessors {
             if !ends {
                 let available=OwnershipState::exact(OwnerStatus::Available);
-                let state=if boxes.get(name).is_some_and(Option::is_some) {
+                let moved=available.transfer(OwnerStatus::Available,OwnerStatus::Moved);
+                let state=if uncertain.contains(name) {
+                    // The physical slot remains present for guarded cleanup;
+                    // it is not evidence of definite source-level ownership.
+                    available.join(&moved)
+                } else if boxes.get(name).is_some_and(Option::is_some) {
                     available
                 } else {
-                    available.transfer(OwnerStatus::Available,OwnerStatus::Moved)
+                    moved
                 };
                 merged=merged.join(&state);
             }
@@ -1592,6 +1597,44 @@ impl Lowerer<'_> {
         let flag=self.assign();
         self.operations.push(Op::Constant{id:flag,value:1});
         self.box_drop_flags.insert(name.to_string(),flag);
+    }
+    // Validate every reachable predecessor against the lexical owner slot,
+    // independently of its abstract availability or cleanup obligation.
+    fn box_flow_join(&self,before:&HashMap<String,Option<(usize,Type,bool)>>,
+        predecessors:&[(bool,&HashMap<String,Option<(usize,Type,bool)>>,&HashSet<String>)],
+    )->Result<HashMap<String,OwnershipState>,String>{
+        for (ends,boxes,uncertain) in predecessors {
+            if *ends {continue;}
+            for name in before.keys() {
+                match boxes.get(name) {
+                    Some(Some(owner)) if self.box_slots.get(name)==Some(owner)=>{},
+                    Some(None) if !uncertain.contains(name)=>{},
+                    _=>return Err("control-flow Box ownership identities disagree".into()),
+                }
+            }
+        }
+        Ok(box_ownership_join(before,predecessors))
+    }
+    // Materialize a may-state without granting access to a maybe-moved owner.
+    // A live alternative must retain its stable pointer slot for runtime drop.
+    fn apply_box_ownership(&mut self,states:&HashMap<String,OwnershipState>)->Result<(),String>{
+        for (name,state) in states {
+            if state.0.is_empty(){continue;}
+            let available=state.0.contains(&OwnerStatus::Available);
+            let owner=if available {
+                Some(*self.box_slots.get(name).ok_or("missing lexical Box owner slot")?)
+            }else{None};
+            if available && !state.definitely_available() {
+                if !self.box_drop_flags.contains_key(name){
+                    return Err("conditional Box consumption without runtime drop state unsupported".into());
+                }
+                self.conditional_box_owners.insert(name.clone());
+            }else{
+                self.conditional_box_owners.remove(name);
+            }
+            self.boxes.insert(name.clone(),owner);
+        }
+        Ok(())
     }
     fn consume_box_for_drop(&mut self,name:&str)->Result<usize,String>{
         let (pointer,_,_)=self.box_binding(name).ok_or("drop of moved or non-owned Box")?;
@@ -2930,10 +2973,6 @@ impl Lowerer<'_> {
                     let (no_ends,no_boxes)=self.statements(no,true,allow_merge,&no_after)?;
                     let no_uncertain=self.conditional_box_owners.clone();
                     self.conditional_box_owners=prior_uncertain;
-                    if allow_merge {
-                        if !yes_ends {self.conditional_box_owners.extend(yes_uncertain);}
-                        if !no_ends {self.conditional_box_owners.extend(no_uncertain);}
-                    }
                     let no_references=self.branch_reference_state.take();
                     {
                         // Each arm lowered its pointer writes into the same stable
@@ -2967,56 +3006,10 @@ impl Lowerer<'_> {
                                 &mut self.references,&mut self.reborrows,&mut self.heap_field_loans);
                         }
                     }
-                    if allow_merge || !self.loops.is_empty() {
-                        let status=box_ownership_join(&entering_boxes,&[(yes_ends,&yes_boxes),(no_ends,&no_boxes)]);
-                        // A conditional available/moved value must not be used
-                        // after the join. Keep the existing exact slot check:
-                        // matching abstract availability alone cannot prove
-                        // that two branches refer to the same live allocation.
-                        for (name,state) in &status {
-                            // Loop-entry owners need a separate loop-header
-                            // ownership join. Only iteration-local owners are
-                            // supported here; their flags are reset by each
-                            // execution of the lexical declaration.
-                            if !allow_merge && self.loops.last().is_some_and(|(_,_,keep)|keep.contains(name)) {
-                                // An owner that entered the loop must be definitely
-                                // reinitialized before every reachable backedge.
-                                // A runtime drop flag alone cannot prove this.
-                                if !state.definitely_available() {
-                                    return Err("loop-entry Box may be consumed without reinitialization".into());
-                                }
-                            }
-                            if state.0.contains(&OwnerStatus::Available)
-                                && state.0.contains(&OwnerStatus::Moved) {
-                                if !self.box_drop_flags.contains_key(name){
-                                    return Err("conditional Box consumption without runtime drop state unsupported".into());
-                                }
-                                self.conditional_box_owners.insert(name.clone());
-                            }
-                        }
-                        if !yes_ends&&!no_ends {
-                            for (name,state) in &status {
-                                // Loop-entry replacements use the pre-reserved
-                                // owner slot: equal abstract availability does not
-                                // justify merging distinct physical ownership slots.
-                                if state.definitely_available()
-                                    && yes_boxes.get(name)!=no_boxes.get(name) {
-                                    return Err("conditional Box ownership identities disagree".into());
-                                }
-                            }
-                        }
-                        if !yes_ends{self.boxes=yes_boxes.clone();}else if !no_ends{self.boxes=no_boxes.clone();}
-                        // Retain the available branch's physical owner for
-                        // guarded cleanup; the abstract may-moved state blocks
-                        // all subsequent reads, moves, and ordinary reassignments.
-                        for name in &self.conditional_box_owners {
-                            if self.boxes.get(name).is_some_and(Option::is_none) {
-                                if let Some(Some(owner))=no_boxes.get(name).or_else(||yes_boxes.get(name)) {
-                                    self.boxes.insert(name.clone(),Some(*owner));
-                                }
-                            }
-                        }
-                    }
+                    let status=self.box_flow_join(&entering_boxes,&[
+                        (yes_ends,&yes_boxes,&yes_uncertain),(no_ends,&no_boxes,&no_uncertain),
+                    ])?;
+                    self.apply_box_ownership(&status)?;
                     self.variables=scope;self.aggregates=aggregates;
                     self.operations.push(Op::Label{label:end});terminated=yes_ends&&no_ends;
                 }
@@ -3035,7 +3028,9 @@ impl Lowerer<'_> {
                     // Loop entry is a real predecessor: zero iterations are
                     // possible. Keep the finite ownership alternatives distinct
                     // from pointer/heap-slot equivalence.
-                    let mut owner_header=box_ownership_join(&baseline.boxes,&[(false,&baseline.boxes)]);
+                    let mut owner_header=self.box_flow_join(&baseline.boxes,&[
+                        (false,&baseline.boxes,&baseline.conditional_box_owners),
+                    ])?;
                     let mut converged=false;
                     // Optional, bounded diagnostics of the semantic state.
                     // Instrumentation never affects the join or convergence test.
@@ -3048,9 +3043,14 @@ impl Lowerer<'_> {
                     LOOP_REPLAY_PASSES.with(|passes|passes.set(passes.get()+1));
                     *self=baseline.clone();
                     (self.references,self.reborrows,self.heap_field_loans)=header.clone();
+                    self.apply_box_ownership(&owner_header)?;
                     let mut changed=false;
                     let mut next_header=header.clone();
                     let start=self.next_label;let end=start+1;self.next_label+=2;self.operations.push(Op::Label{label:start});let (value,ty)=self.conditional_value(cond,None)?;if ty!=Type::Bool{return Err("while condition must be bool".into());}self.operations.push(Op::BranchFalse{value,label:end});let scope=self.variables.clone();let aggregates=self.aggregates.clone();
+                    // The false-condition exit observes ownership after the
+                    // predicate has been evaluated, not just the pre-test state.
+                    let condition_boxes=self.boxes.clone();
+                    let condition_uncertain=self.conditional_box_owners.clone();
                     // Every body iteration can be followed by another condition
                     // evaluation and body iteration. Preserve only references
                     // actually read on that cycle, plus those needed after exit.
@@ -3072,54 +3072,30 @@ impl Lowerer<'_> {
                     let incoming_parents=self.reborrows.clone();
                     let incoming_offsets=self.heap_field_loans.clone();
                     let (returns,body_boxes)=self.statements(body,true,false,&backedge)?;
-                    if !returns {
-                        // Join initial entry with the normal backedge under the
-                        // finite status lattice. A may-moved owner is *not*
-                        // suitable for another iteration. Distinct physical
-                        // slots remain a separate mandatory check.
-                        let backedge_owner_states=box_ownership_join(
-                            &baseline.boxes,&[(false,&body_boxes)]);
-                        for (name,entry) in &baseline.boxes {
-                            if let Some(original)=entry {
-                                let current=owner_header.get(name).cloned().unwrap_or_default();
-                                let edge=backedge_owner_states.get(name).cloned().unwrap_or_default();
-                                let merged=current.join(&edge);
-                                if !merged.definitely_available()
-                                    || body_boxes.get(name)!=Some(&Some(*original))
-                                    || self.conditional_box_owners.contains(name) {
-                                    return Err("loop backedge Box ownership not definitely restored".into());
-                                }
-                                if merged!=current {owner_header.insert(name.clone(),merged);changed=true;}
-                            }
-                        }
-                    }
+                    let body_uncertain=self.conditional_box_owners.clone();
                     let body_state=self.branch_reference_state.take();
                     self.loops.pop();
                     let edge_states=self.loop_reference_exits.pop().expect("loop edge snapshot stack");
                     let owner_edges=self.loop_box_exits.pop().expect("loop ownership edge snapshot stack");
-                    // A break reaches the loop exit directly. It cannot feed a new
-                    // iteration, and a runtime drop flag preserves the exact path.
-                    // Join it with initial entry (zero iterations) and all
-                    // reachable backedges before allowing any post-loop access.
-                    for (is_break, owners, uncertain) in &owner_edges {
-                        if !is_break { continue; }
-                        for (name,original) in &baseline.boxes {
-                            if original.is_some() && (owners.get(name).is_none_or(Option::is_none) || uncertain.contains(name)) {
-                                if !self.box_drop_flags.contains_key(name) {
-                                    return Err("loop break consumed Box without runtime drop flag".into());
-                                }
-                                self.conditional_box_owners.insert(name.clone());
-                            }
-                        }
+                    // Normal and continue edges feed the header. The entry
+                    // alternative is never removed; replay only adds facts.
+                    let mut backedges=vec![(returns,&body_boxes,&body_uncertain)];
+                    backedges.extend(owner_edges.iter().filter(|(is_break,_,_)|!*is_break)
+                        .map(|(_,owners,uncertain)|(false,owners,uncertain)));
+                    let backedge_states=self.box_flow_join(&baseline.boxes,&backedges)?;
+                    for (name,edge) in backedge_states {
+                        let current=owner_header.get(&name).cloned().unwrap_or_default();
+                        let merged=current.join(&edge);
+                        if merged!=current {owner_header.insert(name,merged);changed=true;}
                     }
-                    // Preserve the entering physical owner slot: a potentially
-                    // moved owner remains inaccessible, but its flag is tested
-                    // when the surrounding scope exits or it is reinitialized.
-                    for (name,original) in &baseline.boxes {
-                        if self.conditional_box_owners.contains(name) {
-                            self.boxes.insert(name.clone(),*original);
-                        }
-                    }
+                    // Only false-condition and break edges reach the exit.
+                    // On the final replay the condition snapshot includes all
+                    // converged header alternatives, including zero iterations.
+                    let mut exits=vec![(false,&condition_boxes,&condition_uncertain)];
+                    exits.extend(owner_edges.iter().filter(|(is_break,_,_)|*is_break)
+                        .map(|(_,owners,uncertain)|(false,owners,uncertain)));
+                    let exit_ownership=self.box_flow_join(&baseline.boxes,&exits)?;
+                    self.apply_box_ownership(&exit_ownership)?;
                     // The loop can execute zero or many times. Preserve the
                     // header's incoming provenance along with every origin
                     // reachable on an iteration's backedge. Keep runtime
@@ -3198,13 +3174,6 @@ impl Lowerer<'_> {
                 }
                 Stmt::Break|Stmt::Continue=>{let (start,end,keep)=self.loops.last().cloned().ok_or("break or continue outside loop")?;
                     let is_break=matches!(stmt,Stmt::Break);
-                    if !is_break {
-                        for name in &keep {
-                            if self.boxes.get(name).is_some_and(Option::is_none) || self.conditional_box_owners.contains(name) {
-                                return Err("loop control edge carries consumed Box owner".into());
-                            }
-                        }
-                    }
                     self.loop_box_exits.last_mut().expect("active loop ownership edges")
                         .push((is_break,self.boxes.clone(),self.conditional_box_owners.clone()));
                     let state=(self.references.clone(),self.reborrows.clone(),self.heap_field_loans.clone());
@@ -3215,9 +3184,9 @@ impl Lowerer<'_> {
                 Stmt::Expr(Expr::Call(n,args)) if n=="drop" && !self.signatures.contains_key(n) && args.len()==1=>{
                     let pointer=if let Expr::Name(owner)=&args[0] {
                         if self.boxes.contains_key(owner){
-                            // Permit a loop-entry owner to be consumed only
-                            // when all outgoing loop paths reestablish ownership.
-                            // The conditional and loop-edge checks enforce this.
+                            // Explicit destruction clears the runtime flag. A
+                            // following edge preserves its moved alternative;
+                            // later source access requires definite ownership.
                             self.consume_box_for_drop(owner)?
                         }
                         else if self.aggregate_box_expr(&args[0]){self.aggregate_box_value(&args[0],None,None)?.0}
@@ -4419,13 +4388,17 @@ mod loop_loan_edge_tests {
         use std::collections::HashMap;
         let initial=HashMap::from([("owner".to_string(),Some((1,Type::I32,true)))]);
         let moved=HashMap::from([("owner".to_string(),None)]);
-        let joined=box_ownership_join(&initial,&[(false,&initial),(false,&moved)]);
+        let certain=std::collections::HashSet::new();
+        let uncertain=std::collections::HashSet::from(["owner".to_string()]);
+        let joined=box_ownership_join(&initial,&[(false,&initial,&certain),(false,&moved,&certain)]);
         assert!(joined["owner"].0.contains(&S::Moved));
         assert!(joined["owner"].0.contains(&S::Available));
         assert!(!joined["owner"].definitely_available());
-        assert_eq!(box_ownership_join(&initial,&[(false,&moved),(false,&initial)]),joined);
-        assert_eq!(box_ownership_join(&initial,&[(true,&moved),(false,&initial)])["owner"].0.len(),1);
-        assert!(box_ownership_join(&initial,&[(true,&moved),(false,&initial)])["owner"].definitely_available());
+        assert_eq!(box_ownership_join(&initial,&[(false,&moved,&certain),(false,&initial,&certain)]),joined);
+        assert_eq!(box_ownership_join(&initial,&[(true,&moved,&certain),(false,&initial,&certain)])["owner"].0.len(),1);
+        assert!(box_ownership_join(&initial,&[(true,&moved,&certain),(false,&initial,&certain)])["owner"].definitely_available());
+        assert_eq!(box_ownership_join(&initial,&[(false,&initial,&uncertain)]),joined);
+        assert!(box_ownership_join(&initial,&[(true,&initial,&uncertain),(false,&initial,&certain)])["owner"].definitely_available());
     }
 
     #[test]

@@ -542,3 +542,8 @@ and Windows verification.
 
 ### Loop break-edge ownership increment (2026-12-04)
 Remaining: consume-and-continue without definite reinitialization is rejected; post-loop use of owner with any reachable consuming break is conservatively rejected. No comprehensive heap/parent-loan finite-universe proof; Windows unverified.
+
+
+### 2026-12-15 — Remaining ownership work
+
+Generalized normal and continue backedge ownership is now verified. Conditional availability is not evidence of a live owner for source access; runtime flags govern cleanup. Generalized consuming calls across protected control-flow paths, complete heap/parent-loan finite-universe proof, physical ARM64 and Windows verification remain outstanding. The unavailable historical 344/346-test checkpoints were not recovered; the current verified inventory is 338 tests on the reconstructed sanitized lineage. Retain the 128-pass safeguard and version 0.4.47.

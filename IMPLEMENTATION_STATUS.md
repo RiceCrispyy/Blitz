@@ -660,3 +660,8 @@ and Windows verification.
 
 ### Loop break-edge ownership increment (2026-12-04)
 Verified break-edge Box ownership propagation: distinct break vs continue owner edges, runtime flag guarded cleanup, invalid post-loop reads rejected. 336/336 tests (119 lib, 164 inference, 22 native, 16 CLI, 7 differential, 8 remaining); release 0.4.47 passed.
+
+
+### 2026-12-15 — Generalized loop-backedge Box ownership
+
+From sanitized main `f7713ed`, normal and continue predecessors now feed the finite owner-header join, replay observes the joined state, and false-condition/break edges feed the exit. Conditional joins retain predecessor uncertainty; exact lexical owner slots and runtime initialized flags remain mandatory. All 338 distinct tests passed (336 recovered historical identities plus two new tests). Valid programs matched rustc in 27 program/iteration combinations, on both optimization modes and ARM64 VM/ELF; seven invalid programs were rejected by both compilers. Native ptrace verified 186 allocations/frees across 54 runs. Offline check and release build passed; version 0.4.47. See `verification_logs/loop_backedges/RESULTS.md`.

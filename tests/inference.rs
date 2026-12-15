@@ -524,7 +524,10 @@ fn owned_box_balanced_conditional_moves(){
     // Conditional drop on only one path is valid: runtime owner flags ensure
     // the other path frees at scope exit. Preserve the invalid-after-join tests.
     assert!(ir::compile_source("fn main()->i32{let a=Box::new(1);if true{drop(a);}else{}42}").is_ok());
-    for bad in ["let a=Box::new(1);if true{drop(a);}else{drop(a);}*a", "let mut a=Box::new(1);while true{if true{drop(a);}else{drop(a);}break;}42"]{assert!(ir::compile_source(&format!("fn main()->i32{{{bad}}}")).is_err(),"accepted {bad}");}
+    // Balanced loop-arm destruction followed by break is now supported.
+    // The original valid program is exercised with rustc and both native
+    // optimization modes in tests/loop_ownership.rs; retain a true negative.
+    for bad in ["let a=Box::new(1);if true{drop(a);}else{drop(a);}*a", "let mut a=Box::new(1);while true{if true{drop(a);}else{drop(a);}break;}*a"]{assert!(ir::compile_source(&format!("fn main()->i32{{{bad}}}")).is_err(),"accepted {bad}");}
 }
 
 #[test]

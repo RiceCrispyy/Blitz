@@ -560,3 +560,11 @@ and Windows verification.
 
 ### Loop break-edge ownership increment (2026-12-04)
 Next: generalize path-sensitive loop-exit ownership beyond conservative may-moved joins, consuming function calls on break and loop-header alternatives; retain 128-pass replay safeguard pending proof.
+
+
+### 2026-12-15 — Generalized loop-backedge ownership
+
+- [x] Integrate normal and continue owner alternatives into the existing loop-header domain; preserve false-condition and break exit ownership, lexical slot checks, initialized-owner flags and the 128-pass safeguard.
+- [x] Verify differential Rust behavior, invalid ownership paths, native resource cleanup and the recovered regression inventory (338/338 including two new tests).
+- [ ] Generalize consuming function-call transfers across protected loop/control-flow paths and verify caller/callee destruction obligations.
+- [ ] Extend ownership/loan stress cases and complete the remaining v0.4.48 release criteria.
