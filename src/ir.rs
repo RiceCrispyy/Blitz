@@ -450,6 +450,34 @@ struct ProvenanceDiagnosticTotals {
     facts: BTreeSet<(usize,Option<(String,bool)>,Option<usize>,bool)>,
     allocated_ssa: HashSet<usize>,
     allocation_events: usize,
+    // Largest canonical semantic-fact universe observed during replay. This
+    // is diagnostic only: it does not impose a bound or affect lowering.
+    max_join_identities: usize,
+    // Replay convergence telemetry. These counters are diagnostic only and
+    // deliberately do not alter the existing fixed safeguard or ownership
+    // decisions.
+    max_replay_passes: usize,
+    replay_limit_hits: usize,
+    // Monotonicity violations are diagnostic-only and never affect lowering.
+    join_identity_monotonicity_violations: usize,
+    join_identity_convergence_growth: usize,
+    // Largest per-pass increase in canonical join identities. Diagnostic only.
+    max_join_identity_growth: usize,
+    // Number of replay passes that added no canonical join identities.
+    // Diagnostic only; convergence still uses the existing `changed` flag.
+    zero_growth_replay_passes: usize,
+    // Number of replay passes that added at least one canonical join identity.
+    // Diagnostic only; this does not affect replay behavior.
+    growth_replay_passes: usize,
+    // Largest number of newly joined provenance facts in one replay pass.
+    // Diagnostic only; this does not affect replay behavior.
+    max_newly_joined_facts: usize,
+    // Largest live provenance binding set observed in one replay pass.
+    // Diagnostic only; this does not affect replay behavior.
+    max_live_bindings: usize,
+    // Largest distinct live provenance-fact set observed in one replay pass.
+    // Diagnostic only; this does not affect replay behavior.
+    max_live_facts: usize,
 }
 
 #[derive(Clone)]
@@ -990,10 +1018,20 @@ fn box_ownership_join(
                 let available=OwnershipState::exact(OwnerStatus::Available);
                 let moved=available.transfer(OwnerStatus::Available,OwnerStatus::Moved);
                 let state=if uncertain.contains(name) {
-                    // The physical slot remains present for guarded cleanup;
-                    // it is not evidence of definite source-level ownership.
+                    // An uncertainty marker records that this predecessor
+                    // still has a physical slot but may have consumed the
+                    // source-level owner on an inner conditional path. Keep
+                    // both alternatives even when a concrete slot is also
+                    // present; otherwise the live binding below would
+                    // incorrectly erase the Moved alternative.
                     available.join(&moved)
                 } else if boxes.get(name).is_some_and(Option::is_some) {
+                    // A concrete live binding represents a completed
+                    // reinitialization on this predecessor.  An uncertainty
+                    // marker may be retained for guarded cleanup while an
+                    // inner conditional is being replayed, but must not turn
+                    // this definite post-reinitialization state into a
+                    // maybe-moved state.
                     available
                 } else {
                     moved
@@ -1575,7 +1613,7 @@ impl Lowerer<'_> {
     fn same_box_layout(a:&Aggregate,b:&Aggregate)->bool{match(a,b){(Aggregate::Record(_,_,a),Aggregate::Record(_,_,b))=>a==b,(Aggregate::Array(a,_,sa),Aggregate::Array(b,_,sb))=>sa==sb&&a[0].1==b[0].1,_=>false}}
     fn owned_value(&mut self,e:&Expr,expected:Option<Type>)->Result<(usize,Type),String>{
         let (p,t)=match e {
-            Expr::Name(n)=>{if self.protected_boxes.contains(n){return Err("conditional move of outer Box unsupported".into());}let (p,_,_)=self.box_binding(n).ok_or("use of moved or non-owned value")?;self.check_borrow_access(p,true)?;let (p,t,_)=self.boxes.get_mut(n).and_then(Option::take).ok_or("use of moved or non-owned value")?;self.set_box_initialized(n,false);(p,t)},
+            Expr::Name(n)=>{let protected=self.protected_boxes.contains(n);if protected&&self.loops.is_empty(){return Err("conditional move of outer Box unsupported".into());}let (p,declared,_)=self.box_binding(n).ok_or("use of moved or non-owned value")?;if expected.is_some_and(|v|v!=declared){return Err("Box type mismatch".into());}self.check_borrow_access(p,true)?;let (p,t,_)=self.boxes.get_mut(n).and_then(Option::take).ok_or("use of moved or non-owned value")?;self.set_box_initialized(n,false);if protected{self.conditional_box_owners.insert(n.clone());}(p,t)},
             Expr::Call(n,args) if n=="$box_new"=>{if args.len()!=1{return Err("Box::new expects one value".into());}let (v,t)=self.contextual(&args[0],expected)?;if t==Type::Unit{return Err("Box requires non-unit scalar".into());}let p=self.heap_allocation_identity(e);self.operations.push(Op::HeapAlloc{id:p,size:None});self.operations.push(Op::HeapStore{pointer:p,value:v,ty:t});(p,t)},
             Expr::Call(n,args) if self.box_returns.contains_key(n)=>{let t=self.box_returns[n];let args=self.call_inputs(n,args)?;let p=self.assign();self.operations.push(Op::Call{id:Some(p),name:n.clone(),args});(p,t)},
             _=>return Err("expected owned Box value".into()),
@@ -1608,6 +1646,16 @@ impl Lowerer<'_> {
             for name in before.keys() {
                 match boxes.get(name) {
                     Some(Some(owner)) if self.box_slots.get(name)==Some(owner)=>{},
+                    // A nested conditional may leave a freshly reinitialized
+                    // owner carrying the branch-local value identity.  The
+                    // lexical slot is the ownership identity that survives
+                    // the join; accept only a concrete live value with the
+                    // same declared type and mutability, and let
+                    // `apply_box_ownership` restore that canonical slot.
+                    Some(Some(owner)) if self.box_slots.get(name)
+                        .is_some_and(|slot| slot.1==owner.1 && slot.2==owner.2)
+                        && !self.box_slots.iter().any(|(other,slot)|
+                            other!=name && slot.0==owner.0)=>{},
                     Some(None) if !uncertain.contains(name)=>{},
                     _=>return Err("control-flow Box ownership identities disagree".into()),
                 }
@@ -3037,7 +3085,11 @@ impl Lowerer<'_> {
                     let trace_provenance=self.diagnostics_enabled;
                     // Replay lowering from the same allocation state. Only the
                     // final stable pass contributes runtime instructions.
+                    let mut replay_passes=0usize;
+                    let mut previous_join_identity_count=None;
+                    let mut converged_join_identity_count=None;
                     for replay_pass in 0..128 {
+                    replay_passes=replay_pass+1;
                     let mut newly_joined_facts=0usize;
                     #[cfg(test)]
                     LOOP_REPLAY_PASSES.with(|passes|passes.set(passes.get()+1));
@@ -3145,6 +3197,45 @@ impl Lowerer<'_> {
                     }
                     self.variables=scope;self.aggregates=aggregates;
                     if !returns{self.operations.push(Op::Jump{label:start});}self.operations.push(Op::Label{label:end});
+                    let join_identity_count_after=self.join_loan_identities.0.borrow().len();
+                    if trace_provenance {
+                        let mut totals=self.diagnostic_totals.borrow_mut();
+                        totals.max_newly_joined_facts =
+                            totals.max_newly_joined_facts.max(newly_joined_facts);
+                        if let Some(previous)=previous_join_identity_count {
+                            if join_identity_count_after<previous {
+                                totals.join_identity_monotonicity_violations+=1;
+                                eprintln!("blitz provenance replay identity universe decreased: loop={start} pass={} previous={} current={}",
+                                    replay_pass+1,previous,join_identity_count_after);
+                            } else {
+                                let growth=join_identity_count_after.saturating_sub(previous);
+                                totals.max_join_identity_growth=totals.max_join_identity_growth.max(growth);
+                                if growth==0 {
+                                    totals.zero_growth_replay_passes+=1;
+                                } else {
+                                    totals.growth_replay_passes+=1;
+                                }
+                            }
+                        }
+                        previous_join_identity_count=Some(join_identity_count_after);
+                    }
+                    if trace_provenance {
+                        // Keep the maximum semantic identity count accurate
+                        // across the full bounded replay.  The detailed per-
+                        // pass sets remain capped below to keep diagnostics
+                        // readable, but the aggregate maximum must not depend
+                        // on whether convergence happened before pass 17.
+                        let mut totals=self.diagnostic_totals.borrow_mut();
+                        totals.max_join_identities=totals.max_join_identities.max(join_identity_count_after);
+                    }
+                    if trace_provenance {
+                        let mut live_facts=HashSet::new();
+                        for (key,(pointer,_,mutable,origin)) in &self.references {
+                            live_facts.insert((*origin,self.reborrows.get(key).cloned(),self.heap_field_loans.get(key).copied(),*mutable,*pointer));
+                        }
+                        let mut totals=self.diagnostic_totals.borrow_mut();
+                        totals.max_live_facts=totals.max_live_facts.max(live_facts.len());
+                    }
                     if trace_provenance && replay_pass<16 {
                         let mut storage=HashSet::new();
                         let mut pointers=HashSet::new();
@@ -3155,22 +3246,57 @@ impl Lowerer<'_> {
                             facts.insert((*origin,self.reborrows.get(key).cloned(),self.heap_field_loans.get(key).copied(),*mutable));
                         }
                         let mut totals=self.diagnostic_totals.borrow_mut();
+                        totals.max_live_bindings=totals.max_live_bindings.max(self.references.len());
                         totals.storage.extend(storage.iter().copied());
                         totals.reference.extend(pointers.iter().copied());
                         totals.parent.extend(self.reborrows.iter().map(|(child,(parent,mutable))|
                             (child.clone(),parent.clone(),*mutable)));
                         totals.facts.extend(facts.iter().cloned());
-                        eprintln!("blitz provenance loop={start} pass={} storage={} reference={} parent={} join={} facts={} new_facts={newly_joined_facts} cumulative_storage={} cumulative_reference={} cumulative_parent={} cumulative_join={} cumulative_facts={} cumulative_ssa={} allocation_events={}",
+                        eprintln!("blitz provenance loop={start} pass={} storage={} reference={} parent={} join={} facts={} new_facts={newly_joined_facts} cumulative_storage={} cumulative_reference={} cumulative_parent={} cumulative_join={} cumulative_facts={} cumulative_ssa={} allocation_events={} max_join_identities={}",
                             replay_pass+1,storage.len(),pointers.len(),self.reborrows.len(),
-                            self.join_loan_identities.0.borrow().len(),facts.len(),
+                            join_identity_count_after,facts.len(),
                             totals.storage.len(),totals.reference.len(),totals.parent.len(),
-                            self.join_loan_identities.0.borrow().len(),totals.facts.len(),
-                            totals.allocated_ssa.len(),totals.allocation_events);
+                            join_identity_count_after,totals.facts.len(),
+                            totals.allocated_ssa.len(),totals.allocation_events,totals.max_join_identities);
+                    } else if trace_provenance {
+                        let mut totals=self.diagnostic_totals.borrow_mut();
+                        totals.max_live_bindings=totals.max_live_bindings.max(self.references.len());
                     }
-                    if !changed {converged=true;break;}
+                    if !changed {
+                        converged=true;
+                        converged_join_identity_count=Some(join_identity_count_after);
+                        break;
+                    }
                     header=next_header;
                     }
-                    if !converged{return Err("loop reference metadata did not converge".into());}
+                    if trace_provenance {
+                        if let Some(converged_count)=converged_join_identity_count {
+                            let current=self.join_loan_identities.0.borrow().len();
+                            if current>converged_count {
+                                let mut totals=self.diagnostic_totals.borrow_mut();
+                                totals.join_identity_convergence_growth+=1;
+                                    eprintln!("blitz provenance replay identity universe grew after convergence: converged={} current={}",
+                                    converged_count,current);
+                            }
+                        }
+                    }
+                    if trace_provenance {
+                        let mut totals=self.diagnostic_totals.borrow_mut();
+                        totals.max_replay_passes=totals.max_replay_passes.max(replay_passes);
+                        if !converged {totals.replay_limit_hits+=1;}
+                        eprintln!("blitz provenance replay passes={} converged={converged} max_join_identities={} max_join_identity_growth={} max_newly_joined_facts={} max_live_bindings={} max_live_facts={} zero_growth_passes={} growth_passes={} limit_hits={} monotonicity_violations={} convergence_growth={}",
+                            replay_passes,totals.max_join_identities,
+                            totals.max_join_identity_growth,
+                            totals.max_newly_joined_facts,
+                            totals.max_live_bindings,
+                            totals.max_live_facts,
+                            totals.zero_growth_replay_passes,
+                            totals.growth_replay_passes,
+                            totals.replay_limit_hits,
+                            totals.join_identity_monotonicity_violations,
+                            totals.join_identity_convergence_growth);
+                    }
+                    if !converged{return Err("loop reference metadata did not converge after 128 replay passes".into());}
                 }
                 Stmt::Break|Stmt::Continue=>{let (start,end,keep)=self.loops.last().cloned().ok_or("break or continue outside loop")?;
                     let is_break=matches!(stmt,Stmt::Break);

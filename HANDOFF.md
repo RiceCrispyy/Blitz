@@ -650,3 +650,242 @@ Loop-exit break-edge ownership: added explicit owner snapshots on break/continue
 ### 2026-12-15 — Verified ownership continuation
 
 Continue from the sanitized main lineage and the verified generalized normal/continue backedge implementation. Baseline `f7713ed` rejected the new valid continue regression; corrected source passed all 338 tests, including the 336 historical test identities. Native cleanup, rustc differential checks, offline check and optimized release passed. Keep version 0.4.47 and the 128-pass safeguard. Next target: consuming function-call ownership in protected loop/control-flow paths, with caller and callee cleanup verification. See `verification_logs/loop_backedges/RESULTS.md` for reproduction and limitations.
+
+## 2026-12-15 — Verified loop function-call Box ownership
+
+Outer `Box` bindings may now be consumed as arguments to an ownership-taking
+function call from within a loop, provided the binding is restored before the
+path reaches the next loop iteration or exits through `continue`/`break`.
+Caller ownership state and callee destruction are propagated together;
+use-after-consume remains rejected. Focused normal, `continue`, `break`,
+repeated-iteration, and negative-use regressions pass, along with offline Cargo
+checking.
+
+This is a scoped interprocedural transfer increment, not generalized ownership
+summary inference: paths that leave an outer owner consumed, dynamic heap
+ownership, arbitrary conditional-expression transfers, and Windows runtime
+verification remain outstanding. Keep the finite ownership-state join and
+128-pass safeguard; do not claim complete Rust ownership/NLL analysis.
+
+## Next bounded milestone — conditional consuming calls across loop edges
+
+Extend the verified loop call-transfer path to a simple conditional call. An
+outer `Box` may be passed to an ownership-taking callee from one or both arms
+of a conditional in a loop, provided every reachable normal, `continue`,
+`break`, and zero-iteration edge restores the caller binding before that edge.
+The caller's ownership state and the callee's destruction result must agree;
+otherwise compilation remains rejected.
+
+Acceptance requires positive debug/optimized Linux x86-64 and rustc-differential
+coverage for one-arm, both-arm, restored, `continue`, `break`, and
+zero/one/multiple-iteration cases; negative coverage for use-after-consume,
+missing restoration, slot disagreement, and mismatched callee ownership; and
+focused tests, offline checking, and native allocation/free accounting.
+
+Limitations: do not generalize interprocedural summaries, dynamic heap
+identity, Rust NLL, Windows runtime support, or arbitrary nested conditional
+transfers. Unsupported nested joins remain conservatively rejected.
+
+## 2026-12-15 — Nested conditional ownership status
+
+Concrete, type- and mutability-compatible `Box` values reinitialized on every
+reachable nested branch are canonicalized to the lexical owner slot. This
+supports nested conditional consumption inside loops when every normal,
+`continue`, `break`, and exit edge restores the owner. Verified coverage
+includes balanced branches, repeated iterations, zero-iteration entry, loop
+control edges, and rejection of missing restoration or use after consumption.
+
+Still unsupported: an unrestored consuming arm, mismatched caller/callee slots
+or ownership summaries, dynamic heap ownership, arbitrary conditional
+transfers, complete interprocedural/NLL analysis, and Windows runtime
+verification. The finite ownership join and 128-pass safeguard remain.
+
+Next acceptance gate: one- and two-arm consuming calls guarded by a simple
+conditional, with positive debug/optimized and rustc-differential coverage
+across normal exit, `continue`, `break`, and zero/one/multiple iterations;
+negative mismatch, missing-restoration, and use-after-consume cases; offline
+checking; and exactly-once allocation/free accounting.
+
+## Current verified boundary and provenance milestone
+
+Verified ownership currently includes lexical `Box` slots, type/mutability
+checked consumption, guarded destruction, loop-entry/backedge ownership,
+normal/`continue`/`break` edge transfer, ownership-taking calls, and nested
+conditional reinitialization when every reachable edge restores the owner.
+Branch-local identities are accepted only when they canonicalize to the
+matching lexical owner; cross-owner convergence remains rejected. The finite
+ownership-state join and fail-closed 128-pass replay safeguard remain active.
+
+The unsupported nested cleanup boundary is a conditional consuming call whose
+arms or nested control-flow joins leave different caller ownership states,
+especially when only one nested branch restores an outer owner before
+`break`, `continue`, loop exit, or scope cleanup. Such cases must remain
+rejected: cleanup must not be inferred from a possibly consumed owner, and no
+relaxation is valid without caller/callee destruction agreement and
+exactly-once free evidence.
+
+Next provenance milestone: establish a finite, preallocated semantic fact
+universe for each function and loop before replay. Reserve and canonicalize
+all permitted storage origins, parent-loan relations, projected byte offsets,
+and program-point identities; reject any replay-generated fact outside that
+universe. Replace the arbitrary 128-pass success condition with fixed-point
+convergence over this finite domain, retaining the cap only as a defensive
+assertion. Acceptance requires monotone transfer checks, nested-loop
+backedge/exit cases with repeated conditional reborrows and projected parent
+offsets, and debug/optimized rustc-differential regressions proving that
+origin-specific correlations and cleanup guards are preserved.
+
+### Monotonic identity invariant for replacing the 128-pass safeguard
+
+For each function and loop component, the canonical semantic identity set is
+append-only during replay: `I_n ⊆ I_(n+1)`. Once a pass reaches a fixed point,
+later replay passes must have the same identity and fact sets. Replay may only
+canonicalize requests into the preallocated universe `U`; it may not allocate,
+remove, rename, or cross-associate semantic origin/parent/offset identities.
+
+Replace the 128-pass safeguard only after `U` is fixed before replay, every
+transfer is monotone and inflationary, each loop reaches its first unchanged
+fixed point within `|U| + 1` passes, and the final observations show zero
+identity and fact growth. Out-of-domain identities, non-monotone transfer,
+post-convergence growth, or failure to meet the bound must reject before code
+generation.
+## Next finite-provenance acceptance gate — measurable replay convergence
+
+The next gate is accepted only when provenance replay is bounded by a
+preallocated semantic universe, rather than merely surviving the current
+128-pass guard. For each function, including every nested loop, report the
+universe size `U` before replay and canonical identity count after each pass.
+
+Acceptance requires:
+
+- Every origin, parent-loan edge, projected offset, and program-point identity
+  is in `U`, or causes deterministic fail-closed rejection. Replay may not
+  enlarge `U`.
+- Each loop component reaches its first unchanged fixed point within `U + 1`
+  passes and before pass 128. The final pass reports zero new identities and
+  zero fact growth; traces record `U`, pass count, and per-pass growth.
+- A nested-loop corpus has an outer and inner loop, conditional reborrows,
+  projected parent offsets, normal exit, `continue`, `break`, and an outer
+  backedge. Debug/optimized lowering and predecessor-order variation produce
+  identical canonical identity sets and correlations.
+- Origin/parent/offset tuples are checked individually so joins cannot flatten
+  or cross-associate provenance alternatives.
+- Out-of-domain facts, non-monotone transfers, post-fixed-point growth, and
+  pass-128 exhaustion fail deterministically with loop/program-point and count
+  diagnostics, emitting no executable output or partial cleanup.
+- Existing ownership and cleanup regressions remain passing; this gate does
+  not relax conditional consuming-call or dynamic-heap rejection boundaries.
+
+Required evidence is offline checking, focused nested-loop tests,
+optimized/unoptimized rustc differential results, `git diff --check`, and
+replay traces containing `U`, pass count, identity growth, fixed-point status,
+and failure reason. No release promotion follows from diagnostics alone.
+
+### Staged implementation sequence and invariants
+
+1. **Inventory:** before replay, enumerate the complete per-function universe
+   `U = (O, P, X, Q)` of origins, parent-loan edges, projected byte ranges,
+   and program points. Replay may not allocate semantic identities.
+2. **Canonical transfer:** every transfer maps facts in `U` to facts in `U`.
+   Preserve `(origin, parent, offset)` as one correlated tuple; reject malformed,
+   mismatched, or out-of-universe tuples before joins.
+3. **Lattice checks:** assert subset ordering, idempotent joins, inflationary
+   transfers, monotonicity, and zero growth after a fixed point. Removal,
+   cross-owner merging, or post-fixed-point growth is a hard failure.
+4. **Convergence:** iterate each loop component to the first unchanged state;
+   require convergence by `|U| + 1` passes. Retain pass 128 only as a
+   defensive assertion, never as successful convergence.
+5. **Acceptance corpus:** cover nested loops, conditional reborrows, projected
+   offsets, normal/`continue`/`break`, zero iterations, repeated backedges,
+   and predecessor-order permutations in debug, optimized, and rustc runs.
+
+Any invariant failure reports function, loop, program point, universe size,
+pass, and offending tuple, then rejects before code generation with no partial
+executable or cleanup plan. This does not broaden ownership, dynamic-heap,
+interprocedural, NLL, Windows, or ABI support.
+
+### Current implementation boundary
+
+Opt-in `BLITZ_PROVENANCE_DIAGNOSTICS` telemetry and nested-loop regressions now
+cover replay-pass counts, join-identity maxima, limit hits, and observed
+monotonicity/convergence behavior. These checks are diagnostic only: replay
+still uses the existing 128-pass fail-closed guard, and a complete preallocated
+finite universe has not yet been implemented or proven.
+
+### Documentation review checkpoint — next milestone
+
+The current source confirms first-unchanged loop stopping and opt-in replay
+telemetry, while still using `for replay_pass in 0..128`. Identity tables can
+therefore grow during lowering rather than being checked against a pre-replay
+universe. Next, precompute and validate `U` (origins, parent loans, offsets,
+and program points), then prove the `|U| + 1` bound with nested-loop traces.
+Until that evidence exists, retain the defensive 128-pass rejection and the
+current conservative ownership and cleanup boundaries.
+
+### Documentation review — current validation boundary
+
+The current source provides opt-in `BLITZ_PROVENANCE_DIAGNOSTICS` telemetry
+and first-unchanged replay stopping, while retaining the fail-closed `0..128`
+guard. Focused nested-loop tests cover telemetry, stable replay identities, and
+projected-loan/ownership regressions; they do not prove a preallocated finite
+`U`. The next milestone is canonical pre-replay enumeration of origins,
+parent-loan edges, projected offsets, and program points, with out-of-domain
+rejection and an enforced `|U| + 1` bound.
+### Finite-provenance milestone — current evidence
+
+`src/ir.rs` currently provides opt-in replay telemetry, first-unchanged
+stopping, and the defensive `0..128` replay bound. `tests/inference.rs`
+exercises nested-loop replay stability and projected-loan ownership joins.
+The next implementation slice remains pre-replay enumeration of canonical
+origins, parent-loan edges, projected offsets, and program points, followed by
+out-of-domain rejection and an enforced `|U| + 1` convergence bound. Current
+validation is limited to offline Cargo checking, focused regressions, and
+`git diff --check`; these results do not establish the finite-universe gate.
+
+### Current handoff validation note
+
+Recent parallel changes remain diagnostics-only or regression-test additions.
+`cargo check --locked --offline`, focused nested-loop/provenance tests, and
+`git diff --check` pass. The finite preallocated `U`, out-of-domain rejection,
+and enforced `|U| + 1` convergence bound remain unimplemented; retain the
+128-pass fail-closed guard and do not treat this checkpoint as release-ready.
+
+### GitHub upload boundary — finite-provenance milestone
+
+The repository has a configured `origin` at `RiceCrispyy/Blitz`, but this
+working-tree checkpoint has not been uploaded. Current evidence covers opt-in
+replay growth/convergence telemetry and nested-loop projected-loan/ownership
+regressions. The implementation still uses the defensive `0..128` replay
+bound; it does not yet freeze a complete `U`, reject every out-of-domain fact,
+or enforce `|U| + 1` convergence.
+
+Before upload, implement and validate that finite-universe gate, rerun the
+offline check and focused/full regression evidence, inspect the final diff,
+and record verification artifacts. Only then should the milestone be committed
+and pushed to `origin`; no release promotion is implied by this checkpoint.
+
+### Current blocker-resolution phase — upload is blocked
+
+The working tree is in blocker resolution, not milestone packaging. The latest
+validation review identified three issues that must be resolved before any
+commit or GitHub upload: `loop_entry_box_conditional_replacement_x86` accepts
+an invalid use-after-move; `nested_loop_projected_borrow_box_transfer_continue_break_x86`
+has an incorrect expected result (`62` is produced by both Blitz and rustc,
+not `63`); and
+`ir::loop_loan_edge_tests::conditional_box_ownership_status_preserves_moved_alternative`
+loses the expected `Moved` alternative. Do not weaken these checks or describe
+the branch as release-ready while they remain unresolved.
+
+### Exact validation gate before GitHub upload
+
+Upload is permitted only after all three blockers are fixed or the test
+expectation is corrected with evidence, and the following gate passes from a
+cleanly reviewed diff: `cargo check --locked --offline`; the complete library,
+integration, and inference suites (including `casts`, `cli`, `compound`,
+`differential`, `graph`, `inference`, `ir`, and `native`) with zero failures;
+`cargo build --release --locked --offline`; the resulting binary version check;
+optimized/unoptimized rustc differential checks for the affected regressions;
+and `git diff --check`. Record the commands and results in verification
+artifacts, inspect the final diff, then create the milestone commit and push it
+to `origin`. A failed test, missing artifact, or unresolved blocker means no
+GitHub upload.

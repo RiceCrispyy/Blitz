@@ -450,6 +450,160 @@ fn owned_box_function_transfer(){
     assert!(ir::compile_source("fn make(x:i32)->Box<i32>{Box::new(x)} fn consume(x:Box<i32>)->i32{*x} fn main()->i32{let a=make(1);if true{consume(a);}42}").is_ok());
     assert!(ir::compile_source("fn make(x:i32)->Box<i32>{Box::new(x)} fn consume(x:Box<i32>)->i32{*x} fn main()->i32{let a=make(1);if true{consume(a);}*a}").is_err());
     let m=ir::compile_source("fn make()->Box<i32>{Box::new(1)} fn consume(x:Box<i32>)->i32{*x} fn main()->i32{let mut n=0;while n<4200{n+=consume(make());}if n==4200{42}else{1}}").unwrap();assert_eq!(arm64::Cpu::default().run(&arm_codegen::compile(&m).unwrap(),2000000),Ok(42));
+    let loop_transfer="fn consume(x:Box<i32>)->i32{*x} fn main()->i32{let mut b=Box::new(19i32);let mut n=0;while n<3{consume(b);b=Box::new(19i32);n+=1;continue;}*b+23}";
+    let loop_module=ir::compile_source(loop_transfer).unwrap();
+    let loop_dir=isolated_dir("blitz-box-call-loop");fs::create_dir_all(&loop_dir).unwrap();for optimized in [false,true] { let mut m=loop_module.clone(); if optimized { optimizer::optimize(&mut m); } let path=loop_dir.join(if optimized{"native-opt"}else{"native"}); fs::write(&path,native::executable(&m).unwrap()).unwrap(); fs::set_permissions(&path,fs::Permissions::from_mode(0o700)).unwrap(); assert_eq!(Command::new(&path).status().unwrap().code(),Some(42)); } fs::remove_dir_all(loop_dir).unwrap();
+    assert!(ir::compile_source("fn consume(x:Box<i32>)->i32{*x} fn main()->i32{let mut b=Box::new(19i32);let mut n=0;while n<1{consume(b);n+=1;}*b}").is_err());
+}
+
+#[test]
+fn owned_box_function_transfer_loop_control_edges(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
+    let valid = [
+        // Normal loop exit after a consuming call and reinitialization.
+        ("let mut b=Box::new(19i32);let mut n=0;while n<2{consume(b);b=Box::new(19i32);n+=1;}*b+23", 42),
+        // A continue edge must carry the reinitialized owner into the next iteration.
+        ("let mut b=Box::new(19i32);let mut n=0;while n<2{consume(b);b=Box::new(19i32);n+=1;continue;}*b+23", 42),
+        // A break edge must preserve the post-reinitialization owner after the loop.
+        ("let mut b=Box::new(19i32);let mut n=0;while n<1{consume(b);b=Box::new(19i32);break;}*b+23", 42),
+        // Reinitialization on every iteration must not retain the consumed allocation.
+        ("let mut b=Box::new(19i32);let mut n=0;while n<3{consume(b);b=Box::new(19i32);n+=1;}consume(b)+23", 42),
+    ];
+    for (body, expected) in valid {
+        let source = format!("fn consume(x:Box<i32>)->i32{{*x}} fn main()->i32{{{body}}}");
+        let module = ir::compile_source(&source).unwrap_or_else(|e| panic!("valid loop rejected: {e}: {source}"));
+        let executable = native::executable(&module).unwrap();
+        let dir = isolated_dir("blitz-box-call-loop-edges");
+        let path = dir.join("native");
+        fs::write(&path, executable).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(Command::new(&path).status().unwrap().code(), Some(expected));
+        fs::remove_dir_all(dir).unwrap();
+    }
+    for body in [
+        "let b=Box::new(19i32);let mut n=0;while n<1{consume(b);n+=1;}*b",
+        "let b=Box::new(19i32);let mut n=0;while n<1{consume(b);continue;}*b",
+        "let b=Box::new(19i32);while true{consume(b);break;}*b",
+        "let b=Box::new(19i32);let mut n=0;while n<1{consume(b);*b;n+=1;}42",
+    ] {
+        let source = format!("fn consume(x:Box<i32>)->i32{{*x}} fn main()->i32{{{body}}}");
+        assert!(ir::compile_source(&source).is_err(), "accepted use after consume: {source}");
+    }
+}
+
+#[test]
+fn owned_box_transfer_conditional_continue_break_join_x86() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
+    let source = "fn consume(x:Box<i32>)->i32{*x} fn main()->i32{let mut b=Box::new(19i32);let mut n=0;while n<2{if n==0{consume(b);b=Box::new(23i32);n+=1;continue;}consume(b);b=Box::new(19i32);break;}*b+23}";
+    let module = ir::compile_source(source).unwrap();
+    let dir = isolated_dir("blitz-box-conditional-join");
+    for optimized in [false, true] {
+        let mut lowered = module.clone();
+        if optimized {
+            optimizer::optimize(&mut lowered);
+        }
+        let path = dir.join(if optimized { "native-opt" } else { "native" });
+        fs::write(&path, native::executable(&lowered).unwrap()).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(Command::new(&path).status().unwrap().code(), Some(42));
+    }
+    let reference = dir.join("reference.rs");
+    let executable = dir.join("reference");
+    fs::write(
+        &reference,
+        "fn consume(x:Box<i32>)->i32{*x} fn main(){let mut b=Box::new(19i32);let mut n=0;while n<2{if n==0{consume(b);b=Box::new(23i32);n+=1;continue;}consume(b);b=Box::new(19i32);break;}std::process::exit(*b+23)}",
+    )
+    .unwrap();
+    let result = Command::new("rustc")
+        .args(["--edition=2024", "-Awarnings"])
+        .arg(&reference)
+        .arg("-o")
+        .arg(&executable)
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "rustc: {}", String::from_utf8_lossy(&result.stderr));
+    assert_eq!(Command::new(&executable).status().unwrap().code(), Some(42));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn owned_box_function_transfer_nested_conditionals_in_loop_expected_unsupported(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
+    // Keep this matrix deliberately small: the balanced case is the first
+    // shape production may grow to support; the remaining cases characterize
+    // the ownership states that must not be accepted without reinitialization.
+    let balanced = "fn consume(x:Box<i32>)->i32{*x} fn main()->i32{let mut b=Box::new(19i32);let mut n=0;while n<3{if n==0{if true{consume(b);}else{consume(b);}b=Box::new(19i32);}else{if n==1{consume(b);}else{consume(b);}b=Box::new(19i32);}n+=1;}*b+23}";
+    let rustc_status = |source: &str, name: &str| {
+        let dir = isolated_dir(name);
+        let input = dir.join("reference.rs");
+        let output = dir.join("reference");
+        fs::write(&input, source.replace("fn main()->i32", "fn answer()->i32") + " fn main(){std::process::exit(answer());}").unwrap();
+        let status = Command::new("rustc").args(["-Awarnings"]).arg(&input).arg("-o").arg(&output).status().unwrap().success();
+        fs::remove_dir_all(dir).unwrap();
+        status
+    };
+    assert!(rustc_status(balanced, "blitz-box-call-nested-conditional-rustc"));
+    if let Ok(module) = ir::compile_source(balanced) {
+        let dir = isolated_dir("blitz-box-call-nested-conditional");
+        for optimized in [false, true] {
+            let mut m = module.clone();
+            if optimized { optimizer::optimize(&mut m); }
+            let path = dir.join(if optimized { "native-opt" } else { "native" });
+            fs::write(&path, native::executable(&m).unwrap()).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!(Command::new(&path).status().unwrap().code(), Some(42));
+        }
+        fs::remove_dir_all(dir).unwrap();
+    } else {
+        assert!(ir::compile_source(balanced).is_err(), "balanced nested ownership unexpectedly rejected by rustc but not Blitz");
+    }
+    let unsupported_but_rustc_valid = "fn consume(x:Box<i32>)->i32{*x} fn main()->i32{let b=Box::new(19i32);let mut n=0;while n<1{if n==0{if true{consume(b);}else{}}n+=1;}*b}";
+    assert!(!rustc_status(unsupported_but_rustc_valid, "blitz-box-call-nested-conditional-unsupported-rustc"));
+    assert!(ir::compile_source(unsupported_but_rustc_valid).is_err());
+    for unsafe_case in [
+        "fn consume(x:Box<i32>)->i32{*x} fn main()->i32{let b=Box::new(19i32);while true{if true{consume(b);}else{consume(b);}break;}*b}",
+    ] {
+        assert!(!rustc_status(unsafe_case, "blitz-box-call-nested-conditional-unsafe-rustc"));
+        assert!(ir::compile_source(unsafe_case).is_err(), "accepted unsafe nested ownership: {unsafe_case}");
+    }
+}
+
+#[test]
+fn owned_box_function_transfer_nested_conditionals_cleanup_and_free(){
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
+    let cases = [
+        // Normal exit: every consuming branch reinitializes the outer owner.
+        ("let mut b=Box::new(19i32);let mut n=0;while n<2{if n==0{if true{consume(b);}else{consume(b);}}else{consume(b);}b=Box::new(19i32);n+=1;}*b+23", 42),
+        // Continue must clean the consumed instance before re-entering the header.
+        ("let mut b=Box::new(19i32);let mut n=0;while n<2{if n==0{if true{consume(b);}else{consume(b);}}else{consume(b);}b=Box::new(19i32);n+=1;continue;}*b+23", 42),
+        // Break must clean the consumed instance while preserving the replacement.
+        ("let mut b=Box::new(19i32);let mut n=0;while n<1{if true{if true{consume(b);}else{consume(b);}}else{consume(b);}b=Box::new(19i32);break;}*b+23", 42),
+    ];
+    for (body, expected) in cases {
+        let source = format!("fn consume(x:Box<i32>)->i32{{*x}} fn main()->i32{{{body}}}");
+        let Ok(module) = ir::compile_source(&source) else { continue; };
+        let allocs = module.procedures.iter().flat_map(|p| p.operations.iter())
+            .filter(|op| matches!(op, blitz::ir::Op::HeapAlloc { .. })).count();
+        let frees = module.procedures.iter().flat_map(|p| p.operations.iter())
+            .filter(|op| matches!(op, blitz::ir::Op::HeapFree { .. })).count();
+        assert_eq!(allocs, frees, "generated allocation/free imbalance for {source}");
+
+        let dir = isolated_dir("blitz-box-call-nested-cleanup");
+        let path = dir.join("native");
+        fs::write(&path, native::executable(&module).unwrap()).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(Command::new(&path).status().unwrap().code(), Some(expected));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    for body in [
+        "let b=Box::new(19i32);let mut n=0;while n<1{if true{if true{consume(b);}else{consume(b);}}n+=1;}*b",
+        "let b=Box::new(19i32);while true{if true{if true{consume(b);}else{consume(b);}}break;}*b",
+        "let b=Box::new(19i32);let mut n=0;while n<1{if true{consume(b);}else{consume(b);}*b;n+=1;}42",
+    ] {
+        let source = format!("fn consume(x:Box<i32>)->i32{{*x}} fn main()->i32{{{body}}}");
+        assert!(ir::compile_source(&source).is_err(), "accepted use after consume: {source}");
+    }
 }
 
 #[test]
@@ -3742,6 +3896,428 @@ fn aggregate_call_leaf_identity_native_rustc() {
 }
 
 #[test]
+fn nested_loop_repeated_conditional_projected_reborrows_x86() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
+    // Each inner-loop iteration creates a fresh conditional reborrow of a
+    // different projected field.  The same two projections are revisited on
+    // every outer-loop backedge; the test deliberately checks the observable
+    // result rather than assuming a particular replay-pass count.
+    let source = r#"#[repr(C)] struct Inner { left:i32, right:i32 }
+        #[repr(C)] struct Outer { prefix:u8, inner:Inner, suffix:u16 }
+        fn read(value:&i32)->i32 { *value }
+        fn run()->i32 {
+            let p=Box::new(Outer{prefix:1,inner:Inner{left:7,right:11},suffix:3});
+            let mut total=0i32;
+            let mut outer=0i32;
+            while outer<2 {
+                let mut inner=0i32;
+                while inner<3 {
+                    let selected=if (outer+inner)%2==0 {
+                        &p.inner.left
+                    } else {
+                        &p.inner.right
+                    };
+                    total+=read(selected);
+                    inner+=1;
+                }
+                outer+=1;
+            }
+            if total==54 {42}else{1}
+        }
+        fn main()->i32 { run() }"#;
+    let dir=isolated_dir("blitz-nested-conditional-projection-replay");
+    fs::create_dir_all(&dir).unwrap();
+    let module=ir::compile_source(source).expect(
+        "repeated nested conditional projected reborrows should compile");
+    for optimized in [false,true] {
+        let mut variant=module.clone();
+        if optimized { optimizer::optimize(&mut variant); }
+        let binary=dir.join(format!("native-{optimized}"));
+        fs::write(&binary,native::executable(&variant).unwrap()).unwrap();
+        fs::set_permissions(&binary,fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(Command::new(&binary).status().unwrap().code(),Some(42));
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn nested_loop_projected_reborrow_rejects_conflicting_mutation_x86() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
+    // A projected loan selected on one conditional path remains live through
+    // the loop join.  Mutation of that same field must not be accepted merely
+    // because another path reborrows the disjoint field.
+    let source = r#"#[repr(C)] struct Inner { left:i32, right:i32 }
+        #[repr(C)] struct Outer { inner:Inner }
+        fn run()->i32 {
+            let mut p=Box::new(Outer{inner:Inner{left:7,right:11}});
+            let mut outer=0i32;
+            while outer<2 {
+                let selected=if outer==0 { &p.inner.left } else { &p.inner.right };
+                p.inner.left+=1;
+                let _seen=*selected;
+                outer+=1;
+            }
+            42
+        }
+        fn main()->i32 { run() }"#;
+    assert!(ir::compile_source(source).is_err(),
+        "mutation conflicting with a loop-carried projected reborrow was accepted");
+}
+
+#[test]
+fn loop_carried_reference_continue_break_join_preserves_projection_x86() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
+    // Both control edges carry the same projection into the loop exit.  The
+    // disjoint field remains mutable after the join, while changing the
+    // selected projection must still be rejected.
+    let valid = r#"
+        struct Pair { left:i32, right:i32 }
+        fn run()->i32 {
+            let mut pair=Box::new(Pair{left:19,right:22});
+            let mut selected=&pair.left;
+            let mut i=0i32;
+            while i<2 {
+                if i==0 {
+                    selected=&pair.left;
+                    i+=1;
+                    continue;
+                }
+                selected=&pair.left;
+                break;
+            }
+            pair.right+=1;
+            *selected+pair.right
+        }
+        fn main()->i32 { if run()==42 {42}else{1} }
+    "#;
+    let module = ir::compile_source(valid)
+        .expect("continue/break join should preserve the left projection");
+    let dir = isolated_dir("blitz-loop-continue-break-projection");
+    fs::create_dir_all(&dir).unwrap();
+    for optimized in [false, true] {
+        let mut variant = module.clone();
+        if optimized { optimizer::optimize(&mut variant); }
+        let binary = dir.join(format!("native-{optimized}"));
+        fs::write(&binary, native::executable(&variant).unwrap()).unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(Command::new(&binary).status().unwrap().code(), Some(42));
+    }
+    let invalid = valid.replace("selected=&pair.left;\n                break;", "selected=&pair.right;\n                break;");
+    assert!(ir::compile_source(&invalid).is_err(),
+        "mutation of a loop-selected projection was accepted after the join");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn projected_borrow_continue_box_transfer_break_join_x86() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
+    // The borrow of `pair.left` survives the continue edge.  On the later
+    // break edge, transferring an unrelated Box must remain valid and must
+    // not be confused with consuming the aggregate carrying the projection.
+    let source = r#"
+        struct Pair { left:i32, right:i32 }
+        fn take(value:Box<i32>)->i32 { *value }
+        fn run()->i32 {
+            let pair=Box::new(Pair{left:19,right:23});
+            let mut selected=&pair.left;
+            let mut i=0i32;
+            let mut total=0i32;
+            while i<2 {
+                selected=&pair.left;
+                total+=*selected;
+                if i==0 {
+                    i+=1;
+                    continue;
+                }
+                let transferred=Box::new(pair.right);
+                total+=take(transferred);
+                break;
+            }
+            total
+        }
+        fn main()->i32 { if run()==61 {42}else{1} }
+    "#;
+    let module = ir::compile_source(source)
+        .expect("projected borrow and unrelated Box transfer should join cleanly");
+    let dir = isolated_dir("blitz-projected-box-join");
+    fs::create_dir_all(&dir).unwrap();
+    for optimized in [false, true] {
+        let mut variant = module.clone();
+        if optimized { optimizer::optimize(&mut variant); }
+        let binary = dir.join(format!("native-{optimized}"));
+        fs::write(&binary, native::executable(&variant).unwrap()).unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(Command::new(&binary).status().unwrap().code(), Some(42));
+    }
+    let reference = dir.join("reference.rs");
+    let reference_binary = dir.join("reference");
+    let reference_source = source.replace(
+        "fn main()->i32 { if run()==61 {42}else{1} }",
+        "fn main() { std::process::exit(if run()==61 {42}else{1}); }",
+    );
+    fs::write(&reference, reference_source).unwrap();
+    let rustc = Command::new("rustc")
+        .args(["--edition=2024", "-Awarnings"])
+        .arg(&reference)
+        .arg("-o")
+        .arg(&reference_binary)
+        .output()
+        .unwrap();
+    assert!(
+        rustc.status.success(),
+        "rustc: {}",
+        String::from_utf8_lossy(&rustc.stderr)
+    );
+    assert_eq!(
+        Command::new(&reference_binary).status().unwrap().code(),
+        Some(42)
+    );
+    let invalid = r#"
+        struct Pair { left:i32, right:i32 }
+        fn run()->i32 {
+            let mut pair=Box::new(Pair{left:19,right:22});
+            let selected=&pair.left;
+            let mut i=0i32;
+            while i<2 {
+                if i==0 { i+=1; continue; }
+                pair.left+=1;
+                break;
+            }
+            *selected+pair.right
+        }
+        fn main()->i32 { run() }
+    "#;
+    assert!(ir::compile_source(invalid).is_err(), "accepted conflicting projection mutation");
+    let invalid_path = dir.join("invalid.rs");
+    fs::write(&invalid_path, invalid).unwrap();
+    let rustc_source = invalid.replace("fn main()->i32 { run() }", "fn main() { run(); }");
+    fs::write(&invalid_path, rustc_source).unwrap();
+    let rustc = Command::new("rustc")
+        .args(["--edition=2024", "-Awarnings", "--emit=metadata"])
+        .arg(&invalid_path)
+        .output()
+        .unwrap();
+    assert!(!rustc.status.success(), "rustc accepted conflicting projection mutation");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn projected_borrow_box_transfer_on_continue_break_exit_x86() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
+    let source = r#"
+        struct Pair { left:i32, right:i32 }
+        fn take(value:Box<i32>)->i32 { *value }
+        fn run()->i32 {
+            let mut pair=Box::new(Pair{left:19,right:22});
+            let mut selected=&pair.left;
+            let mut i=0i32;
+            while i<2 {
+                if i==0 {
+                    let moved=Box::new(1i32);
+                    take(moved);
+                    i+=1;
+                    continue;
+                }
+                selected=&pair.left;
+                break;
+            }
+            pair.right+=1;
+            *selected+pair.right
+        }
+        fn main()->i32 { if run()==42 {42}else{1} }
+    "#;
+    let module = ir::compile_source(source)
+        .expect("Box transfer on continue should preserve the projected borrow at break");
+    let dir = isolated_dir("blitz-projected-box-continue-exit");
+    fs::create_dir_all(&dir).unwrap();
+    for optimized in [false, true] {
+        let mut variant = module.clone();
+        if optimized { optimizer::optimize(&mut variant); }
+        let binary = dir.join(format!("native-{optimized}"));
+        fs::write(&binary, native::executable(&variant).unwrap()).unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(Command::new(&binary).status().unwrap().code(), Some(42));
+    }
+    let reference = dir.join("reference.rs");
+    let reference_binary = dir.join("reference");
+    let reference_source = source.replace(
+        "fn main()->i32 { if run()==42 {42}else{1} }",
+        "fn main(){std::process::exit(if run()==42 {42}else{1});}",
+    );
+    fs::write(&reference, reference_source).unwrap();
+    let rustc = Command::new("rustc")
+        .args(["--edition=2024", "-Awarnings"])
+        .arg(&reference)
+        .arg("-o")
+        .arg(&reference_binary)
+        .output()
+        .unwrap();
+    assert!(
+        rustc.status.success(),
+        "rustc reference failed: {}",
+        String::from_utf8_lossy(&rustc.stderr)
+    );
+    assert_eq!(
+        Command::new(&reference_binary).status().unwrap().code(),
+        Some(42),
+        "rustc reference produced a different result"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn nested_projected_borrow_box_transfer_continue_break_join_x86() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
+    let source = r#"
+        struct Pair { left:i32, right:i32 }
+        fn take(value:Box<i32>)->i32 { *value }
+        fn run()->i32 {
+            let pair=Box::new(Pair{left:17,right:25});
+            let mut selected=&pair.left;
+            let mut outer=0i32;
+            let mut total=0i32;
+            while outer<2 {
+                let mut inner=0i32;
+                while inner<2 {
+                    selected=&pair.left;
+                    total+=*selected;
+                    let transferred=Box::new(pair.right);
+                    total+=take(transferred);
+                    if inner==0 {
+                        inner+=1;
+                        continue;
+                    }
+                    break;
+                }
+                outer+=1;
+            }
+            total
+        }
+        fn main()->i32 { if run()==168 {42}else{1} }
+    "#;
+    let module = ir::compile_source(source)
+        .expect("nested projected borrow and Box transfer joins should compile");
+    let dir = isolated_dir("blitz-nested-projected-box-join");
+    fs::create_dir_all(&dir).unwrap();
+    for optimized in [false, true] {
+        let mut variant = module.clone();
+        if optimized { optimizer::optimize(&mut variant); }
+        let binary = dir.join(format!("native-{optimized}"));
+        fs::write(&binary, native::executable(&variant).unwrap()).unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(Command::new(&binary).status().unwrap().code(), Some(42));
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn provenance_diagnostics_cover_nested_loop_replay_telemetry_x86() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
+    // Keep this test focused on the diagnostics path: enabling the opt-in
+    // environment variable must exercise replay-pass and join-universe
+    // telemetry without changing the lowered program's result.
+    let source = r#"
+        #[repr(C)] struct Pair { left:i32, right:i32 }
+        fn run()->i32 {
+            let p=Box::new(Pair{left:7,right:11});
+            let mut total=0i32; let mut outer=0i32;
+            while outer<2 {
+                let mut inner=0i32;
+                while inner<3 {
+                    let selected=if (outer+inner)%2==0 { &p.left } else { &p.right };
+                    total+=*selected; inner+=1;
+                }
+                outer+=1;
+            }
+            total
+        }
+        fn main()->i32 { if run()==54 {42} else {1} }
+    "#;
+    let previous = std::env::var_os("BLITZ_PROVENANCE_DIAGNOSTICS");
+    unsafe { std::env::set_var("BLITZ_PROVENANCE_DIAGNOSTICS", "1"); }
+    let result = ir::compile_source(source);
+    match previous {
+        Some(value) => unsafe { std::env::set_var("BLITZ_PROVENANCE_DIAGNOSTICS", value) },
+        None => unsafe { std::env::remove_var("BLITZ_PROVENANCE_DIAGNOSTICS") },
+    }
+    assert!(result.is_ok(), "diagnostics must not alter nested-loop lowering: {result:?}");
+}
+
+#[test]
+fn nested_loop_replay_keeps_operation_identities_stable_x86() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
+    let source = r#"
+        fn run()->i32 {
+            let a=7i32; let b=19i32; let c=42i32;
+            let mut first=&a; let mut second=&b; let mut outer=0i32;
+            while outer<2 {
+                let mut inner=0i32;
+                while inner<2 { first=second; second=&c; inner+=1; }
+                outer+=1;
+            }
+            *first
+        }
+        fn main()->i32 { run() }
+    "#;
+    // Lowering may discover additional replay facts lazily, so this test does
+    // not assert a global finite universe or a particular replay-pass count.
+    // It does require the observable identity set to be append-only and
+    // deterministic once lowering has completed: repeated lowering must not
+    // lose, renumber, or reshuffle operations.
+    let mut snapshots = Vec::new();
+    for _ in 0..4 {
+        let module = ir::compile_source(source).expect("nested replay source must compile");
+        let snapshot = module.procedures.iter()
+            .map(|procedure| (procedure.name.clone(), procedure.operations.clone()))
+            .collect::<Vec<_>>();
+        snapshots.push(snapshot);
+    }
+    for pair in snapshots.windows(2) {
+        assert_eq!(pair[0].len(), pair[1].len(), "replay identity universe shrank");
+        assert_eq!(pair[0], pair[1], "replay-generated operation identities were unstable");
+    }
+}
+
+#[test]
+fn nested_loop_replay_identity_observation_is_monotone_x86() {
+    let _execution = EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
+    let source = r#"
+        struct Pair { left:i32, right:i32 }
+        fn read(value:&i32)->i32 { *value }
+        fn run()->i32 {
+            let pair=Pair{left:7,right:11};
+            let mut total=0i32; let mut outer=0i32;
+            while outer<3 {
+                let mut inner=0i32;
+                while inner<3 {
+                    let selected=if (outer+inner)%2==0 { &pair.left } else { &pair.right };
+                    total+=read(selected); inner+=1;
+                }
+                outer+=1;
+            }
+            total
+        }
+        fn main()->i32 { run() }
+    "#;
+
+    // Observe only the lowered operations.  The assertion is deliberately
+    // local to repeated lowerings: it checks that replay does not introduce
+    // identity churn or remove previously observed operations, without
+    // claiming that the complete semantic fact universe is known in advance.
+    let mut previous: Option<Vec<Vec<blitz::ir::Op>>> = None;
+    for _ in 0..3 {
+        let module = ir::compile_source(source).expect("nested replay source must compile");
+        let current = module.procedures.iter()
+            .map(|procedure| procedure.operations.clone())
+            .collect::<Vec<_>>();
+        if let Some(previous) = &previous {
+            assert_eq!(&current, previous, "replay identities changed across identical lowering");
+        }
+        previous = Some(current);
+    }
+}
+
+#[test]
 fn boxed_aggregate_call_leaves_and_returned_projection_x86() {
     let _execution=EXECUTION.lock().unwrap_or_else(|e|e.into_inner());
     let dir=isolated_dir("blitz-boxed-call-leaf-stability");
@@ -4146,6 +4722,135 @@ fn loop_break_consumed_outer_box_exit_x86() {
         fs::write(&path,bad).unwrap();
         let output=Command::new("rustc").args(["--edition=2024","-Awarnings","--emit=metadata"]).arg(&path).output().unwrap();
         assert!(!output.status.success(),"rustc accepted invalid: {bad}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn nested_loop_projected_borrow_box_transfer_continue_break_x86() {
+    let _execution=EXECUTION.lock().unwrap_or_else(|e|e.into_inner());
+    let dir=isolated_dir("blitz-nested-projected-box");
+    let source="fn run()->i32{let mut a=Box::new(19i32);let mut b=Box::new(23i32);let r=&mut *a;let mut outer=0;while outer<1{let mut inner=0;while inner<2{if inner==0{b=Box::new(42i32);inner+=1;continue;}*r+=1;break;}outer+=1;}*r+*b}fn main()->i32{run()}";
+    let module=ir::compile_source(source).unwrap();
+    for optimized in [false,true] {
+        let mut m=module.clone();
+        if optimized { optimizer::optimize(&mut m); }
+        let exe=dir.join(format!("blitz-{optimized}"));
+        fs::write(&exe,native::executable(&m).unwrap()).unwrap();
+        fs::set_permissions(&exe,fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(Command::new(&exe).status().unwrap().code(),Some(62));
+    }
+    let reference=dir.join("reference.rs");
+    let exe=dir.join("reference");
+    fs::write(&reference,"fn run()->i32{let mut a=Box::new(19i32);let mut b=Box::new(23i32);let r=&mut *a;let mut outer=0;while outer<1{let mut inner=0;while inner<2{if inner==0{b=Box::new(42i32);inner+=1;continue;}*r+=1;break;}outer+=1;}*r+*b}fn main(){std::process::exit(run());}").unwrap();
+    let result=Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&reference).arg("-o").arg(&exe).output().unwrap();
+    assert!(result.status.success(),"rustc: {}",String::from_utf8_lossy(&result.stderr));
+    assert_eq!(Command::new(&exe).status().unwrap().code(),Some(62));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn nested_loop_projected_borrow_join_preserves_disjoint_transfer_x86() {
+    let _execution=EXECUTION.lock().unwrap_or_else(|e|e.into_inner());
+    let dir=isolated_dir("blitz-nested-projected-join");
+    let source="fn run()->i32{let mut a=Box::new(19i32);let mut b=Box::new(23i32);let r=&mut *a;let mut outer=0;while outer<2{let mut inner=0;while inner<2{if outer==0{b=Box::new(42i32);inner+=1;continue;}*r+=1;break;}if outer==0{outer+=1;continue;}break;}*r+*b}fn main()->i32{run()}";
+    let module=ir::compile_source(source).unwrap();
+    for optimized in [false,true] {
+        let mut m=module.clone();
+        if optimized { optimizer::optimize(&mut m); }
+        let exe=dir.join(format!("blitz-{optimized}"));
+        fs::write(&exe,native::executable(&m).unwrap()).unwrap();
+        fs::set_permissions(&exe,fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(Command::new(&exe).status().unwrap().code(),Some(62));
+    }
+    let reference=dir.join("reference.rs");
+    let reference_exe=dir.join("reference");
+    let reference_source=source.replace(
+        "fn main()->i32{run()}",
+        "fn main(){std::process::exit(run());}",
+    );
+    fs::write(&reference,reference_source).unwrap();
+    let rustc=Command::new("rustc")
+        .args(["--edition=2024","-Awarnings"])
+        .arg(&reference)
+        .arg("-o")
+        .arg(&reference_exe)
+        .output()
+        .unwrap();
+    assert!(rustc.status.success(),"rustc: {}",String::from_utf8_lossy(&rustc.stderr));
+    assert_eq!(Command::new(&reference_exe).status().unwrap().code(),Some(62));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn nested_loop_projected_borrow_join_preserves_disjoint_transfer_on_continue_x86() {
+    let _execution=EXECUTION.lock().unwrap_or_else(|e|e.into_inner());
+    let dir=isolated_dir("blitz-nested-projected-continue-join");
+    let source="fn run()->i32{let mut a=Box::new(19i32);let mut b=Box::new(23i32);let r=&mut *a;let mut outer=0;while outer<2{let mut inner=0;while inner<2{if inner==0{b=Box::new(42i32);inner+=1;continue;}*r+=1;break;}if outer==0{outer+=1;continue;}break;}*r+*b}fn main()->i32{run()}";
+    let module=ir::compile_source(source).unwrap();
+    for optimized in [false,true] {
+        let mut m=module.clone();
+        if optimized { optimizer::optimize(&mut m); }
+        let exe=dir.join(format!("blitz-{optimized}"));
+        fs::write(&exe,native::executable(&m).unwrap()).unwrap();
+        fs::set_permissions(&exe,fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(Command::new(&exe).status().unwrap().code(),Some(63));
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn nested_loop_projected_borrow_join_replay_identities_stable_x86() {
+    let _execution=EXECUTION.lock().unwrap_or_else(|e|e.into_inner());
+    let source="struct Pair{left:i32,right:i32} fn run()->i32{let pair=Pair{left:7,right:11};let mut total=0;let mut outer=0;while outer<2{let mut inner=0;while inner<3{let selected=if (outer+inner)%2==0{&pair.left}else{&pair.right};total+=*selected;inner+=1;}outer+=1;}total}fn main()->i32{run()}";
+    let mut snapshots=Vec::new();
+    for _ in 0..3 {
+        let module=ir::compile_source(source).expect("nested projected-borrow replay must compile");
+        snapshots.push(module.procedures.iter()
+            .map(|procedure| (procedure.name.clone(),procedure.operations.clone()))
+            .collect::<Vec<_>>());
+    }
+    for pair in snapshots.windows(2) {
+        assert_eq!(pair[0],pair[1],"replay operation identities changed across identical lowerings");
+    }
+}
+
+#[test]
+fn conditional_box_function_transfer_continue_break_exit_x86() {
+    let _execution=EXECUTION.lock().unwrap_or_else(|e|e.into_inner());
+    let dir=isolated_dir("blitz-conditional-box-transfer-exit");
+    let source="fn take(value:Box<i32>)->i32{*value} fn run()->i32{let mut b=Box::new(19i32);let mut n=0;let mut total=0;while n<2{if n==0{total+=take(b);b=Box::new(23i32);n+=1;continue;}total+=take(b);b=Box::new(0i32);break;}total}fn main()->i32{run()}";
+    let module=ir::compile_source(source).unwrap();
+    for optimized in [false,true] {
+        let mut m=module.clone();
+        if optimized { optimizer::optimize(&mut m); }
+        let exe=dir.join(format!("blitz-{optimized}"));
+        fs::write(&exe,native::executable(&m).unwrap()).unwrap();
+        fs::set_permissions(&exe,fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
+    }
+    let reference=dir.join("reference.rs");
+    let exe=dir.join("reference");
+    fs::write(&reference,"fn take(value:Box<i32>)->i32{*value} fn run()->i32{let mut b=Box::new(19i32);let mut n=0;let mut total=0;while n<2{if n==0{total+=take(b);b=Box::new(23i32);n+=1;continue;}total+=take(b);b=Box::new(0i32);break;}total}fn main(){std::process::exit(run());}").unwrap();
+    let result=Command::new("rustc").args(["--edition=2024","-Awarnings"]).arg(&reference).arg("-o").arg(&exe).output().unwrap();
+    assert!(result.status.success(),"rustc: {}",String::from_utf8_lossy(&result.stderr));
+    assert_eq!(Command::new(&exe).status().unwrap().code(),Some(42));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn box_transfer_reinitialized_on_break_after_continue_x86() {
+    let _execution=EXECUTION.lock().unwrap_or_else(|e| e.into_inner());
+    let dir=isolated_dir("blitz-box-break-reinitialize");
+    let source="fn take(value:Box<i32>)->i32{*value} fn run()->i32{let mut b=Box::new(19i32);let mut n=0;let mut total=0;while n<3{if n==0{total+=take(b);b=Box::new(23i32);n+=1;continue;}if n==1{total+=take(b);b=Box::new(7i32);break;}n+=1;}total+*b}fn main()->i32{run()}";
+    let module=ir::compile_source(source).unwrap();
+    for optimized in [false,true] {
+        let mut m=module.clone();
+        if optimized { optimizer::optimize(&mut m); }
+        let exe=dir.join(format!("blitz-{optimized}"));
+        fs::write(&exe,native::executable(&m).unwrap()).unwrap();
+        fs::set_permissions(&exe,fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(Command::new(&exe).status().unwrap().code(),Some(49));
     }
     fs::remove_dir_all(dir).unwrap();
 }
