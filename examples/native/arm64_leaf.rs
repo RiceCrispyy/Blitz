@@ -1,0 +1,5 @@
+fn main() -> i32 {
+    let a = 6;
+    let b = 7;
+    a * b
+}

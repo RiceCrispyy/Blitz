@@ -1,0 +1,4 @@
+lib base base.rs
+lib middle middle.rs base
+lib other other.rs
+bin app app.rs middle other

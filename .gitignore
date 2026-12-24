@@ -1,0 +1,9 @@
+/target/
+/hello
+/hello.exe
+
+.blitz-cache/
+
+.blitz-graph/
+
+/AGENTS.md
