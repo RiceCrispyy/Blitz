@@ -2,6 +2,15 @@
 
 Blitz is a zero-dependency Rust compiler and build tool targeting instant zero-linker native compilation on **Linux x86-64 (ELF + DWARF v4)**, **Windows x86-64 (PE64 / COFF)**, **macOS (`x86_64` & `aarch64` Mach-O 64-bit)**, **Linux ARM64 (ELF + built-in ARM64 VM)**, and **WebAssembly / WASI (`wasm32` & `wasm32-wasip1` + built-in Wasm/WASI VM)**, alongside a native `Cargo.toml`/`Blitz.toml` build & sparse-registry layer with built-in SHA-256 caching, parallel crate graphs, project scaffolding, and onefile/onedir packaging.
 
+## Highlights (v1.8.0)
+
+- **Language, Proc-Macro, Stdlib & Cargo Parity Expansion**:
+  - **Language & Type System**: blanket trait implementations (`impl<T: Bound> Trait for T`), `union` types, explicit discriminants on data-carrying enum variants, nested OR-pattern bindings (`A(Some(x)) | B(Some(x))`), `&'static mut` bindings, and `join2` / `select2` async Future combinators.
+  - **Proc-Macros & `macro_rules!`**: structured `TokenTree`, `Ident`, `Punct`, `Literal`, `Span::call_site()`, `Delimiter`, `Spacing`, `TokenStream::into_trees()` / `extend()`, and `$crate::` path resolution in `macro_rules!`.
+  - **Stdlib**: `Duration`, `Instant::elapsed()`, `BufReader`, `BufWriter`, `Barrier`, `Condvar`, `Vec::sort_by`, and `HashMap::get_or_insert`.
+  - **Memory & TLS**: `thread_local! { static ... }` expansion and `std::mem::align_of::<T>()` + `16`-byte `size_of::<i128>()`.
+  - **Cargo**: `[target.'cfg(...)'.dependencies]` evaluation and `build.rs` `cargo::rustc-cfg` / `cargo::rustc-env` / `[features]` unification.
+
 ## Highlights (v1.7.0)
 
 - **100% Pure-Rust Parity Milestone (Zero-Dependency Native Backend)**:

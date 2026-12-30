@@ -376,8 +376,9 @@ impl Parser {
     fn binding_type(&mut self)->Result<String,String>{
         let saved=self.i;
         if self.sym('&') && self.lifetime().as_deref()==Some("static") {
-            if self.word("mut"){return Err(self.err("mutable static binding unsupported"));}
-            return Ok(format!("&'static {}",self.local_type()?));
+            let is_mut = self.word("mut");
+            let inner = self.local_type()?;
+            return Ok(if is_mut { format!("&'static mut {inner}") } else { format!("&'static {inner}") });
         }
         self.i=saved;self.local_type()
     }
@@ -667,7 +668,7 @@ impl Parser {
                 let body=self.expr(0,depth+1)?;
                 Expr::Closure{is_move,params,ret,statements:pre_stmts,tail:Some(Box::new(body))}
             }
-        }else if self.word("if"){if self.word("let"){let pi=self.match_patterns()?;let pats=pi.pats;self.expect('=')?;let scrut=self.expr(0,depth+1)?;let yes=wrap_expr_body(&pi.wraps,self.block_expr(depth+1)?);let no=if self.word("else"){if matches!(self.peek(),Kind::Word(w) if w=="if"){self.expr(0,depth+1)?}else{self.block_expr(depth+1)?}}else{Expr::Record("$Unit".into(),vec![("_u".into(),Expr::Integer("0i32".into()))])};Expr::Match(Box::new(scrut),vec![(pats,yes),(vec![MatchPat::Wildcard],no)])}else{let cond=self.expr(0,depth+1)?;let yes=self.block_expr(depth+1)?;let no=if self.word("else"){if matches!(self.peek(),Kind::Word(w) if w=="if"){self.expr(0,depth+1)?}else{self.block_expr(depth+1)?}}else{Expr::Record("$Unit".into(),vec![("_u".into(),Expr::Integer("0i32".into()))])};Expr::If(Box::new(cond),Box::new(yes),Box::new(no))}}else if self.word("loop"){let body=self.statement_block(depth+1)?;Expr::Block(vec![Stmt::While(Expr::Bool(true),body)],Some(Box::new(Expr::Record("$Unit".into(),vec![("_u".into(),Expr::Integer("0i32".into()))]))))}else if self.word("match"){let scrut=self.expr(0,depth+1)?;self.expect('{')?;let mut arms=Vec::new();while !self.sym('}'){let pi=self.match_patterns()?;if !self.eat(Kind::FatArrow){return Err(self.err("expected '=>' in match arm"));}let braced=*self.peek()==Kind::Symbol('{');let body=if braced{self.block_expr(depth+1)?}else{self.expr(0,depth+1)?};arms.push((pi.pats,wrap_expr_body(&pi.wraps,body)));if !self.sym(',') && !braced && *self.peek()!=Kind::Symbol('}'){return Err(self.err("expected ',' or '}' after match arm"));}}if arms.is_empty(){return Err(self.err("match expression requires at least one arm"));}Expr::Match(Box::new(scrut),arms)}else if self.word("return"){let v=if matches!(self.peek(),Kind::Symbol(','|'}'|';')){None}else{Some(self.expr(0,depth+1)?)};Expr::Block(vec![Stmt::Return(v)],None)}else if self.word("break"){Expr::Block(vec![Stmt::Break],None)}else if self.word("continue"){Expr::Block(vec![Stmt::Continue],None)}else if self.word("async"){let is_move=self.word("move");let b=self.block_expr(depth+1)?;Expr::Call("$async_block".into(),vec![Expr::Closure{is_move,params:vec![],ret:None,statements:vec![],tail:Some(Box::new(b))}])}else if self.word("unsafe"){self.expect('{')?;self.unsafe_depth+=1;let e=self.expr(0,depth+1)?;self.unsafe_depth-=1;self.expect('}')?;e}else if self.sym('&'){let raw=self.word("raw");let m=if raw{if self.word("mut"){true}else if self.word("const"){false}else{return Err(self.err("expected raw mut or const"));}}else{self.word("mut")};let slice_expr=if !raw && !m && matches!(self.peek(),Kind::Word(_)) && self.tokens.get(self.i+1).is_some_and(|t|t.kind==Kind::Symbol('[')) { self.try_slice_expr(depth) } else { None };
+        }else if self.word("if"){if self.word("let"){let pi=self.match_patterns()?;let pats=pi.pats;self.expect('=')?;let scrut=self.expr(0,depth+1)?;let yes=wrap_expr_body(&pi.wraps,self.block_expr(depth+1)?);let no=if self.word("else"){if matches!(self.peek(),Kind::Word(w) if w=="if"){self.expr(0,depth+1)?}else{self.block_expr(depth+1)?}}else{Expr::Record("$Unit".into(),vec![("_u".into(),Expr::Integer("0i32".into()))])};Expr::Match(Box::new(scrut),vec![(pats,yes),(vec![MatchPat::Wildcard],no)])}else{let cond=self.expr(0,depth+1)?;let yes=self.block_expr(depth+1)?;let no=if self.word("else"){if matches!(self.peek(),Kind::Word(w) if w=="if"){self.expr(0,depth+1)?}else{self.block_expr(depth+1)?}}else{Expr::Record("$Unit".into(),vec![("_u".into(),Expr::Integer("0i32".into()))])};Expr::If(Box::new(cond),Box::new(yes),Box::new(no))}}else if self.word("loop"){let body=self.statement_block(depth+1)?;Expr::Block(vec![Stmt::While(Expr::Bool(true),body)],Some(Box::new(Expr::Record("$Unit".into(),vec![("_u".into(),Expr::Integer("0i32".into()))]))))}else if self.word("match"){let scrut=self.expr(0,depth+1)?;self.expect('{')?;let mut arms=Vec::new();while !self.sym('}'){let pi=self.match_patterns()?;if !self.eat(Kind::FatArrow){return Err(self.err("expected '=>' in match arm"));}let braced=*self.peek()==Kind::Symbol('{');let body=if braced{self.block_expr(depth+1)?}else{self.expr(0,depth+1)?};if pi.alts.len()>1 && pi.alts.iter().any(|(_,w)|!w.is_empty()){for (p,w) in pi.alts{arms.push((vec![p],wrap_expr_body(&w,body.clone())));}}else{arms.push((pi.pats,wrap_expr_body(&pi.wraps,body)));}if !self.sym(',') && !braced && *self.peek()!=Kind::Symbol('}'){return Err(self.err("expected ',' or '}' after match arm"));}}if arms.is_empty(){return Err(self.err("match expression requires at least one arm"));}Expr::Match(Box::new(scrut),arms)}else if self.word("return"){let v=if matches!(self.peek(),Kind::Symbol(','|'}'|';')){None}else{Some(self.expr(0,depth+1)?)};Expr::Block(vec![Stmt::Return(v)],None)}else if self.word("break"){Expr::Block(vec![Stmt::Break],None)}else if self.word("continue"){Expr::Block(vec![Stmt::Continue],None)}else if self.word("async"){let is_move=self.word("move");let b=self.block_expr(depth+1)?;Expr::Call("$async_block".into(),vec![Expr::Closure{is_move,params:vec![],ret:None,statements:vec![],tail:Some(Box::new(b))}])}else if self.word("unsafe"){self.expect('{')?;self.unsafe_depth+=1;let e=self.expr(0,depth+1)?;self.unsafe_depth-=1;self.expect('}')?;e}else if self.sym('&'){let raw=self.word("raw");let m=if raw{if self.word("mut"){true}else if self.word("const"){false}else{return Err(self.err("expected raw mut or const"));}}else{self.word("mut")};let slice_expr=if !raw && !m && matches!(self.peek(),Kind::Word(_)) && self.tokens.get(self.i+1).is_some_and(|t|t.kind==Kind::Symbol('[')) { self.try_slice_expr(depth) } else { None };
             if let Some(se)=slice_expr { se } else { let is_complex_index = !raw && !m && matches!(self.peek(),Kind::Word(_)) && self.tokens.get(self.i+1).is_some_and(|t|t.kind==Kind::Symbol('[')) && !(matches!(self.tokens.get(self.i+2).map(|t|&t.kind), Some(Kind::Integer(_)|Kind::Word(_))) && self.tokens.get(self.i+3).is_some_and(|t|t.kind==Kind::Symbol(']')));
             let saved_borrow=self.i;
             let is_temp=is_complex_index || (!raw && *self.peek()!=Kind::Symbol('*') && (!matches!(self.peek(),Kind::Word(_)) || matches!(self.tokens.get(self.i+1).map(|t|&t.kind),Some(Kind::ColonColon|Kind::Symbol('(')|Kind::Symbol('{')))));if is_temp {Expr::BorrowTemp(Box::new(self.expr(11,depth+1)?),m)}else{let boxed=self.sym('*');if boxed&&raw{return Err(self.err("raw Box borrow unsupported"));}let mut n=self.name()?;if boxed{n=format!("$box_deref${n}");}while self.sym('.'){n.push('.');n.push_str(&self.field()?);}if !raw && !boxed && (*self.peek()==Kind::Symbol('(') || *self.peek()==Kind::ColonColon){self.i=saved_borrow;Expr::BorrowTemp(Box::new(self.expr(11,depth+1)?),m)}else{let mut fallback_temp=false;while self.sym('['){let k=match self.peek().clone(){
@@ -1419,7 +1420,7 @@ enum RPat { Wild, Bind(String,bool), Lit(MatchPat), Tuple(Vec<RPat>), Enum(Strin
 /// Body wrapper produced by nested pattern lowering.
 #[derive(Clone)]
 enum PWrap { Let(String,bool,Expr), Match(Expr,MatchPat,Vec<PWrap>) }
-struct PatInfo { pats: Vec<MatchPat>, wraps: Vec<PWrap> }
+struct PatInfo { pats: Vec<MatchPat>, wraps: Vec<PWrap>, alts: Vec<(MatchPat, Vec<PWrap>)> }
 fn pat_field_of(e:&Expr,f:&str)->Expr{
     match e {
         Expr::Name(n)=>Expr::Field(n.clone(),f.into()),
@@ -1638,12 +1639,11 @@ impl Parser {
         let mut alts=Vec::new();
         loop { alts.push(self.parse_rpat(0)?); if !self.sym('|'){break;} }
         let user_guard=if self.word("if") { Some(self.expr(0,0)?) } else { None };
-        let multi=alts.len()>1;
         let mut pats=Vec::new(); let mut wraps=Vec::new();
+        let mut alt_pairs=Vec::new();
         for a in alts {
             let mut conds=Vec::new(); let mut w=Vec::new();
             let mp=self.pat_lower(a,&mut conds,&mut w)?;
-            if multi && !w.is_empty() { return Err(self.err("bindings inside nested OR-patterns are unsupported")); }
             let ug=user_guard.clone().map(|g|{
                 let mut m=std::collections::HashMap::new();
                 for x in &w { if let PWrap::Let(n,_,e)=x { m.insert(n.clone(),e.clone()); } }
@@ -1655,10 +1655,11 @@ impl Parser {
                 (false,None)=>MatchPat::Guard(Box::new(mp),Box::new(Expr::Logical("&&".into(),Box::new(Expr::Bool(true)),Box::new(pat_and_all(conds))))),
                 (false,Some(g))=>{ let mut c=conds; c.push(g); MatchPat::Guard(Box::new(mp),Box::new(pat_and_all(c))) }
             };
-            pats.push(pat);
-            wraps.extend(w);
+            pats.push(pat.clone());
+            wraps.extend(w.clone());
+            alt_pairs.push((pat, w));
         }
-        Ok(PatInfo{pats,wraps})
+        Ok(PatInfo{pats,wraps,alts:alt_pairs})
     }
     /// Parse a closure / for-loop / let binding pattern into a simple name plus prelude statements.
     fn binding_pattern(&mut self,allow_or:bool)->Result<(String,bool,Vec<Stmt>),String>{
@@ -2138,6 +2139,27 @@ fn parse_program_tokens(s:&str,tokens:Vec<Token>,config:&CompileConfig)->Result<
                 }
                 records.push(Record{name,type_params,fields,repr,derives});
             }
+        } else if p.word("union"){
+            if has_inline { return Err(p.err("#[inline] is only valid on functions")); }
+            if no_mangle || is_test {return Err(p.err("#[no_mangle] and #[test] are only valid on functions"));}
+            let name=p.name()?;
+            let (u_life,mut u_lb,mut tp)=p.parse_generic_params()?;
+            p.parse_where_clause(&u_life,&mut u_lb,&mut tp)?;
+            let type_params:Vec<String>=tp.iter().map(|(t,_)|t.clone()).collect();
+            let mut fields=Vec::new();
+            p.expect('{')?;
+            while !p.sym('}'){
+                let fa=p.parse_outer_attrs()?;
+                let _fpub=p.parse_pub();
+                let field=p.name()?;p.expect(':')?;let fty=p.local_type()?;
+                if fa.cfg_active { fields.push((field,fty)); }
+                if !p.sym(','){p.expect('}')?;break;}
+            }
+            if cfg_active {
+                let mut u_derives = derives;
+                u_derives.push("$union".into());
+                records.push(Record{name,type_params,fields,repr:RecordRepr::C,derives:u_derives});
+            }
         } else if p.word("enum"){
             if has_inline { return Err(p.err("#[inline] is only valid on functions")); }
             if repr!=RecordRepr::Rust || no_mangle || is_test {return Err(p.err("invalid attribute on enum declaration"));}
@@ -2172,7 +2194,6 @@ fn parse_program_tokens(s:&str,tokens:Vec<Token>,config:&CompileConfig)->Result<
                     }
                 }
                 let disc=if p.sym('='){
-                    if !fields.is_empty(){return Err(p.err("explicit discriminant on data variant unsupported"));}
                     let neg=p.sym('-');
                     let Kind::Integer(digits)=p.peek().clone() else {return Err(p.err("expected integer discriminant"));};
                     p.i+=1;

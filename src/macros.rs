@@ -524,6 +524,13 @@ fn substitute_template(
                 continue;
             }
             if let Some(Tok::Ident(var)) = tpl.get(i + 1) {
+                if var == "crate" {
+                    i += 2;
+                    if matches!(tpl.get(i), Some(Tok::Punct(p)) if p == "::") {
+                        i += 1;
+                    }
+                    continue;
+                }
                 if let Some(b) = bindings.get(var) {
                     match b {
                         Binding::Single(ts) => out.extend(ts.clone()),
@@ -655,6 +662,41 @@ fn expand_toks(
                         i += 3;
                         continue;
                     }
+                    if name == "thread_local" {
+                        let mut k = 0usize;
+                        let mut tls_code = String::new();
+                        while k < args.len() {
+                            if matches!(args.get(k), Some(Tok::Ident(w)) if w == "pub") { k += 1; }
+                            if !matches!(args.get(k), Some(Tok::Ident(w)) if w == "static") { break; }
+                            k += 1;
+                            let Some(Tok::Ident(vname)) = args.get(k) else { break; };
+                            k += 1;
+                            if !matches!(args.get(k), Some(Tok::Punct(p)) if p == ":") { break; }
+                            k += 1;
+                            let ty_start = k;
+                            while k < args.len() && !matches!(args.get(k), Some(Tok::Punct(p)) if p == "=") { k += 1; }
+                            let mut ty_str = String::new();
+                            render_toks(&args[ty_start..k], &mut ty_str);
+                            if !matches!(args.get(k), Some(Tok::Punct(p)) if p == "=") { break; }
+                            k += 1;
+                            let init_start = k;
+                            while k < args.len() && !matches!(args.get(k), Some(Tok::Punct(p)) if p == ";") { k += 1; }
+                            let mut init_str = String::new();
+                            render_toks(&args[init_start..k], &mut init_str);
+                            if matches!(args.get(k), Some(Tok::Punct(p)) if p == ";") { k += 1; }
+                            let struct_name = format!("__BlitzTls_{vname}");
+                            tls_code.push_str(&format!(
+                                "struct {struct_name} {{ _u: i32 }} \
+                                 impl {struct_name} {{ fn with<R, F: FnOnce(&{ty_str}) -> R>(&self, f: F) -> R {{ let __v: {ty_str} = {init_str}; f(&__v) }} }} \
+                                 const {vname}: {struct_name} = {struct_name} {{ _u: 0i32 }}; "
+                            ));
+                        }
+                        if !tls_code.is_empty() {
+                            out.extend(tokenize_tt(&tls_code)?);
+                            i += 3;
+                            continue;
+                        }
+                    }
                     if let Some(rules) = macros.get(name) {
                         let mut expanded = None;
                         for rule in rules {
@@ -738,13 +780,13 @@ fn extract_macros_toks(
 /// Expand all `macro_rules!` definitions and invocations in `source`.
 /// Fast-paths immediately with zero allocation when `macro_rules` is absent.
 pub fn expand_source(source: &str) -> Result<String, String> {
-    if !source.contains("macro_rules") && !source.contains("quote") {
+    if !source.contains("macro_rules") && !source.contains("quote") && !source.contains("thread_local") {
         return Ok(source.to_string());
     }
     let toks = tokenize_tt(source)?;
     let mut macros = HashMap::<String, Vec<MacroRule>>::new();
     let remaining = extract_macros_toks(&toks, &mut macros)?;
-    if macros.is_empty() && !source.contains("quote") {
+    if macros.is_empty() && !source.contains("quote") && !source.contains("thread_local") {
         return Ok(source.to_string());
     }
     let expanded = expand_toks(&remaining, &macros, 0)?;

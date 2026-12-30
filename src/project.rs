@@ -217,6 +217,32 @@ fn resolve_workspace_dep(base_dir: &Path, key: &str, extra_feats: Vec<String>) -
     )))
 }
 
+fn target_deps_active(section: &str) -> bool {
+    let Some(rest) = section.strip_prefix("target.") else { return false; };
+    let Some(spec) = rest.strip_suffix(".dependencies") else { return false; };
+    let s = spec.trim().trim_matches('\'').trim_matches('"');
+    if let Some(cfg_inner) = s.strip_prefix("cfg(").and_then(|x| x.strip_suffix(')')) {
+        let c = cfg_inner.trim();
+        if let Some(inner) = c.strip_prefix("not(").and_then(|x| x.strip_suffix(')')) {
+            return !target_deps_active(&format!("target.'cfg({})'.dependencies", inner.trim()));
+        }
+        return match c {
+            "unix" => cfg!(unix),
+            "windows" => cfg!(windows),
+            _ if c.contains("target_os") && c.contains("windows") => cfg!(windows),
+            _ if c.contains("target_os") && c.contains("linux") => cfg!(target_os = "linux"),
+            _ if c.contains("target_os") && c.contains("macos") => cfg!(target_os = "macos"),
+            _ if c.contains("target_arch") && c.contains("x86_64") => cfg!(target_arch = "x86_64"),
+            _ if c.contains("target_arch") && c.contains("aarch64") => cfg!(target_arch = "aarch64"),
+            _ => false,
+        };
+    }
+    if s.contains("windows") { return cfg!(windows); }
+    if s.contains("linux") { return cfg!(target_os = "linux"); }
+    if s.contains("apple") || s.contains("darwin") { return cfg!(target_os = "macos"); }
+    false
+}
+
 pub fn parse_manifest(path: &Path) -> io::Result<Manifest> {
     let text = fs::read_to_string(path)?;
     let mut name = None;
@@ -366,7 +392,7 @@ pub fn parse_manifest(path: &Path) -> io::Result<Manifest> {
             workspace_deps.insert(key.to_string(), spec);
         } else if section == "features" {
             features.insert(key.to_string(), parse_string_array(val)?);
-        } else if section == "dependencies" {
+        } else if section == "dependencies" || target_deps_active(&section) {
             if !valid_pkg_name(key) {
                 return Err(err(format!("invalid dependency name '{key}' in {}", path.display())));
             }
