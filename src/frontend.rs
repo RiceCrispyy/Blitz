@@ -315,7 +315,7 @@ pub enum ProcMacroKind { Func, Derive(String), Attribute }
 pub struct ProcMacroDecl { pub kind: ProcMacroKind, pub fn_name: String }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Program { pub records:Vec<Record>, pub enums:Vec<EnumDef>, pub traits:Vec<TraitDef>, pub trait_impls:Vec<TraitImpl>, pub externs:Vec<ExternFn>, pub type_aliases:Vec<(String,String)>, pub functions:Vec<Function>, pub constants:Vec<(String,String,Expr)>, pub statics:Vec<String>, pub mods:Vec<String>, pub uses:Vec<(String,String)>, pub proc_macros:Vec<ProcMacroDecl> }
-struct Parser { source:String, tokens:Vec<Token>, i:usize, gt_half_pos:Option<usize>, tuples:Vec<Record>, pending:Vec<Stmt>, unsafe_depth:usize, temp_counter:usize, safe_calls:Vec<String>, config:CompileConfig, included_files:Vec<std::path::PathBuf> }
+struct Parser { source:String, tokens:Vec<Token>, i:usize, gt_half_pos:Option<usize>, tuples:Vec<Record>, pending:Vec<Stmt>, unsafe_depth:usize, temp_counter:usize, safe_calls:Vec<String>, config:CompileConfig, included_files:Vec<std::path::PathBuf>, impl_lifetimes:Vec<String> }
 impl Parser {
     fn peek(&self)->&Kind {&self.tokens[self.i].kind}
     fn err(&self,msg:&str)->String {
@@ -775,8 +775,16 @@ impl Parser {
                 if self.sym('{') {
                     self.skip_balanced('{', '}')?;
                     let _ = self.sym(';');
-                    return Ok(Some(Stmt::If(Expr::Bool(false),vec![],vec![])));
+                } else {
+                    while !matches!(self.peek(), Kind::Symbol(';') | Kind::Symbol('}') | Kind::Eof) {
+                        if self.sym('(') { self.skip_balanced('(', ')')?; }
+                        else if self.sym('[') { self.skip_balanced('[', ']')?; }
+                        else if self.sym('{') { self.skip_balanced('{', '}')?; break; }
+                        else { self.i += 1; }
+                    }
+                    let _ = self.sym(';');
                 }
+                return Ok(Some(Stmt::If(Expr::Bool(false),vec![],vec![])));
             }
             let pending_len=self.pending.len();
             let safe_len=self.safe_calls.len();
@@ -1210,6 +1218,14 @@ impl Parser {
             }
             let cond=self.expr(0,0)?;self.expect('{')?;let mut body=Vec::new();while !self.sym('}'){if let Some(stmt)=self.statement(depth+1)?{body.push(stmt);body.append(&mut self.pending);}else{let e=self.expr(0,0)?;self.expect(';')?;body.push(Stmt::Expr(e));}}return Ok(Some(Stmt::While(cond,body)));
         }
+        if self.word("struct") {
+            let _sname = self.name()?;
+            let _ = self.parse_generic_params()?;
+            if self.sym('(') { self.skip_balanced('(', ')')?; self.expect(';')?; }
+            else if self.sym('{') { self.skip_balanced('{', '}')?; }
+            else { self.expect(';')?; }
+            return Ok(Some(Stmt::If(Expr::Bool(false), vec![], vec![])));
+        }
         if self.peek()==&Kind::Word("const".into()) && self.tokens.get(self.i+1).is_some_and(|t|t.kind!=Kind::Word("fn".into())){
             self.i+=1;
             let cn=self.name()?;
@@ -1293,7 +1309,10 @@ impl Parser {
         if !self.word("fn"){return Err(self.err("expected fn"));}
         let raw_name=self.name()?;
         let name=if let Some(target)=impl_target{format!("{target}::{raw_name}")}else{raw_name};
-        let (declared,mut lifetime_bounds,fn_type_params)=self.parse_generic_params()?;
+        let (mut declared,mut lifetime_bounds,fn_type_params)=self.parse_generic_params()?;
+        for l in &self.impl_lifetimes {
+            if !declared.contains(l) { declared.push(l.clone()); }
+        }
         let mut type_params=impl_type_params.to_vec();
         for (tp,bounds) in fn_type_params {
             if !type_params.iter().any(|(t,_)|t==&tp) { type_params.push((tp,bounds)); }
@@ -1792,6 +1811,11 @@ impl Parser {
                 if attrs.has_repr { return Err(self.err("duplicate repr attribute")); }
                 self.expect('(')?;
                 if !self.word("C") { return Err(self.err("only repr(C) is supported")); }
+                if self.sym(',') {
+                    if !self.word("align") { return Err(self.err("only repr(C) or repr(C, align(N)) is supported")); }
+                    self.expect('(')?;
+                    self.skip_balanced('(', ')')?;
+                }
                 self.expect(')')?;
                 attrs.repr = RecordRepr::C;
                 attrs.has_repr = true;
@@ -2001,7 +2025,7 @@ fn parse_program_inner(s:&str,config:&CompileConfig)->Result<(Program,Vec<std::p
     parse_program_tokens(&expanded,tokens,config)
 }
 fn parse_program_tokens(s:&str,tokens:Vec<Token>,config:&CompileConfig)->Result<(Program,Vec<std::path::PathBuf>),String>{
-    let mut p=Parser{source:s.to_owned(),tokens,i:0,gt_half_pos:None,tuples:vec![],pending:vec![],unsafe_depth:0,temp_counter:0,safe_calls:vec![],config:config.clone(),included_files:vec![]};
+    let mut p=Parser{source:s.to_owned(),tokens,i:0,gt_half_pos:None,tuples:vec![],pending:vec![],unsafe_depth:0,temp_counter:0,safe_calls:vec![],config:config.clone(),included_files:vec![],impl_lifetimes:vec![]};
     let mut functions=Vec::new();let mut records=Vec::new();let mut enums=Vec::new();let mut traits=Vec::new();let mut trait_impls=Vec::new();let mut externs=Vec::new();let mut type_aliases=Vec::new();let mut constants=Vec::new();let mut statics=Vec::new();let mut mods=Vec::new();let mut uses=Vec::new();let mut proc_macros=Vec::new();
     while *p.peek()!=Kind::Eof{
         if p.sym(';') { continue; }
@@ -2326,6 +2350,7 @@ fn parse_program_tokens(s:&str,tokens:Vec<Token>,config:&CompileConfig)->Result<
                 let target=p.local_type()?;
                 p.parse_where_clause(&impl_life,&mut impl_lb,&mut impl_tp)?;
                 p.expect('{')?;
+                p.impl_lifetimes = impl_life.clone();
                 let mut assoc_types=Vec::new();
                 let mut methods=Vec::new();
                 while !p.sym('}') {
@@ -2367,10 +2392,12 @@ fn parse_program_tokens(s:&str,tokens:Vec<Token>,config:&CompileConfig)->Result<
                     if ma.cfg_active { methods.push(m); }
                 }
                 if cfg_active { trait_impls.push(TraitImpl{type_params:impl_tp,trait_name:first,target,assoc_types,methods}); }
+                p.impl_lifetimes.clear();
             } else {
                 let target=first;
                 p.parse_where_clause(&impl_life,&mut impl_lb,&mut impl_tp)?;
                 p.expect('{')?;
+                p.impl_lifetimes = impl_life;
                 while !p.sym('}'){
                     let ma=p.parse_outer_attrs()?;
                     let _mpub=p.parse_pub();
@@ -2387,6 +2414,7 @@ fn parse_program_tokens(s:&str,tokens:Vec<Token>,config:&CompileConfig)->Result<
                     let m=p.function(Some(&target),&impl_tp,false)?.0;
                     if cfg_active && ma.cfg_active { functions.push(m); }
                 }
+                p.impl_lifetimes.clear();
             }
         } else {
             if repr!=RecordRepr::Rust || !derives.is_empty() {return Err(p.err("repr(C) and derive require a struct or enum declaration"));}
