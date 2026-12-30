@@ -748,6 +748,23 @@ impl String {
         }
         self.len = need;
     }
+    fn push(&mut self, ch: u32) {
+        if ch < 128u32 {
+            self.push_byte(ch as u8);
+        } else if ch < 2048u32 {
+            self.push_byte((192u32 | (ch >> 6u32)) as u8);
+            self.push_byte((128u32 | (ch & 63u32)) as u8);
+        } else if ch < 65536u32 {
+            self.push_byte((224u32 | (ch >> 12u32)) as u8);
+            self.push_byte((128u32 | ((ch >> 6u32) & 63u32)) as u8);
+            self.push_byte((128u32 | (ch & 63u32)) as u8);
+        } else {
+            self.push_byte((240u32 | (ch >> 18u32)) as u8);
+            self.push_byte((128u32 | ((ch >> 12u32) & 63u32)) as u8);
+            self.push_byte((128u32 | ((ch >> 6u32) & 63u32)) as u8);
+            self.push_byte((128u32 | (ch & 63u32)) as u8);
+        }
+    }
     fn eq_str(&self, s: &str) -> bool {
         if self.len != s.len() { return false; }
         let src = s.as_ptr();
@@ -1251,6 +1268,77 @@ impl String {
     fn write_str(&mut self, s: &str) -> Result<(), i32> {
         self.push_str(s);
         Result::Ok(())
+    }
+}
+"#;
+
+const PRELUDE_POLL: &str = r#"
+enum Poll<T> {
+    Ready(T),
+    Pending,
+}
+"#;
+
+const PRELUDE_ASYNC_RT: &str = r#"
+struct Context {
+    _u: i32,
+}
+fn block_on<F: Future>(mut fut: F) -> F::Output {
+    loop {
+        match fut.poll() {
+            Poll::Ready(v) => return v,
+            Poll::Pending => {}
+        }
+    }
+}
+"#;
+
+const PRELUDE_PROC_MACRO: &str = r#"
+struct TokenStream {
+    ptr: usize,
+    len: usize,
+    cap: usize,
+}
+impl TokenStream {
+    fn new() -> TokenStream {
+        TokenStream { ptr: 0usize, len: 0usize, cap: 0usize }
+    }
+    fn from_str(s: &str) -> Result<TokenStream, i32> {
+        let n = s.len();
+        if n == 0usize {
+            return Result::Ok(TokenStream { ptr: 0usize, len: 0usize, cap: 0usize });
+        }
+        let p = unsafe { blitz_alloc_bytes(n) };
+        let src = s.as_ptr();
+        let mut i = 0usize;
+        while i < n {
+            unsafe { blitz_store_u8(p + i, blitz_load_u8(src + i)); }
+            i = i + 1usize;
+        }
+        Result::Ok(TokenStream { ptr: p, len: n, cap: n })
+    }
+    fn to_string(&self) -> String {
+        let mut out = String::with_capacity(self.len);
+        let mut i = 0usize;
+        while i < self.len {
+            out.push_byte(unsafe { blitz_load_u8(self.ptr + i) });
+            i = i + 1usize;
+        }
+        out
+    }
+    fn as_str(&self) -> &str {
+        self.to_string().as_str()
+    }
+    fn is_empty(&self) -> bool {
+        self.len == 0usize
+    }
+    fn push_str(&mut self, s: &str) {
+        let mut cur = self.to_string();
+        cur.push_str(s);
+        let next = TokenStream::from_str(cur.as_str()).unwrap();
+        self.ptr = next.ptr;
+        self.len = next.len;
+        self.cap = next.cap;
     }
 }
 "#;
@@ -1836,6 +1924,7 @@ impl {mangled} {{
 }}
 "#))
 }
+
 
 fn generate_vec_deque_source(
     mangled: &str,
@@ -2907,6 +2996,513 @@ impl {mangled} {{
 "#))
 }
 
+const PRELUDE_PATH: &str = r#"
+struct PathBuf {
+    inner: String,
+}
+impl PathBuf {
+    fn new() -> PathBuf {
+        PathBuf { inner: String::new() }
+    }
+    fn from(s: &str) -> PathBuf {
+        PathBuf { inner: String::from(s) }
+    }
+    fn push(&mut self, p: &str) {
+        let mut s = self.inner;
+        if !s.is_empty() && !s.ends_with("/") && !s.ends_with("\\") && !p.starts_with("/") {
+            s.push_str("/");
+        }
+        s.push_str(p);
+        self.inner.ptr = s.ptr;
+        self.inner.len = s.len;
+        self.inner.cap = s.cap;
+        s.ptr = 0usize;
+        s.len = 0usize;
+        s.cap = 0usize;
+    }
+    fn join(&self, p: &str) -> PathBuf {
+        let mut out = PathBuf { inner: self.inner.clone() };
+        out.push(p);
+        out
+    }
+    fn as_str(&self) -> &str {
+        self.inner.as_str()
+    }
+    fn to_str(&self) -> Option<&str> {
+        Option::Some(self.inner.as_str())
+    }
+    fn file_name(&self) -> Option<String> {
+        let s = self.inner.as_str();
+        let n = s.len();
+        if n == 0usize { return Option::<String>::None; }
+        let mut i = n;
+        while i > 0usize {
+            let b = s.byte_at(i - 1usize);
+            if b == 47u8 || b == 92u8 {
+                if i == n { return Option::<String>::None; }
+                return Option::<String>::Some(self.inner.substr(i, n));
+            }
+            i = i - 1usize;
+        }
+        Option::<String>::Some(self.inner.clone())
+    }
+    fn extension(&self) -> Option<String> {
+        match self.file_name() {
+            Option::Some(name) => {
+                let s = name.as_str();
+                let n = s.len();
+                let mut i = n;
+                while i > 0usize {
+                    if s.byte_at(i - 1usize) == 46u8 {
+                        if i == 1usize || i == n { return Option::<String>::None; }
+                        return Option::<String>::Some(name.substr(i, n));
+                    }
+                    i = i - 1usize;
+                }
+                Option::<String>::None
+            }
+            Option::None => Option::<String>::None,
+        }
+    }
+    fn parent(&self) -> Option<PathBuf> {
+        let s = self.inner.as_str();
+        let n = s.len();
+        let mut i = n;
+        while i > 0usize {
+            let b = s.byte_at(i - 1usize);
+            if b == 47u8 || b == 92u8 {
+                return Option::<PathBuf>::Some(PathBuf { inner: self.inner.substr(0usize, i - 1usize) });
+            }
+            i = i - 1usize;
+        }
+        Option::<PathBuf>::None
+    }
+    fn exists(&self) -> bool {
+        fs::exists(self.inner.as_str())
+    }
+    fn clone(&self) -> PathBuf {
+        PathBuf { inner: self.inner.clone() }
+    }
+}
+"#;
+
+fn generate_pin_source(mangled: &str, ptr_ty: &str) -> String {
+    format!(r#"
+struct {mangled} {{
+    pointer: {ptr_ty},
+}}
+impl {mangled} {{
+    fn new(pointer: {ptr_ty}) -> {mangled} {{
+        {mangled} {{ pointer: pointer }}
+    }}
+    fn get_ref(&self) -> &{ptr_ty} {{
+        &self.pointer
+    }}
+    fn as_ref(&self) -> &{ptr_ty} {{
+        &self.pointer
+    }}
+    fn as_mut(&mut self) -> &mut {ptr_ty} {{
+        &mut self.pointer
+    }}
+    fn into_inner(self) -> {ptr_ty} {{
+        self.pointer
+    }}
+}}
+"#)
+}
+
+fn generate_binary_heap_source(mangled: &str, elem_ty: &str, vec_ty: &str) -> String {
+    format!(r#"
+struct {mangled} {{
+    data: {vec_ty},
+}}
+impl {mangled} {{
+    fn new() -> {mangled} {{
+        {mangled} {{ data: {vec_ty}::new() }}
+    }}
+    fn with_capacity(_cap: usize) -> {mangled} {{
+        {mangled}::new()
+    }}
+    fn len(&self) -> usize {{ self.data.len() }}
+    fn is_empty(&self) -> bool {{ self.data.is_empty() }}
+    fn clear(&mut self) {{
+        let mut d = self.data;
+        d.clear();
+        self.data.len = d.len;
+        d.cap = 0usize;
+    }}
+    fn into_vec(self) -> {vec_ty} {{ self.data }}
+    fn peek(&self) -> Option<{elem_ty}> {{
+        if self.data.is_empty() {{ Option::<{elem_ty}>::None }}
+        else {{ Option::Some(self.data.at(0usize)) }}
+    }}
+    fn push(&mut self, val: {elem_ty}) {{
+        let mut d = self.data;
+        d.push(val);
+        let mut idx = d.len() - 1usize;
+        while idx > 0usize {{
+            let parent = (idx - 1usize) / 2usize;
+            let cur = d.at(idx);
+            let par = d.at(parent);
+            if cur > par {{
+                d.set(idx, par);
+                d.set(parent, cur);
+                idx = parent;
+            }} else {{
+                break;
+            }}
+        }}
+        self.data.ptr = d.ptr;
+        self.data.len = d.len;
+        self.data.cap = d.cap;
+        d.cap = 0usize;
+    }}
+    fn pop(&mut self) -> Option<{elem_ty}> {{
+        let mut d = self.data;
+        let n = d.len();
+        if n == 0usize {{ d.cap = 0usize; return Option::<{elem_ty}>::None; }}
+        let top = d.at(0usize);
+        let last = d.pop().unwrap();
+        let m = d.len();
+        if m > 0usize {{
+            d.set(0usize, last);
+            let mut idx = 0usize;
+            loop {{
+                let left = idx * 2usize + 1usize;
+                if left >= m {{ break; }}
+                let right = left + 1usize;
+                let mut best = left;
+                if right < m && d.at(right) > d.at(left) {{
+                    best = right;
+                }}
+                let cur = d.at(idx);
+                let bval = d.at(best);
+                if bval > cur {{
+                    d.set(idx, bval);
+                    d.set(best, cur);
+                    idx = best;
+                }} else {{
+                    break;
+                }}
+            }}
+        }}
+        self.data.ptr = d.ptr;
+        self.data.len = d.len;
+        self.data.cap = d.cap;
+        d.cap = 0usize;
+        Option::Some(top)
+    }}
+}}
+"#)
+}
+
+fn generate_linked_list_source(mangled: &str, elem_ty: &str, vec_ty: &str) -> String {
+    format!(r#"
+struct {mangled} {{
+    data: {vec_ty},
+}}
+impl {mangled} {{
+    fn new() -> {mangled} {{
+        {mangled} {{ data: {vec_ty}::new() }}
+    }}
+    fn len(&self) -> usize {{ self.data.len() }}
+    fn is_empty(&self) -> bool {{ self.data.is_empty() }}
+    fn clear(&mut self) {{
+        let mut d = self.data;
+        d.clear();
+        self.data.len = d.len;
+        d.cap = 0usize;
+    }}
+    fn push_back(&mut self, val: {elem_ty}) {{
+        let mut d = self.data;
+        d.push(val);
+        self.data.ptr = d.ptr;
+        self.data.len = d.len;
+        self.data.cap = d.cap;
+        d.cap = 0usize;
+    }}
+    fn pop_back(&mut self) -> Option<{elem_ty}> {{
+        let mut d = self.data;
+        let r = d.pop();
+        self.data.ptr = d.ptr;
+        self.data.len = d.len;
+        self.data.cap = d.cap;
+        d.cap = 0usize;
+        r
+    }}
+    fn front(&self) -> Option<{elem_ty}> {{
+        if self.data.is_empty() {{ Option::<{elem_ty}>::None }}
+        else {{ Option::Some(self.data.at(0usize)) }}
+    }}
+    fn back(&self) -> Option<{elem_ty}> {{
+        let n = self.data.len();
+        if n == 0usize {{ Option::<{elem_ty}>::None }}
+        else {{ Option::Some(self.data.at(n - 1usize)) }}
+    }}
+    fn push_front(&mut self, val: {elem_ty}) {{
+        let mut d = self.data;
+        let n = d.len();
+        d.push(val);
+        let mut i = n;
+        while i > 0usize {{
+            let prev = d.at(i - 1usize);
+            d.set(i, prev);
+            i = i - 1usize;
+        }}
+        d.set(0usize, val);
+        self.data.ptr = d.ptr;
+        self.data.len = d.len;
+        self.data.cap = d.cap;
+        d.cap = 0usize;
+    }}
+    fn pop_front(&mut self) -> Option<{elem_ty}> {{
+        let mut d = self.data;
+        let n = d.len();
+        if n == 0usize {{ d.cap = 0usize; return Option::<{elem_ty}>::None; }}
+        let first = d.at(0usize);
+        let mut i = 1usize;
+        while i < n {{
+            let v = d.at(i);
+            d.set(i - 1usize, v);
+            i = i + 1usize;
+        }}
+        let _ = d.pop();
+        self.data.ptr = d.ptr;
+        self.data.len = d.len;
+        self.data.cap = d.cap;
+        d.cap = 0usize;
+        Option::Some(first)
+    }}
+}}
+"#)
+}
+
+fn generate_oncelock_source(mangled: &str, val_ty: &str, zero_expr: &str) -> String {
+    format!(r#"
+struct {mangled} {{
+    init: u8,
+    val: {val_ty},
+}}
+impl {mangled} {{
+    fn new() -> {mangled} {{
+        {mangled} {{ init: 0u8, val: {zero_expr} }}
+    }}
+    fn get(&self) -> Option<{val_ty}> {{
+        if self.init != 0u8 {{ Option::Some(self.val) }} else {{ Option::<{val_ty}>::None }}
+    }}
+    fn set(&mut self, v: {val_ty}) -> Result<(), {val_ty}> {{
+        if self.init != 0u8 {{ Result::Err(v) }}
+        else {{ self.val = v; self.init = 1u8; Result::Ok(()) }}
+    }}
+    fn take(&mut self) -> Option<{val_ty}> {{
+        if self.init != 0u8 {{ self.init = 0u8; Option::Some(self.val) }}
+        else {{ Option::<{val_ty}>::None }}
+    }}
+}}
+"#)
+}
+
+fn generate_rwlock_source(mangled: &str, val_ty: &str) -> String {
+    format!(r#"
+struct {mangled} {{
+    lock: AtomicI64,
+    val: {val_ty},
+}}
+impl {mangled} {{
+    fn new(v: {val_ty}) -> {mangled} {{
+        {mangled} {{ lock: AtomicI64::new(0i64), val: v }}
+    }}
+    fn read(&self) -> {val_ty} {{
+        self.val
+    }}
+    fn get_mut(&mut self) -> &mut {val_ty} {{
+        &mut self.val
+    }}
+    fn set(&mut self, v: {val_ty}) {{
+        self.val = v;
+    }}
+    fn into_inner(self) -> {val_ty} {{
+        self.val
+    }}
+}}
+"#)
+}
+
+fn generate_mpsc_source(elem_ty: &str, sender_ty: &str, receiver_ty: &str) -> String {
+    let is_bool = elem_ty == "bool";
+    let to_u64 = if is_bool { "if v { 1u64 } else { 0u64 }".to_string() } else { "v as u64".to_string() };
+    let from_u64 = if is_bool { "raw != 0u64".to_string() } else { format!("raw as {elem_ty}") };
+    format!(r#"
+struct {sender_ty} {{
+    q: usize,
+}}
+struct {receiver_ty} {{
+    q: usize,
+}}
+impl {sender_ty} {{
+    fn _alloc_q() -> usize {{
+        let q = unsafe {{ blitz_alloc_bytes(32usize) }};
+        unsafe {{
+            blitz_store_usize(q, 0usize);
+            blitz_store_usize(q + 8usize, 0usize);
+            blitz_store_usize(q + 16usize, 0usize);
+            blitz_store_usize(q + 24usize, 0usize);
+        }}
+        q
+    }}
+    fn clone(&self) -> {sender_ty} {{
+        {sender_ty} {{ q: self.q }}
+    }}
+    fn send(&self, v: {elem_ty}) -> Result<(), i32> {{
+        let mut ptr = unsafe {{ blitz_load_usize(self.q) }};
+        let len = unsafe {{ blitz_load_usize(self.q + 8usize) }};
+        let cap = unsafe {{ blitz_load_usize(self.q + 16usize) }};
+        if len >= cap {{
+            let new_cap = if cap == 0usize {{ 16usize }} else {{ cap * 2usize }};
+            let new_ptr = unsafe {{ blitz_alloc_bytes(new_cap * 8usize) }};
+            let mut i = 0usize;
+            while i < len {{
+                unsafe {{ blitz_store_u64(new_ptr + i * 8usize, blitz_load_u64(ptr + i * 8usize)); }}
+                i = i + 1usize;
+            }}
+            if cap > 0usize {{
+                unsafe {{ blitz_free_bytes(ptr, cap * 8usize); }}
+            }}
+            ptr = new_ptr;
+            unsafe {{
+                blitz_store_usize(self.q, ptr);
+                blitz_store_usize(self.q + 16usize, new_cap);
+            }}
+        }}
+        unsafe {{
+            blitz_store_u64(ptr + len * 8usize, {to_u64});
+            blitz_store_usize(self.q + 8usize, len + 1usize);
+        }}
+        Result::Ok(())
+    }}
+}}
+impl {receiver_ty} {{
+    fn try_recv(&self) -> Result<{elem_ty}, i32> {{
+        let ptr = unsafe {{ blitz_load_usize(self.q) }};
+        let len = unsafe {{ blitz_load_usize(self.q + 8usize) }};
+        let head = unsafe {{ blitz_load_usize(self.q + 24usize) }};
+        if head < len {{
+            let raw = unsafe {{ blitz_load_u64(ptr + head * 8usize) }};
+            unsafe {{ blitz_store_usize(self.q + 24usize, head + 1usize); }}
+            Result::Ok({from_u64})
+        }} else {{
+            Result::Err(1i32)
+        }}
+    }}
+    fn recv(&self) -> Result<{elem_ty}, i32> {{
+        self.try_recv()
+    }}
+}}
+"#)
+}
+
+fn generate_hashmap_struct_source(
+    mangled: &str,
+    key_ty: &str,
+    val_ty: &str,
+    keys_vec_ty: &str,
+    vals_vec_ty: &str,
+    active_vec_ty: &str,
+    fields: &[(String, String)],
+) -> String {
+    let mut eq_parts = Vec::new();
+    for (fname, fty) in fields {
+        if fty == "&str" || fty == "String" {
+            eq_parts.push(format!("a.{fname} == b.{fname}"));
+        } else {
+            eq_parts.push(format!("a.{fname} == b.{fname}"));
+        }
+    }
+    let eq_expr = if eq_parts.is_empty() { "true".to_string() } else { eq_parts.join(" && ") };
+    format!(r#"
+struct {mangled} {{
+    keys: {keys_vec_ty},
+    vals: {vals_vec_ty},
+    active: {active_vec_ty},
+    len: usize,
+}}
+impl {mangled} {{
+    fn new() -> {mangled} {{
+        {mangled} {{
+            keys: {keys_vec_ty}::new(),
+            vals: {vals_vec_ty}::new(),
+            active: {active_vec_ty}::new(),
+            len: 0usize,
+        }}
+    }}
+    fn with_capacity(_cap: usize) -> {mangled} {{
+        {mangled}::new()
+    }}
+    fn len(&self) -> usize {{ self.len }}
+    fn is_empty(&self) -> bool {{ self.len == 0usize }}
+    fn keys_eq(a: {key_ty}, b: {key_ty}) -> bool {{
+        {eq_expr}
+    }}
+    fn insert(&mut self, key: {key_ty}, val: {val_ty}) {{
+        let mut ks = self.keys;
+        let mut vs = self.vals;
+        let mut act = self.active;
+        let n = ks.len();
+        let mut i = 0usize;
+        while i < n {{
+            if act.at(i) == 1u8 && {mangled}::keys_eq(ks.at(i), key) {{
+                vs.set(i, val);
+                ks.cap = 0usize; vs.cap = 0usize; act.cap = 0usize;
+                return;
+            }}
+            i = i + 1usize;
+        }}
+        ks.push(key);
+        vs.push(val);
+        act.push(1u8);
+        self.keys.ptr = ks.ptr; self.keys.len = ks.len; self.keys.cap = ks.cap;
+        self.vals.ptr = vs.ptr; self.vals.len = vs.len; self.vals.cap = vs.cap;
+        self.active.ptr = act.ptr; self.active.len = act.len; self.active.cap = act.cap;
+        ks.cap = 0usize; vs.cap = 0usize; act.cap = 0usize;
+        self.len = self.len + 1usize;
+    }}
+    fn get(&self, key: {key_ty}) -> Option<{val_ty}> {{
+        let n = self.keys.len();
+        let mut i = 0usize;
+        while i < n {{
+            if self.active.at(i) == 1u8 && {mangled}::keys_eq(self.keys.at(i), key) {{
+                return Option::Some(self.vals.at(i));
+            }}
+            i = i + 1usize;
+        }}
+        Option::<{val_ty}>::None
+    }}
+    fn contains_key(&self, key: {key_ty}) -> bool {{
+        self.get(key).is_some()
+    }}
+    fn remove(&mut self, key: {key_ty}) -> Option<{val_ty}> {{
+        let n = self.keys.len();
+        let mut i = 0usize;
+        while i < n {{
+            if self.active.at(i) == 1u8 && {mangled}::keys_eq(self.keys.at(i), key) {{
+                self.active.set(i, 0u8);
+                self.len = self.len - 1usize;
+                return Option::Some(self.vals.at(i));
+            }}
+            i = i + 1usize;
+        }}
+        Option::<{val_ty}>::None
+    }}
+    fn clear(&mut self) {{
+        self.keys.clear();
+        self.vals.clear();
+        self.active.clear();
+        self.len = 0usize;
+    }}
+}}
+"#)
+}
+
 /// Split `Foo<A, B<C>>` into `Some(("Foo", vec!["A", "B<C>"]))`.
 fn split_generic_type(ty: &str) -> Option<(&str, Vec<String>)> {
     let open = ty.find('<')?;
@@ -3009,6 +3605,19 @@ fn normalize_builtin_type(ty: &str) -> &str {
         "fmt::Result" | "std::fmt::Result" | "core::fmt::Result" => "Result<$Unit,i32>",
         "fmt::Error" | "std::fmt::Error" | "core::fmt::Error" => "i32",
         "Chars" | "std::str::Chars" | "core::str::Chars" => "VecIter<u32>",
+        "Poll" | "std::task::Poll" | "core::task::Poll" => "Poll",
+        "Context" | "std::task::Context" | "core::task::Context" => "Context",
+        "Future" | "std::future::Future" | "core::future::Future" => "Future",
+        "FromStr" | "std::str::FromStr" | "core::str::FromStr" => "FromStr",
+        "proc_macro::TokenStream" | "TokenStream" => "TokenStream",
+        "Pin" | "std::pin::Pin" | "core::pin::Pin" => "Pin",
+        "BinaryHeap" | "std::collections::BinaryHeap" | "alloc::collections::BinaryHeap" => "BinaryHeap",
+        "LinkedList" | "std::collections::LinkedList" | "alloc::collections::LinkedList" => "LinkedList",
+        "OnceLock" | "std::sync::OnceLock" => "OnceLock",
+        "RwLock" | "std::sync::RwLock" => "RwLock",
+        "PathBuf" | "Path" | "std::path::PathBuf" | "std::path::Path" => "PathBuf",
+        "Sender" | "std::sync::mpsc::Sender" => "Sender",
+        "Receiver" | "std::sync::mpsc::Receiver" => "Receiver",
         other => other,
     }
 }
@@ -3051,6 +3660,11 @@ fn mangle_type(ty: &str) -> String {
 fn subst_type(ty: &str, map: &HashMap<String, String>) -> String {
     if let Some(rep) = map.get(ty) {
         return rep.clone();
+    }
+    if let Some((head, assoc)) = ty.split_once("::") {
+        if let Some(rep) = map.get(head) {
+            return format!("{rep}::{assoc}");
+        }
     }
     if let Some(elem) = extract_slice_elem(ty) {
         return format!("&[{}]", subst_type(elem, map));
@@ -3327,6 +3941,7 @@ struct MonoCtx {
     global_assoc_map: HashMap<String, String>,
     closure_counter: usize,
     total_instantiations: usize,
+    current_fn_ret: Option<String>,
 }
 
 impl MonoCtx {
@@ -3347,6 +3962,9 @@ impl MonoCtx {
                 if bound.starts_with('?') || bound.starts_with("$assoc:") { continue; }
                 let norm = normalize_trait_name(bound);
                 if matches!(norm.as_str(), "Sized" | "Send" | "Sync" | "Unpin" | "Error") {
+                    continue;
+                }
+                if matches!(norm.as_str(), "Fn" | "FnMut" | "FnOnce") && stripped.starts_with("__blitz_closure_") {
                     continue;
                 }
                 let is_builtin_scalar = matches!(
@@ -3574,6 +4192,8 @@ impl MonoCtx {
 
     /// Ensure any `Name<Args>` inside `ty` is instantiated as a concrete Record/Enum (plus its generic impl methods).
     fn ensure_type(&mut self, ty: &str) -> Result<String, String> {
+        let resolved_assoc = self.global_assoc_map.get(ty.trim()).cloned();
+        let ty = resolved_assoc.as_deref().unwrap_or(ty);
         let ty = normalize_builtin_type(ty);
         if ty == "Formatter" {
             self.ensure_formatter()?;
@@ -3736,7 +4356,7 @@ impl MonoCtx {
                     self.bump_instantiations()?;
                     let (sz, load_body, store_body, helpers) = self.elem_stride_and_codec(&mangled, &concrete_args[0])?;
                     let src = generate_rc_source(&mangled, &concrete_args[0], sz, &load_body, &store_body, &helpers, base == "Arc");
-                    let parsed = frontend::parse_program(&src)?;
+                    let parsed = frontend::parse_internal_program(&src)?;
                     for r in parsed.records {
                         self.concrete_record_fields.insert(r.name.clone(), r.fields.clone());
                         self.record_instances.insert(r.name.clone(), (base.into(), concrete_args.clone()));
@@ -3756,7 +4376,7 @@ impl MonoCtx {
                     self.bump_instantiations()?;
                     let (sz, load_body, store_body, helpers) = self.elem_stride_and_codec(&mangled, &concrete_args[0])?;
                     let src = generate_cell_source(&mangled, &concrete_args[0], sz, &load_body, &store_body, &helpers);
-                    let parsed = frontend::parse_program(&src)?;
+                    let parsed = frontend::parse_internal_program(&src)?;
                     for r in parsed.records {
                         self.concrete_record_fields.insert(r.name.clone(), r.fields.clone());
                         self.record_instances.insert(r.name.clone(), ("Cell".into(), concrete_args.clone()));
@@ -3778,7 +4398,7 @@ impl MonoCtx {
                     let refmut_m = format!("{mangled}__RefMut");
                     let (sz, load_body, store_body, helpers) = self.elem_stride_and_codec(&mangled, &concrete_args[0])?;
                     let src = generate_refcell_source(&mangled, &ref_m, &refmut_m, &concrete_args[0], sz, &load_body, &store_body, &helpers);
-                    let parsed = frontend::parse_program(&src)?;
+                    let parsed = frontend::parse_internal_program(&src)?;
                     for r in parsed.records {
                         self.concrete_record_fields.insert(r.name.clone(), r.fields.clone());
                         let kind = if r.name == ref_m { "Ref" } else if r.name == refmut_m { "RefMut" } else { "RefCell" };
@@ -3798,7 +4418,7 @@ impl MonoCtx {
                 if self.concrete_record_names.insert(mangled.clone()) {
                     self.bump_instantiations()?;
                     let src = generate_btreemap_source(&mangled, &concrete_args[0], &concrete_args[1])?;
-                    let parsed = frontend::parse_program(&src)?;
+                    let parsed = frontend::parse_internal_program(&src)?;
                     for r in parsed.records {
                         self.concrete_record_fields.insert(r.name.clone(), r.fields.clone());
                         self.record_instances.insert(r.name.clone(), ("BTreeMap".into(), concrete_args.clone()));
@@ -3817,7 +4437,7 @@ impl MonoCtx {
                 if self.concrete_record_names.insert(mangled.clone()) {
                     self.bump_instantiations()?;
                     let src = generate_btreeset_source(&mangled, &concrete_args[0])?;
-                    let parsed = frontend::parse_program(&src)?;
+                    let parsed = frontend::parse_internal_program(&src)?;
                     for r in parsed.records {
                         self.concrete_record_fields.insert(r.name.clone(), r.fields.clone());
                         self.record_instances.insert(r.name.clone(), ("BTreeSet".into(), concrete_args.clone()));
@@ -3837,11 +4457,89 @@ impl MonoCtx {
                 }
                 if self.concrete_record_names.insert(mangled.clone()) {
                     self.bump_instantiations()?;
-                    let src = generate_hashmap_source(&mangled, &concrete_args[0], &concrete_args[1])?;
-                    let parsed = frontend::parse_program(&src)?;
+                    let src = match generate_hashmap_source(&mangled, &concrete_args[0], &concrete_args[1]) {
+                        Ok(s) => s,
+                        Err(e) => {
+                            if let Some(fields) = self.concrete_record_fields.get(&concrete_args[0]).cloned() {
+                                let kvt = self.ensure_type(&format!("Vec<{}>", concrete_args[0]))?;
+                                let vvt = self.ensure_type(&format!("Vec<{}>", concrete_args[1]))?;
+                                let avt = self.ensure_type("Vec<u8>")?;
+                                generate_hashmap_struct_source(&mangled, &concrete_args[0], &concrete_args[1], &kvt, &vvt, &avt, &fields)
+                            } else {
+                                return Err(e);
+                            }
+                        }
+                    };
+                    let parsed = frontend::parse_internal_program(&src)?;
                     for r in parsed.records {
                         self.concrete_record_fields.insert(r.name.clone(), r.fields.clone());
                         self.record_instances.insert(r.name.clone(), ("HashMap".into(), concrete_args.clone()));
+                        self.concrete_records.push(r);
+                    }
+                    for f in parsed.functions {
+                        self.fn_returns.insert(f.name.clone(), f.result.as_ref().map(|r| mangle_type(r)));
+                        if self.instantiated_fns.insert(f.name.clone()) {
+                            self.fn_queue.push_back(f);
+                        }
+                    }
+                }
+                return Ok(mangled);
+            }
+
+            if matches!(base, "Pin" | "BinaryHeap" | "LinkedList" | "OnceLock" | "RwLock") && !self.generic_records.contains_key(base) {
+                if concrete_args.len() != 1 {
+                    return Err(format!("{base} expects 1 type argument, got {}", concrete_args.len()));
+                }
+                if self.concrete_record_names.insert(mangled.clone()) {
+                    self.bump_instantiations()?;
+                    let src = match base {
+                        "Pin" => generate_pin_source(&mangled, &concrete_args[0]),
+                        "BinaryHeap" => {
+                            let vt = self.ensure_type(&format!("Vec<{}>", concrete_args[0]))?;
+                            generate_binary_heap_source(&mangled, &concrete_args[0], &vt)
+                        }
+                        "LinkedList" => {
+                            let vt = self.ensure_type(&format!("Vec<{}>", concrete_args[0]))?;
+                            generate_linked_list_source(&mangled, &concrete_args[0], &vt)
+                        }
+                        "OnceLock" => {
+                            let z = default_zero_src(&concrete_args[0], &self.concrete_record_fields);
+                            generate_oncelock_source(&mangled, &concrete_args[0], &z)
+                        }
+                        "RwLock" => generate_rwlock_source(&mangled, &concrete_args[0]),
+                        _ => unreachable!(),
+                    };
+                    let parsed = frontend::parse_internal_program(&src)?;
+                    for r in parsed.records {
+                        self.concrete_record_fields.insert(r.name.clone(), r.fields.clone());
+                        self.record_instances.insert(r.name.clone(), (base.to_string(), concrete_args.clone()));
+                        self.concrete_records.push(r);
+                    }
+                    for f in parsed.functions {
+                        self.fn_returns.insert(f.name.clone(), f.result.as_ref().map(|r| mangle_type(r)));
+                        if self.instantiated_fns.insert(f.name.clone()) {
+                            self.fn_queue.push_back(f);
+                        }
+                    }
+                }
+                return Ok(mangled);
+            }
+
+            if (base == "Sender" || base == "Receiver") && !self.generic_records.contains_key(base) {
+                if concrete_args.len() != 1 {
+                    return Err(format!("{base} expects 1 type argument, got {}", concrete_args.len()));
+                }
+                let sender_ty = mangle_generic_name("Sender", &concrete_args);
+                let receiver_ty = mangle_generic_name("Receiver", &concrete_args);
+                if self.concrete_record_names.insert(sender_ty.clone()) {
+                    self.concrete_record_names.insert(receiver_ty.clone());
+                    self.bump_instantiations()?;
+                    let src = generate_mpsc_source(&concrete_args[0], &sender_ty, &receiver_ty);
+                    let parsed = frontend::parse_internal_program(&src)?;
+                    for r in parsed.records {
+                        let kind = if r.name == sender_ty { "Sender" } else { "Receiver" };
+                        self.concrete_record_fields.insert(r.name.clone(), r.fields.clone());
+                        self.record_instances.insert(r.name.clone(), (kind.into(), concrete_args.clone()));
                         self.concrete_records.push(r);
                     }
                     for f in parsed.functions {
@@ -3861,7 +4559,7 @@ impl MonoCtx {
                 if self.concrete_record_names.insert(mangled.clone()) {
                     self.bump_instantiations()?;
                     let src = generate_hashset_source(&mangled, &concrete_args[0])?;
-                    let parsed = frontend::parse_program(&src)?;
+                    let parsed = frontend::parse_internal_program(&src)?;
                     for r in parsed.records {
                         self.concrete_record_fields.insert(r.name.clone(), r.fields.clone());
                         self.record_instances.insert(r.name.clone(), ("HashSet".into(), concrete_args.clone()));
@@ -3885,7 +4583,7 @@ impl MonoCtx {
                     self.bump_instantiations()?;
                     let (sz, load_body, store_body, helpers) = self.elem_stride_and_codec(&mangled, &concrete_args[0])?;
                     let src = generate_vec_deque_source(&mangled, &concrete_args[0], sz, &load_body, &store_body, &helpers);
-                    let parsed = frontend::parse_program(&src)?;
+                    let parsed = frontend::parse_internal_program(&src)?;
                     for r in parsed.records {
                         self.concrete_record_fields.insert(r.name.clone(), r.fields.clone());
                         self.record_instances.insert(r.name.clone(), ("VecDeque".into(), concrete_args.clone()));
@@ -3912,7 +4610,7 @@ impl MonoCtx {
                     self.bump_instantiations()?;
                     let (sz, load_body, store_body, helpers) = self.elem_stride_and_codec(&g_mangled, &concrete_args[0])?;
                     let src = generate_mutex_source(&m_mangled, &g_mangled, &concrete_args[0], sz, &load_body, &store_body, &helpers);
-                    let parsed = frontend::parse_program(&src)?;
+                    let parsed = frontend::parse_internal_program(&src)?;
                     for r in parsed.records {
                         let kind = if r.name == g_mangled { "MutexGuard" } else { "Mutex" };
                         self.concrete_record_fields.insert(r.name.clone(), r.fields.clone());
@@ -4155,7 +4853,7 @@ impl MonoCtx {
                     if self.instantiated_fns.insert(fname.clone()) {
                         let inits: Vec<String> = fields.iter().map(|(f, _)| format!("{f}: self.{f}")).collect();
                         let src = format!("impl {name} {{ fn clone(&self) -> {name} {{ {name} {{ {} }} }} }}", inits.join(", "));
-                        let parsed = frontend::parse_program(&src)?;
+                        let parsed = frontend::parse_internal_program(&src)?;
                         for f in parsed.functions {
                             self.fn_returns.insert(f.name.clone(), Some(name.to_string()));
                             self.fn_queue.push_back(f);
@@ -4168,7 +4866,7 @@ impl MonoCtx {
                         let checks: Vec<String> = fields.iter().map(|(f, _)| format!("self.{f} == other.{f}")).collect();
                         let body = if checks.is_empty() { "true".to_string() } else { checks.join(" && ") };
                         let src = format!("impl {name} {{ fn eq(&self, other: &{name}) -> bool {{ {body} }} }}");
-                        let parsed = frontend::parse_program(&src)?;
+                        let parsed = frontend::parse_internal_program(&src)?;
                         for f in parsed.functions {
                             self.fn_returns.insert(f.name.clone(), Some("bool".into()));
                             self.fn_queue.push_back(f);
@@ -4186,7 +4884,7 @@ impl MonoCtx {
                         }
                         body.push_str("0i32");
                         let src = format!("impl {name} {{ fn cmp_order(&self, other: &{name}) -> i32 {{ {body} }} }}");
-                        let parsed = frontend::parse_program(&src)?;
+                        let parsed = frontend::parse_internal_program(&src)?;
                         for f in parsed.functions {
                             self.fn_returns.insert(f.name.clone(), Some("i32".into()));
                             self.fn_queue.push_back(f);
@@ -4202,7 +4900,7 @@ impl MonoCtx {
                             inits.push(format!("{f}: {def}"));
                         }
                         let src = format!("impl {name} {{ fn default() -> {name} {{ {name} {{ {} }} }} }}", inits.join(", "));
-                        let parsed = frontend::parse_program(&src)?;
+                        let parsed = frontend::parse_internal_program(&src)?;
                         for f in parsed.functions {
                             self.fn_returns.insert(f.name.clone(), Some(name.to_string()));
                             self.fn_queue.push_back(f);
@@ -4224,7 +4922,7 @@ impl MonoCtx {
                                 args.join(", ")
                             )
                         };
-                        let parsed = frontend::parse_program(&src)?;
+                        let parsed = frontend::parse_internal_program(&src)?;
                         for f in parsed.functions {
                             self.fn_returns.insert(f.name.clone(), Some("String".into()));
                             self.fn_queue.push_back(f);
@@ -4264,7 +4962,7 @@ impl MonoCtx {
                         }).collect();
                         let scrut = if is_unit { "*self" } else { "self" };
                         let src = format!("impl {name} {{ fn clone(&self) -> {name} {{ match {scrut} {{ {} }} }} }}", arms.join(", "));
-                        let parsed = frontend::parse_program(&src)?;
+                        let parsed = frontend::parse_internal_program(&src)?;
                         for f in parsed.functions {
                             self.fn_returns.insert(f.name.clone(), Some(name.to_string()));
                             self.fn_queue.push_back(f);
@@ -4294,7 +4992,7 @@ impl MonoCtx {
                             }).collect();
                             format!("impl {name} {{ fn eq(&self, other: &{name}) -> bool {{ match self {{ {} }} }} }}", arms.join(", "))
                         };
-                        let parsed = frontend::parse_program(&src)?;
+                        let parsed = frontend::parse_internal_program(&src)?;
                         for f in parsed.functions {
                             self.fn_returns.insert(f.name.clone(), Some("bool".into()));
                             self.fn_queue.push_back(f);
@@ -4321,7 +5019,7 @@ impl MonoCtx {
                             format!("{name}::{}({})", v0.name, inits.join(", "))
                         };
                         let src = format!("impl {name} {{ fn default() -> {name} {{ {body} }} }}");
-                        let parsed = frontend::parse_program(&src)?;
+                        let parsed = frontend::parse_internal_program(&src)?;
                         for f in parsed.functions {
                             self.fn_returns.insert(f.name.clone(), Some(name.to_string()));
                             self.fn_queue.push_back(f);
@@ -4354,7 +5052,7 @@ impl MonoCtx {
                         }
                         let scrut = if is_unit { "*self" } else { "self" };
                         let src = format!("impl {name} {{ fn debug_str(&self) -> String {{ match {scrut} {{ {} }} String::new() }} }}", arms.join(" "));
-                        let parsed = frontend::parse_program(&src)?;
+                        let parsed = frontend::parse_internal_program(&src)?;
                         for f in parsed.functions {
                             self.fn_returns.insert(f.name.clone(), Some("String".into()));
                             self.fn_queue.push_back(f);
@@ -4594,7 +5292,9 @@ impl MonoCtx {
                         return Some(mangle_type(head));
                     }
                 }
-                self.fn_returns.get(n).cloned().flatten()
+                self.fn_returns.get(n)
+                    .or_else(|| n.strip_prefix("std::").or_else(|| n.strip_prefix("core::")).and_then(|r| self.fn_returns.get(r)))
+                    .cloned().flatten()
             }
             Expr::MethodCall(r, m, _) => {
                 let rty = self.infer_expr_type(r, env)?;
@@ -4761,6 +5461,7 @@ impl MonoCtx {
             test_ignore: false,
             test_should_panic: false,
             is_extern_c: false,
+            is_async: false,
             type_params: vec![],
             lifetime_bounds: vec![],
             param_lifetimes: vec![None; fn_params.len()],
@@ -4874,6 +5575,42 @@ impl MonoCtx {
             }
             return Ok(Expr::Call(fname, vec![pa, pb]));
         }
+        if name == "$async_block" && args.len() == 1 {
+            let pc = self.process_expr(args.into_iter().next().unwrap(), None, env)?;
+            let cty = self.infer_expr_type(&pc, env);
+            let (cname, has_state) = match &pc {
+                Expr::Name(n) => (n.clone(), false),
+                Expr::Record(r, _) => (r.clone(), true),
+                _ => (cty.clone().unwrap_or_default(), true),
+            };
+            let out_ty = self.fn_returns.get(&format!("{cname}::__call")).cloned().flatten().unwrap_or_else(|| "$Unit".into());
+            self.closure_counter += 1;
+            let bname = format!("__BlitzAsyncBlk_{}", self.closure_counter);
+            let poll_ty = self.ensure_type(&format!("Poll<{out_ty}>"))?;
+            let src = if has_state {
+                format!("struct {bname} {{ c: {cname} }} impl {bname} {{ fn poll(&mut self) -> {poll_ty} {{ Poll::Ready(self.c.__call()) }} }}")
+            } else {
+                format!("struct {bname} {{ _u: i32 }} impl {bname} {{ fn poll(&mut self) -> {poll_ty} {{ Poll::Ready({cname}::__call()) }} }}")
+            };
+            let mut parsed = frontend::parse_internal_program(&src)?;
+            for r in parsed.records.drain(..) {
+                self.concrete_record_fields.insert(r.name.clone(), r.fields.clone());
+                self.concrete_record_names.insert(r.name.clone());
+                self.concrete_records.push(r);
+            }
+            for f in parsed.functions.drain(..) {
+                self.fn_returns.insert(f.name.clone(), f.result.clone());
+                self.fn_sigs.insert(f.name.clone(), (f.params.iter().map(|(_, t)| t.clone()).collect(), f.result.clone()));
+                self.fn_queue.push_back(f);
+            }
+            self.trait_impls.insert((bname.clone(), "Future".into()));
+            self.global_assoc_map.insert(format!("{bname}::Output"), out_ty);
+            return Ok(if has_state {
+                Expr::Record(bname, vec![("c".into(), pc)])
+            } else {
+                Expr::Record(bname, vec![("_u".into(), Expr::Integer("0i32".into()))])
+            });
+        }
         if name == "Default::default" && args.is_empty() {
             let exp = expected.ok_or_else(|| "cannot infer type for Default::default()".to_string())?;
             let def_src = self.default_expr_for_type(exp)?;
@@ -4916,7 +5653,7 @@ impl MonoCtx {
                     return Ok(Expr::Call(format!("{res_ty}::Ok"), vec![Expr::Cast(Box::new(pa), head.to_string())]));
                 }
             }
-            if head == "char" && args.len() == 1 && matches!(member, "from_u32" | "is_whitespace" | "is_alphabetic" | "is_numeric" | "is_alphanumeric") {
+            if (head == "char" || (head == "u32" && member == "from_u32")) && args.len() == 1 && matches!(member, "from_u32" | "is_whitespace" | "is_alphabetic" | "is_numeric" | "is_alphanumeric") {
                 let pa = self.process_expr(args.into_iter().next().unwrap(), None, env)?;
                 match member {
                     "from_u32" => {
@@ -5090,7 +5827,59 @@ impl MonoCtx {
             if head == "String" && !self.concrete_record_names.contains("String") {
                 self.ensure_string()?;
             }
-            if (head == "Rc" || head == "Arc" || head == "Cell" || head == "RefCell" || head == "BTreeMap" || head == "BTreeSet") && !self.generic_records.contains_key(head) {
+            if head == "Path" && member == "new" && args.len() == 1 {
+                let mut pargs = Vec::with_capacity(1);
+                for a in args { pargs.push(self.process_expr(a, Some("&str"), env)?); }
+                return Ok(Expr::Call("PathBuf::from".into(), pargs));
+            }
+            if matches!(head, "i32" | "i64" | "u32" | "u64" | "usize" | "f64" | "bool") && member == "from_str" && args.len() == 1 {
+                let arg = args.into_iter().next().unwrap();
+                return self.process_method_call(arg, format!("parse::<{head}>"), vec![], env);
+            }
+            if head == "proc_macro::TokenStream" {
+                let mut pargs = Vec::with_capacity(args.len());
+                for a in args { pargs.push(self.process_expr(a, None, env)?); }
+                return Ok(Expr::Call(format!("TokenStream::{member}"), pargs));
+            }
+            if head == "TokenStream" && member == "from_str" && args.len() == 1 {
+                let pa = self.process_expr(args.into_iter().next().unwrap(), Some("&str"), env)?;
+                return Ok(Expr::Call("TokenStream::from_str".into(), vec![pa]));
+            }
+            if head == "String" && member == "from_str" && args.len() == 1 {
+                let pa = self.process_expr(args.into_iter().next().unwrap(), Some("&str"), env)?;
+                return Ok(Expr::Call("Result::Ok".into(), vec![Expr::Call("String::from".into(), vec![pa])]));
+            }
+            if (head == "mpsc" || head == "std::sync::mpsc") && member.starts_with("channel") && args.is_empty() {
+                let elem_ty = if let Some((_, targs)) = split_generic_type(member).or_else(|| member.split_once("::<").and_then(|(b, r)| r.strip_suffix('>').map(|i| (b, vec![i.to_string()])))) {
+                    targs.first().map(|t| mangle_type(t)).unwrap_or_else(|| "i32".into())
+                } else if let Some(exp) = expected {
+                    let inner = strip_ref_box(exp);
+                    self.concrete_record_fields.get(inner)
+                        .and_then(|fs| fs.first())
+                        .and_then(|(_, st)| self.record_instances.get(st))
+                        .and_then(|(_, ga)| ga.first().cloned())
+                        .unwrap_or_else(|| "i32".into())
+                } else {
+                    "i32".into()
+                };
+                let s_ty = self.ensure_type(&format!("Sender<{elem_ty}>"))?;
+                let r_ty = self.ensure_type(&format!("Receiver<{elem_ty}>"))?;
+                let tuple_ty = self.ensure_type(&format!("$tuple<{s_ty},{r_ty}>"))?;
+                self.closure_counter += 1;
+                let ch_fn = format!("__blitz_mpsc_channel_{}", self.closure_counter);
+                if self.instantiated_fns.insert(ch_fn.clone()) {
+                    let src = format!(
+                        "fn {ch_fn}() -> {tuple_ty} {{ let q = {s_ty}::_alloc_q(); {tuple_ty} {{ 0: {s_ty} {{ q: q }}, 1: {r_ty} {{ q: q }} }} }}"
+                    );
+                    for f in frontend::parse_internal_program(&src)?.functions {
+                        self.fn_returns.insert(f.name.clone(), Some(tuple_ty.clone()));
+                        self.fn_sigs.insert(f.name.clone(), (vec![], Some(tuple_ty.clone())));
+                        self.fn_queue.push_back(f);
+                    }
+                }
+                return Ok(Expr::Call(ch_fn, vec![]));
+            }
+            if (head == "Rc" || head == "Arc" || head == "Cell" || head == "RefCell" || head == "BTreeMap" || head == "BTreeSet" || head == "Pin" || head == "BinaryHeap" || head == "LinkedList" || head == "OnceLock" || head == "RwLock") && !self.generic_records.contains_key(head) {
                 let mut pargs = Vec::with_capacity(args.len());
                 for a in args { pargs.push(self.process_expr(a, None, env)?); }
                 if (head == "Rc" || head == "Arc") && member == "clone" && pargs.len() == 1 {
@@ -5116,6 +5905,10 @@ impl MonoCtx {
                 }).or_else(|| {
                     if member == "new" && pargs.len() == 1 && matches!(head, "Rc" | "Arc" | "Cell" | "RefCell") {
                         self.infer_expr_type(&pargs[0], env).map(|t| vec![t])
+                    } else { None }
+                }).or_else(|| {
+                    if matches!(head, "Pin" | "RwLock") && member == "new" {
+                        pargs.first().and_then(|a| self.infer_expr_type(a, env)).map(|t| vec![t])
                     } else { None }
                 }).ok_or_else(|| format!("cannot infer type argument(s) for '{head}::{member}'; add a type annotation or use '{head}::<T>::{member}(...)'"))?;
                 let mangled = self.ensure_type(&format!("{head}<{}>", gargs.join(",")))?;
@@ -5415,6 +6208,9 @@ impl MonoCtx {
         args: Vec<Expr>,
         env: &HashMap<String, String>,
     ) -> Result<Expr, String> {
+        if method == "$await" && args.is_empty() {
+            return self.process_call("block_on".into(), vec![recv], None, env);
+        }
         // Strip method turbofish if present: `parse::<i32>` -> ("parse", Some(["i32"]))
         let (method_base, turbo_args): (String, Option<Vec<String>>) = if let Some((mb, rest)) = method.split_once("::<") {
             if let Some(inner) = rest.strip_suffix('>') {
@@ -6811,7 +7607,8 @@ impl MonoCtx {
         env: &HashMap<String, String>,
     ) -> Result<Expr, String> {
         let mut inner = env.clone();
-        let pstmts = self.process_stmts(stmts, &mut inner, None)?;
+        let fn_ret_owned = self.current_fn_ret.clone();
+        let pstmts = self.process_stmts(stmts, &mut inner, fn_ret_owned.as_deref())?;
         let ptail = match tail {
             Some(t) => Some(Box::new(self.process_expr(*t, expected, &inner)?)),
             None => None,
@@ -7039,8 +7836,10 @@ impl MonoCtx {
                                     } else { None }
                                 });
                                 if let Some(ht) = hint {
-                                    if let Ok(ct) = self.ensure_type(&ht) {
-                                        concrete_ty = Some(ct);
+                                    if !(ht == "&str" && self.infer_expr_type(&expr, env).as_deref() == Some("String")) {
+                                        if let Ok(ct) = self.ensure_type(&ht) {
+                                            concrete_ty = Some(ct);
+                                        }
                                     }
                                 }
                             }
@@ -7073,6 +7872,59 @@ impl MonoCtx {
                                 if let Some(el) = hint_el {
                                     if let Ok(vt) = self.ensure_type(&format!("Vec<{el}>")) {
                                         concrete_ty = Some(vt);
+                                    }
+                                }
+                            }
+                            if matches!(cn.as_str(), "Vec::new" | "Vec::with_capacity" | "std::vec::Vec::new" | "std::vec::Vec::with_capacity") {
+                                fn find_vec_push_ty(ctx: &MonoCtx, var: &str, stmts: &[Stmt], env: &HashMap<String, String>) -> Option<String> {
+                                    let mut senv = env.clone();
+                                    for st in stmts {
+                                        match st {
+                                            Stmt::Let(ln, lty, lrhs) | Stmt::LetMut(ln, lty, lrhs) => {
+                                                if let Some(t) = lty.as_ref().map(|t| mangle_type(t)).or_else(|| ctx.infer_expr_type(lrhs, &senv)) {
+                                                    senv.insert(ln.clone(), t);
+                                                }
+                                            }
+                                            Stmt::Expr(Expr::MethodCall(recv, m, margs)) if m == "push" && margs.len() == 1 => {
+                                                if matches!(&**recv, Expr::Name(vn) if vn == var) {
+                                                    if let Some(t) = ctx.infer_expr_type(&margs[0], &senv) {
+                                                        return Some(t);
+                                                    }
+                                                }
+                                            }
+                                            Stmt::If(_, tb, eb) => {
+                                                if let Some(t) = find_vec_push_ty(ctx, var, tb, &senv).or_else(|| find_vec_push_ty(ctx, var, eb, &senv)) {
+                                                    return Some(t);
+                                                }
+                                            }
+                                            Stmt::While(_, wb) => {
+                                                if let Some(t) = find_vec_push_ty(ctx, var, wb, &senv) {
+                                                    return Some(t);
+                                                }
+                                            }
+                                            _ => {}
+                                        }
+                                    }
+                                    None
+                                }
+                                let mut found_ret = false;
+                                if let Some(ret_ty) = fn_ret {
+                                    if let Some(vt) = ret_ty.strip_prefix("Result__Vec__").and_then(|r| r.split("__").next())
+                                        .or_else(|| ret_ty.strip_prefix("Option__Vec__"))
+                                        .or_else(|| ret_ty.strip_prefix("Vec__"))
+                                    {
+                                        if let Ok(full_vt) = self.ensure_type(&format!("Vec<{vt}>")) {
+                                            concrete_ty = Some(full_vt);
+                                            found_ret = true;
+                                        }
+                                    }
+                                }
+                                if !found_ret {
+                                    let remaining: Vec<Stmt> = it.clone().collect();
+                                    if let Some(el) = find_vec_push_ty(self, &name, &remaining, env) {
+                                        if let Ok(full_vt) = self.ensure_type(&format!("Vec<{el}>")) {
+                                            concrete_ty = Some(full_vt);
+                                        }
                                     }
                                 }
                             }
@@ -7667,6 +8519,127 @@ pub fn monomorphize(program: &mut Program) -> Result<(), String> {
         program.enums.append(&mut p.enums);
         program.functions.append(&mut p.functions);
     }
+    if !user_enums.contains("Poll") && !user_records.contains("Poll") {
+        let mut p = frontend::parse_program(PRELUDE_POLL)?;
+        program.enums.append(&mut p.enums);
+        program.functions.append(&mut p.functions);
+    }
+    let prog_dbg = format!("{:?}", program);
+    let needs_async_rt = program.functions.iter().any(|f| f.is_async)
+        || prog_dbg.contains("block_on")
+        || prog_dbg.contains("Context")
+        || prog_dbg.contains("$async_block")
+        || prog_dbg.contains("$await");
+    if needs_async_rt && !user_records.contains("Context") && !program.functions.iter().any(|f| f.name == "block_on") {
+        let mut p = frontend::parse_program(PRELUDE_ASYNC_RT)?;
+        program.records.append(&mut p.records);
+        program.functions.append(&mut p.functions);
+    }
+    let needs_proc_macro = !program.proc_macros.is_empty() || prog_dbg.contains("TokenStream");
+    if needs_proc_macro && !user_records.contains("TokenStream") {
+        let mut p = frontend::parse_program(PRELUDE_PROC_MACRO)?;
+        program.records.append(&mut p.records);
+        program.functions.append(&mut p.functions);
+    }
+    let needs_path = prog_dbg.contains("PathBuf");
+    if needs_path && !user_records.contains("PathBuf") {
+        let mut p = frontend::parse_program(PRELUDE_PATH)?;
+        program.records.append(&mut p.records);
+        program.functions.append(&mut p.functions);
+    }
+
+    // 1b. Lower `async fn` into Future state structs + `impl Future`.
+    fn wrap_async_stmt(st: &mut Stmt) {
+        match st {
+            Stmt::Return(opt) => {
+                let inner = opt.take().unwrap_or_else(|| {
+                    Expr::Record("$Unit".into(), vec![("_u".into(), Expr::Integer("0i32".into()))])
+                });
+                *opt = Some(Expr::Call("Poll::Ready".into(), vec![inner]));
+            }
+            Stmt::If(_, tb, eb) => {
+                for s in tb { wrap_async_stmt(s); }
+                for s in eb { wrap_async_stmt(s); }
+            }
+            Stmt::While(_, wb) | Stmt::LabeledWhile(_, _, wb) => {
+                for s in wb { wrap_async_stmt(s); }
+            }
+            Stmt::ForIn(_, _, body) => {
+                for s in body { wrap_async_stmt(s); }
+            }
+            Stmt::Match(_, arms) => {
+                for (_, body) in arms {
+                    for s in body { wrap_async_stmt(s); }
+                }
+            }
+            _ => {}
+        }
+    }
+    for f in &mut program.functions {
+        if !f.is_async { continue; }
+        f.is_async = false;
+        let out_ty = f.result.clone().unwrap_or_else(|| "$Unit".into());
+        let fut_name = format!("__BlitzFut_{}", f.name.replace("::", "_"));
+        let fut_target = if f.type_params.is_empty() {
+            fut_name.clone()
+        } else {
+            let targs: Vec<&str> = f.type_params.iter().map(|(t, _)| t.as_str()).collect();
+            format!("{fut_name}<{}>", targs.join(","))
+        };
+        let fields = if f.params.is_empty() {
+            vec![("_u".into(), "i32".into())]
+        } else {
+            f.params.clone()
+        };
+        program.records.push(Record {
+            name: fut_name.clone(),
+            type_params: f.type_params.iter().map(|(t, _)| t.clone()).collect(),
+            fields,
+            repr: frontend::RecordRepr::Rust,
+            derives: vec![],
+        });
+        let mut poll_stmts: Vec<Stmt> = f.params.iter()
+            .map(|(pn, pt)| Stmt::Let(pn.clone(), Some(pt.clone()), Expr::Field("self".into(), pn.clone())))
+            .collect();
+        for st in &mut f.statements { wrap_async_stmt(st); }
+        poll_stmts.append(&mut f.statements);
+        let wrapped_tail = Some(Expr::Call("Poll::Ready".into(), vec![
+            f.tail.take().unwrap_or_else(|| {
+                Expr::Record("$Unit".into(), vec![("_u".into(), Expr::Integer("0i32".into()))])
+            })
+        ]));
+        let poll_fn = Function {
+            name: format!("{fut_name}::poll"),
+            source_line: f.source_line,
+            is_test: false,
+            test_ignore: false,
+            test_should_panic: false,
+            is_extern_c: false,
+            is_async: false,
+            type_params: f.type_params.clone(),
+            lifetime_bounds: vec![],
+            param_lifetimes: vec![None],
+            result_lifetime: None,
+            params: vec![("self".into(), format!("&mut {fut_target}"))],
+            result: Some(format!("Poll<{out_ty}>")),
+            statements: poll_stmts,
+            tail: wrapped_tail,
+        };
+        program.trait_impls.push(frontend::TraitImpl {
+            trait_name: "Future".into(),
+            target: fut_target.clone(),
+            type_params: f.type_params.clone(),
+            assoc_types: vec![("Output".into(), out_ty)],
+            methods: vec![poll_fn],
+        });
+        let ctor_inits = if f.params.is_empty() {
+            vec![("_u".into(), Expr::Integer("0i32".into()))]
+        } else {
+            f.params.iter().map(|(pn, _)| (pn.clone(), Expr::Name(pn.clone()))).collect()
+        };
+        f.result = Some(fut_target.clone());
+        f.tail = Some(Expr::Record(fut_target, ctor_inits));
+    }
 
     // 2. Validate traits and merge TraitImpl methods into program.functions.
     let mut trait_defs: HashMap<String, TraitDef> = HashMap::new();
@@ -7714,6 +8687,8 @@ pub fn monomorphize(program: &mut Program) -> Result<(), String> {
         ("Fn", "trait Fn {}"),
         ("FnMut", "trait FnMut {}"),
         ("FnOnce", "trait FnOnce {}"),
+        ("Future", "trait Future { type Output; }"),
+        ("FromStr", "trait FromStr { type Err; fn from_str(s: &str) -> Result<Self, Self::Err>; }"),
     ] {
         if !program.traits.iter().any(|t| t.name == tname) {
             if let Ok(mut parsed) = frontend::parse_program(tsrc) {
@@ -7923,6 +8898,7 @@ pub fn monomorphize(program: &mut Program) -> Result<(), String> {
         global_assoc_map,
         closure_counter: 0,
         total_instantiations: 0,
+        current_fn_ret: None,
     };
 
     // Resolve generic field types on existing concrete records/enums and expand #[derive(...)].
@@ -7973,7 +8949,9 @@ pub fn monomorphize(program: &mut Program) -> Result<(), String> {
         let mut env: HashMap<String, String> = f.params.iter().cloned().collect();
         let ret_clone = if is_impl_ret { None } else { f.result.clone() };
         let stmts = std::mem::take(&mut f.statements);
+        ctx.current_fn_ret = ret_clone.clone();
         f.statements = ctx.process_stmts(stmts, &mut env, ret_clone.as_deref())?;
+        ctx.current_fn_ret = None;
         if let Some(tail) = f.tail.take() {
             let mut pt = ctx.process_expr(tail, ret_clone.as_deref(), &env)?;
             if f.result.as_deref().is_none_or(|r| r == "()") && matches!(pt, Expr::Record(ref n, _) if n == "$Unit") {

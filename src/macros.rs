@@ -596,6 +596,37 @@ fn parse_macro_rules_def(body: &[Tok]) -> Result<Vec<MacroRule>, String> {
     Ok(rules)
 }
 
+fn render_quote_toks(toks: &[Tok], fmt: &mut String, args: &mut Vec<String>) {
+    let mut i = 0usize;
+    while i < toks.len() {
+        if i > 0 { fmt.push(' '); }
+        if matches!(&toks[i], Tok::Punct(p) if p == "#") {
+            if let Some(Tok::Ident(var)) = toks.get(i + 1) {
+                fmt.push_str("{}");
+                args.push(var.clone());
+                i += 2;
+                continue;
+            }
+        }
+        match &toks[i] {
+            Tok::Ident(s) => fmt.push_str(s),
+            Tok::Lit(s) => fmt.push_str(&s.replace('\\', "\\\\").replace('"', "\\\"")),
+            Tok::Punct(s) => fmt.push_str(s),
+            Tok::Group(ch, inner) => {
+                let (open, close) = match ch {
+                    '(' => ("(", ")"),
+                    '[' => ("[", "]"),
+                    _ => ("{{", "}}"),
+                };
+                fmt.push_str(open);
+                render_quote_toks(inner, fmt, args);
+                fmt.push_str(close);
+            }
+        }
+        i += 1;
+    }
+}
+
 fn expand_toks(
     toks: &[Tok],
     macros: &HashMap<String, Vec<MacroRule>>,
@@ -610,6 +641,20 @@ fn expand_toks(
         if let Tok::Ident(name) = &toks[i] {
             if matches!(toks.get(i + 1), Some(Tok::Punct(p)) if p == "!") {
                 if let Some(Tok::Group(_, args)) = toks.get(i + 2) {
+                    if name == "quote" && !macros.contains_key("quote") {
+                        let mut fmt = String::new();
+                        let mut qargs = Vec::new();
+                        render_quote_toks(args, &mut fmt, &mut qargs);
+                        let args_str = if qargs.is_empty() {
+                            String::new()
+                        } else {
+                            format!(", {}", qargs.join(", "))
+                        };
+                        let code = format!("TokenStream::from_str(format!(\"{fmt}\"{args_str}).as_str()).unwrap()");
+                        out.extend(tokenize_tt(&code)?);
+                        i += 3;
+                        continue;
+                    }
                     if let Some(rules) = macros.get(name) {
                         let mut expanded = None;
                         for rule in rules {
@@ -693,13 +738,13 @@ fn extract_macros_toks(
 /// Expand all `macro_rules!` definitions and invocations in `source`.
 /// Fast-paths immediately with zero allocation when `macro_rules` is absent.
 pub fn expand_source(source: &str) -> Result<String, String> {
-    if !source.contains("macro_rules") {
+    if !source.contains("macro_rules") && !source.contains("quote") {
         return Ok(source.to_string());
     }
     let toks = tokenize_tt(source)?;
     let mut macros = HashMap::<String, Vec<MacroRule>>::new();
     let remaining = extract_macros_toks(&toks, &mut macros)?;
-    if macros.is_empty() {
+    if macros.is_empty() && !source.contains("quote") {
         return Ok(source.to_string());
     }
     let expanded = expand_toks(&remaining, &macros, 0)?;

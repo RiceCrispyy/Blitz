@@ -32,6 +32,7 @@ pub struct Manifest {
     pub workspace_deps: BTreeMap<String, DepSpec>,
     pub bins: Vec<(String, PathBuf)>,
     pub is_workspace_only: bool,
+    pub is_proc_macro: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -230,6 +231,7 @@ pub fn parse_manifest(path: &Path) -> io::Result<Manifest> {
     let mut workspace_members = Vec::<String>::new();
     let mut workspace_deps = BTreeMap::<String, DepSpec>::new();
     let mut bins = Vec::<(String, PathBuf)>::new();
+    let mut is_proc_macro = false;
     let mut cur_bin_name: Option<String> = None;
     let mut cur_bin_path: Option<PathBuf> = None;
     let mut section = String::new();
@@ -349,6 +351,8 @@ pub fn parse_manifest(path: &Path) -> io::Result<Manifest> {
                         entry = Some(PathBuf::from(unquoted));
                     }
                 }
+            } else if key == "proc-macro" && val == "true" {
+                is_proc_macro = true;
             }
         } else if section == "workspace" {
             if key == "members" {
@@ -445,6 +449,7 @@ pub fn parse_manifest(path: &Path) -> io::Result<Manifest> {
         workspace_deps,
         bins,
         is_workspace_only,
+        is_proc_macro,
     })
 }
 
@@ -1232,6 +1237,221 @@ fn scaffold_project(dir: &Path, pkg_name: &str, is_lib: bool, blitz_only: bool) 
     Ok(())
 }
 
+fn is_dep_proc_macro(dep_entry: &Path) -> bool {
+    let Some(dir) = dep_entry.parent().and_then(|p| p.parent()) else { return false; };
+    for name in ["Cargo.toml", "Blitz.toml"] {
+        let mp = dir.join(name);
+        if mp.is_file() {
+            if let Ok(m) = parse_manifest(&mp) {
+                return m.is_proc_macro;
+            }
+        }
+    }
+    false
+}
+
+fn build_proc_macro_runner(
+    dep_entry: &Path,
+    crate_name: &str,
+    target_root: &Path,
+) -> io::Result<(PathBuf, Vec<crate::frontend::ProcMacroDecl>)> {
+    let src = fs::read_to_string(dep_entry)?;
+    let prog = crate::frontend::parse_program_with_config(&src, &CompileConfig::host_default()).map_err(err)?;
+    let pm_dir = target_root.join("blitz").join("proc_macros");
+    fs::create_dir_all(&pm_dir)?;
+    let runner_src = pm_dir.join(format!("{crate_name}_runner.rs"));
+    let runner_exe = pm_dir.join(format!("{crate_name}{}", std::env::consts::EXE_SUFFIX));
+
+    let mut dispatch = String::new();
+    for decl in &prog.proc_macros {
+        let key = match &decl.kind {
+            crate::frontend::ProcMacroKind::Func => decl.fn_name.clone(),
+            crate::frontend::ProcMacroKind::Derive(d) => format!("derive:{d}"),
+            crate::frontend::ProcMacroKind::Attribute => format!("attr:{}", decl.fn_name),
+        };
+        let call = match &decl.kind {
+            crate::frontend::ProcMacroKind::Attribute => {
+                format!("{}(TokenStream::from_str(\"\").unwrap(), TokenStream::from_str(inp.as_str()).unwrap())", decl.fn_name)
+            }
+            _ => format!("{}(TokenStream::from_str(inp.as_str()).unwrap())", decl.fn_name),
+        };
+        dispatch.push_str(&format!(
+            "    if kind == \"{key}\" {{ let out = {call}; print!(\"{{}}\", out.to_string()); return; }}\n"
+        ));
+    }
+    let full_src = format!(
+        "{src}\nfn main() {{\n    let kind = env::arg(1usize).unwrap();\n    let path = env::arg(2usize).unwrap();\n    let inp = fs::read_to_string(path.as_str()).unwrap();\n{dispatch}}}\n"
+    );
+    fs::write(&runner_src, &full_src)?;
+    let mut cfg = CompileConfig::host_default();
+    cfg.base_dir = dep_entry.parent().map(Path::to_path_buf);
+    let _ = compile_independent_native_cached(&runner_src, &[], &cfg, &[], &runner_exe, false, None).map_err(err)?;
+    Ok((runner_exe, prog.proc_macros))
+}
+
+fn invoke_proc_macro(runner: &Path, key: &str, input: &str, tmp_dir: &Path, idx: usize) -> io::Result<String> {
+    let inp_file = tmp_dir.join(format!("pm_in_{idx}.rs"));
+    fs::write(&inp_file, input)?;
+    let out = Command::new(runner).arg(key).arg(&inp_file).output()?;
+    if !out.status.success() {
+        return Err(err(format!("proc-macro `{key}` failed: {}", String::from_utf8_lossy(&out.stderr))));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+fn find_matching_delim(s: &str, open_idx: usize, open: u8, close: u8) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut depth = 0usize;
+    let mut i = open_idx;
+    while i < bytes.len() {
+        if bytes[i] == b'"' {
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' { i += 2; continue; }
+                if bytes[i] == b'"' { i += 1; break; }
+                i += 1;
+            }
+            continue;
+        }
+        if bytes[i] == open { depth += 1; }
+        else if bytes[i] == close {
+            depth -= 1;
+            if depth == 0 { return Some(i); }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn maybe_expand_proc_macros(
+    entry_path: &Path,
+    resolved_deps: &[ResolvedDep],
+    target_root: &Path,
+) -> io::Result<Option<PathBuf>> {
+    let pm_deps: Vec<&ResolvedDep> = resolved_deps.iter().filter(|d| is_dep_proc_macro(&d.entry)).collect();
+    if pm_deps.is_empty() {
+        return Ok(None);
+    }
+    let pm_crate_names: Vec<String> = pm_deps.iter().map(|d| d.crate_name.clone()).collect();
+    let mut runners = Vec::new();
+    for d in pm_deps {
+        runners.push(build_proc_macro_runner(&d.entry, &d.crate_name, target_root)?);
+    }
+    let mut src = fs::read_to_string(entry_path)?;
+    for cname in &pm_crate_names {
+        let prefix = format!("use {cname}");
+        let mut filtered = String::with_capacity(src.len());
+        for line in src.lines() {
+            let t = line.trim_start();
+            if t.starts_with(&prefix) && t[prefix.len()..].starts_with([':', ';', ' ']) {
+                continue;
+            }
+            filtered.push_str(line);
+            filtered.push('\n');
+        }
+        src = filtered;
+    }
+    let pm_dir = target_root.join("blitz").join("proc_macros");
+    fs::create_dir_all(&pm_dir)?;
+    let mut counter = 0usize;
+
+    // 1. Expand #[derive(CustomDerive)]
+    for (runner, decls) in &runners {
+        for decl in decls {
+            if let crate::frontend::ProcMacroKind::Derive(dname) = &decl.kind {
+                let pat = format!("#[derive({dname})]");
+                while let Some(pos) = src.find(&pat) {
+                    let after = &src[pos + pat.len()..];
+                    if let Some(brace_rel) = after.find('{') {
+                        let brace_abs = pos + pat.len() + brace_rel;
+                        if let Some(end_brace) = find_matching_delim(&src, brace_abs, b'{', b'}') {
+                            let item = &src[pos + pat.len()..=end_brace];
+                            counter += 1;
+                            let generated = invoke_proc_macro(runner, &format!("derive:{dname}"), item.trim(), &pm_dir, counter)?;
+                            let mut next = String::with_capacity(src.len() + generated.len());
+                            next.push_str(&src[..pos]);
+                            next.push_str(item);
+                            next.push('\n');
+                            next.push_str(&generated);
+                            next.push_str(&src[end_brace + 1..]);
+                            src = next;
+                            continue;
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    // 2. Expand #[attr_macro]
+    for (runner, decls) in &runners {
+        for decl in decls {
+            if matches!(decl.kind, crate::frontend::ProcMacroKind::Attribute) {
+                let pat = format!("#[{}]", decl.fn_name);
+                while let Some(pos) = src.find(&pat) {
+                    let after = &src[pos + pat.len()..];
+                    if let Some(brace_rel) = after.find('{') {
+                        let brace_abs = pos + pat.len() + brace_rel;
+                        if let Some(end_brace) = find_matching_delim(&src, brace_abs, b'{', b'}') {
+                            let item = &src[pos + pat.len()..=end_brace];
+                            counter += 1;
+                            let generated = invoke_proc_macro(runner, &format!("attr:{}", decl.fn_name), item.trim(), &pm_dir, counter)?;
+                            let mut next = String::with_capacity(src.len() + generated.len());
+                            next.push_str(&src[..pos]);
+                            next.push_str(&generated);
+                            next.push_str(&src[end_brace + 1..]);
+                            src = next;
+                            continue;
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    // 3. Expand func_macro!(...) / func_macro! { ... }
+    for (runner, decls) in &runners {
+        for decl in decls {
+            if matches!(decl.kind, crate::frontend::ProcMacroKind::Func) {
+                for (open, close, _suffix) in [('(', ')', ");"), ('(', ')', ")"), ('{', '}', "}")] {
+                    let pat = format!("{}!{open}", decl.fn_name);
+                    while let Some(pos) = src.find(&pat) {
+                        let open_abs = pos + decl.fn_name.len() + 1;
+                        if let Some(close_abs) = find_matching_delim(&src, open_abs, open as u8, close as u8) {
+                            let inner = &src[open_abs + 1..close_abs];
+                            counter += 1;
+                            let generated = invoke_proc_macro(runner, &decl.fn_name, inner.trim(), &pm_dir, counter)?;
+                            let trimmed_gen = generated.trim_end();
+                            let eat_semi = (trimmed_gen.ends_with('}') || trimmed_gen.ends_with(';'))
+                                && src[close_abs + 1..].starts_with(';');
+                            let end_eat = if eat_semi {
+                                close_abs + 2
+                            } else {
+                                close_abs + 1
+                            };
+                            let mut next = String::with_capacity(src.len() + generated.len());
+                            next.push_str(&src[..pos]);
+                            next.push_str(&generated);
+                            next.push_str(&src[end_eat..]);
+                            src = next;
+                            continue;
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    let expanded_path = pm_dir.join(
+        entry_path.file_name().unwrap_or_else(|| OsStr::new("expanded.rs")),
+    );
+    fs::write(&expanded_path, src)?;
+    Ok(Some(expanded_path))
+}
+
 fn run_single_package_action(
     pkg_dir: &Path,
     target_root: &Path,
@@ -1366,6 +1586,13 @@ fn run_single_package_action(
                 let lib = manifest.entry.file_name().is_some_and(|n| n == "lib.rs");
                 (ep, manifest.name.clone(), lib, dep_entries.clone())
             };
+            if manifest.is_proc_macro {
+                let (runner, decls) = build_proc_macro_runner(&entry_path, &manifest.name.replace('-', "_"), target_root)?;
+                eprintln!("blitz: built proc-macro `{}` ({} exports) -> {}", manifest.name, decls.len(), runner.display());
+                return Ok(ExitCode::SUCCESS);
+            }
+            let entry_path = maybe_expand_proc_macros(&entry_path, &resolved_deps, target_root)?.unwrap_or(entry_path);
+            let use_deps: Vec<(String, PathBuf)> = use_deps.into_iter().filter(|(_, p)| !is_dep_proc_macro(p)).collect();
             if is_lib {
                 let started = Instant::now();
                 let (mut m, _) = crate::ir::compile_file_with_config(&entry_path, &use_deps, &cfg).map_err(err)?;
@@ -1454,6 +1681,8 @@ fn run_single_package_action(
                 fs::create_dir_all(&out_dir)?;
                 (pkg_dir.join(&manifest.entry), out_dir.join(format!("{}{}", manifest.name, std::env::consts::EXE_SUFFIX)), dep_entries.clone(), manifest.name.clone())
             };
+            let entry_path = maybe_expand_proc_macros(&entry_path, &resolved_deps, target_root)?.unwrap_or(entry_path);
+            let use_deps: Vec<(String, PathBuf)> = use_deps.into_iter().filter(|(_, p)| !is_dep_proc_macro(p)).collect();
             let started = Instant::now();
             let mut built_natively = false;
             if manifest.backend != "rustc" {
@@ -1520,7 +1749,9 @@ fn run_single_package_action(
                 return crate::devtools::run_doctests(&doc_files, &dt_deps, &cfg);
             }
             if entry_path.is_file() {
-                let code = run_native_tests_with_config(&entry_path, &dep_entries, &cfg, flags.filter.as_deref())?;
+                let test_entry = maybe_expand_proc_macros(&entry_path, &resolved_deps, target_root)?.unwrap_or(entry_path.clone());
+                let rt_deps: Vec<(String, PathBuf)> = dep_entries.iter().filter(|(_, p)| !is_dep_proc_macro(p)).cloned().collect();
+                let code = run_native_tests_with_config(&test_entry, &rt_deps, &cfg, flags.filter.as_deref())?;
                 if code != ExitCode::SUCCESS {
                     return Ok(code);
                 }
@@ -1768,6 +1999,7 @@ pub fn run_native_tests_with_config(
             test_ignore: false,
             test_should_panic: false,
             is_extern_c: false,
+            is_async: false,
             type_params: vec![],
             lifetime_bounds: vec![],
             param_lifetimes: vec![],

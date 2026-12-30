@@ -2,6 +2,15 @@
 
 Blitz is a zero-dependency Rust compiler and build tool targeting instant zero-linker native compilation on **Linux x86-64 (ELF + DWARF v4)**, **Windows x86-64 (PE64 / COFF)**, **macOS (`x86_64` & `aarch64` Mach-O 64-bit)**, **Linux ARM64 (ELF + built-in ARM64 VM)**, and **WebAssembly / WASI (`wasm32` & `wasm32-wasip1` + built-in Wasm/WASI VM)**, alongside a native `Cargo.toml`/`Blitz.toml` build & sparse-registry layer with built-in SHA-256 caching, parallel crate graphs, project scaffolding, and onefile/onedir packaging.
 
+## Highlights (v1.7.0)
+
+- **100% Pure-Rust Parity Milestone (Zero-Dependency Native Backend)**:
+  - **Async/Await & Futures**: `async fn`, `async { ... }` / `async move { ... }` blocks, `.await`, `Poll<T>`, `Context`, `Future`, and `block_on`.
+  - **Procedural Macros & `TokenStream`**: `[lib] proc-macro = true` native host-runner compilation and expansion for `#[proc_macro]`, `#[proc_macro_derive(Name)]`, and `#[proc_macro_attribute]`, with `proc_macro::TokenStream` and `quote! { ... }`.
+  - **Generics, Collections, Sync & Paths**: HRTBs (`for<'a>`), GATs (`type Item<'a>`), `Pin<P>`, `BinaryHeap<T>`, `LinkedList<T>`, `OnceLock<T>`, `RwLock<T>`, `mpsc::channel` (`Sender<T>` / `Receiver<T>`), `PathBuf` / `Path`, `FromStr`, and struct-key `HashMap<K, V>`.
+  - **Mach-O 64-bit Executables**: `emit_macho64_executable` (`MH_EXECUTE`, `__PAGEZERO`, `__TEXT,__text`, `LC_MAIN`) for `x86_64` and `aarch64` via `--emit macho-exe`.
+  - **Real-world Pure-Rust Crates**: native compilation and testing of `hex` encode/decode, `base64` encode, and `itoa`-style integer formatting.
+
 ## Highlights (v1.6.0)
 
 - **99% Pure-Rust Language & Stdlib Parity (Zero-Dependency Native Backend)**:

@@ -853,6 +853,39 @@ pub fn macho_object(module: &Module, arm64: bool) -> Result<Vec<u8>, String> {
     crate::macho::emit_macho64(&text, &symbols, &extern_names, &relocations, false)
 }
 
+/// Emit a standalone macOS x86-64 Mach-O `MH_EXECUTE` binary (`--emit macho-exe`).
+pub fn macho_executable(module: &Module) -> Result<Vec<u8>, String> {
+    if module.procedures.is_empty() { return Err("no functions to compile".into()); }
+    let mut text = Vec::new();
+    let mut entry_offset = 0u64;
+    let mut found_main = false;
+    let mut offsets: HashMap<String, usize> = HashMap::new();
+    let mut pending_relocs: Vec<(usize, String)> = Vec::new();
+    for p in &module.procedures {
+        if p.operations.iter().any(|op| matches!(op, Op::StaticAddress { .. })) { align(&mut text, 16); }
+        let offset = text.len();
+        offsets.insert(p.name.clone(), offset);
+        if p.name == "main" {
+            entry_offset = offset as u64;
+            found_main = true;
+        }
+        let c = if module.has_wide_values() || module.has_unsigned_values() {
+            compile_wide(p, module, TargetOs::Linux)?
+        } else {
+            compile_function(p)?
+        };
+        for r in c.relocs { pending_relocs.push((r.offset as usize + offset, r.name)); }
+        text.extend(c.bytes);
+    }
+    if !found_main { return Err("macho-exe requires a `main` function".into()); }
+    for (site, name) in pending_relocs {
+        let target = *offsets.get(&name).ok_or_else(|| format!("macho-exe: unresolved symbol '{name}'"))?;
+        let rel = (target as isize - (site as isize + 4)) as i32;
+        text[site..site + 4].copy_from_slice(&rel.to_le_bytes());
+    }
+    crate::macho::emit_macho64_executable(&text, entry_offset, false)
+}
+
 /// Emit a Windows x86-64 PE/COFF relocatable `.obj` file with Win64 ABI and COFF relocations.
 pub fn coff_object(module: &Module) -> Result<Vec<u8>, String> {
     if module.procedures.is_empty() { return Err("no functions to compile".into()); }
@@ -1261,8 +1294,8 @@ pub fn run(args:&[std::ffi::OsString])->Result<(),String>{
         Some("-g") | Some("--debug")=>{debug_info=true;i+=1;}
         _=>return Err(format!("unexpected native option: {:?}",args[i])),
     }}
-    if !matches!(emit,"exe"|"object"|"coff"|"elf-obj"|"elf-debug"|"macho"|"macho-arm64"|"archive"|"lib"|"pe"|"elf"|"wasm"|"wasi") {
-        return Err("--emit must be 'exe', 'object', 'coff', 'elf-obj', 'elf-debug', 'macho', 'macho-arm64', 'archive', 'lib', 'pe', 'elf', 'wasm', or 'wasi'".into());
+    if !matches!(emit,"exe"|"object"|"coff"|"elf-obj"|"elf-debug"|"macho"|"macho-arm64"|"macho-exe"|"archive"|"lib"|"pe"|"elf"|"wasm"|"wasi") {
+        return Err("--emit must be 'exe', 'object', 'coff', 'elf-obj', 'elf-debug', 'macho', 'macho-arm64', 'macho-exe', 'archive', 'lib', 'pe', 'elf', 'wasm', or 'wasi'".into());
     }
     let output=output.ok_or("native requires -o OUTPUT")?;
     let mut module=ir::compile_file(input)?;
@@ -1272,7 +1305,7 @@ pub fn run(args:&[std::ffi::OsString])->Result<(),String>{
         crate::optimizer::optimize(&mut module);
     }
     let is_pe = emit == "pe" || (emit == "exe" && cfg!(target_os = "windows"));
-    let is_raw_artifact = matches!(emit, "object" | "coff" | "elf-obj" | "elf-debug" | "macho" | "macho-arm64" | "archive" | "lib" | "wasm" | "wasi");
+    let is_raw_artifact = matches!(emit, "object" | "coff" | "elf-obj" | "elf-debug" | "macho" | "macho-arm64" | "macho-exe" | "archive" | "lib" | "wasm" | "wasi");
     let src_name = input.file_name().and_then(|s| s.to_str()).unwrap_or("main.rs");
     let bytes = match emit {
         "coff" => coff_object(&module)?,
@@ -1280,6 +1313,7 @@ pub fn run(args:&[std::ffi::OsString])->Result<(),String>{
         "elf-obj" => if debug_info { object_with_debug(&module, src_name)? } else { object(&module)? },
         "macho" => macho_object(&module, false)?,
         "macho-arm64" => macho_object(&module, true)?,
+        "macho-exe" => macho_executable(&module)?,
         "object" => if cfg!(target_os = "windows") && !debug_info { coff_object(&module)? } else if debug_info { object_with_debug(&module, src_name)? } else { object(&module)? },
         "archive" => static_archive(&module, cfg!(target_os = "windows"))?,
         "lib" => static_archive(&module, true)?,

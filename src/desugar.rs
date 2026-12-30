@@ -646,7 +646,7 @@ impl DesugarCtx {
                     }
                 }
                 let rty = self.expr_type(&recv, env)
-                    .ok_or_else(|| format!("cannot infer receiver type for method '.{method}()'"))?;
+                    .ok_or_else(|| format!("cannot infer receiver type for method '.{method}()' on {recv:?}"))?;
                 let stripped = Self::strip_ref_box(&rty);
                 let base = stripped.strip_prefix("$enum_").unwrap_or(stripped).to_string();
                 let (full_name, mode, _) = self.methods.get(&(base.clone(), method.clone())).cloned()
@@ -2417,6 +2417,7 @@ pub fn desugar(program: &mut Program) -> Result<(), String> {
             test_ignore: false,
             test_should_panic: false,
             is_extern_c: false,
+            is_async: false,
             type_params: vec![],
             lifetime_bounds: vec![],
             param_lifetimes: vec![None],
@@ -2448,6 +2449,7 @@ pub fn desugar(program: &mut Program) -> Result<(), String> {
             test_ignore: false,
             test_should_panic: false,
             is_extern_c: false,
+            is_async: false,
             type_params: vec![],
             lifetime_bounds: vec![],
             param_lifetimes: vec![None],
@@ -2464,6 +2466,7 @@ pub fn desugar(program: &mut Program) -> Result<(), String> {
             test_ignore: false,
             test_should_panic: false,
             is_extern_c: false,
+            is_async: false,
             type_params: vec![],
             lifetime_bounds: vec![],
             param_lifetimes: vec![None],
@@ -2484,6 +2487,7 @@ pub fn desugar(program: &mut Program) -> Result<(), String> {
             test_ignore: false,
             test_should_panic: false,
             is_extern_c: false,
+            is_async: false,
             type_params: vec![],
             lifetime_bounds: vec![],
             param_lifetimes: vec![None],
@@ -2500,6 +2504,7 @@ pub fn desugar(program: &mut Program) -> Result<(), String> {
             test_ignore: false,
             test_should_panic: false,
             is_extern_c: false,
+            is_async: false,
             type_params: vec![],
             lifetime_bounds: vec![],
             param_lifetimes: vec![None, None],

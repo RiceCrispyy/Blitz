@@ -14,10 +14,14 @@ pub const CPU_TYPE_ARM64: u32 = 0x0100_000c;
 pub const CPU_SUBTYPE_X86_64_ALL: u32 = 3;
 pub const CPU_SUBTYPE_ARM64_ALL: u32 = 0;
 pub const MH_OBJECT: u32 = 1;
+pub const MH_EXECUTE: u32 = 2;
+pub const MH_NOUNDEFS: u32 = 0x1;
+pub const MH_PIE: u32 = 0x0020_0000;
 pub const MH_SUBSECTIONS_VIA_SYMBOLS: u32 = 0x0000_2000;
 
 const LC_SYMTAB: u32 = 0x02;
 const LC_SEGMENT_64: u32 = 0x19;
+const LC_MAIN: u32 = 0x8000_0028;
 const S_ATTR_PURE_INSTRUCTIONS: u32 = 0x8000_0000;
 const S_ATTR_SOME_INSTRUCTIONS: u32 = 0x0000_0400;
 const N_UNDF_EXT: u8 = 0x01; // N_EXT | N_UNDF
@@ -186,6 +190,87 @@ pub fn emit_macho64(
     Ok(out)
 }
 
+/// Emit a standalone macOS Mach-O 64-bit executable (`MH_EXECUTE`) with
+/// `__PAGEZERO`, `__TEXT,__text`, and `LC_MAIN` entry point.
+pub fn emit_macho64_executable(
+    text: &[u8],
+    entry_offset: u64,
+    is_arm64: bool,
+) -> Result<Vec<u8>, String> {
+    let header_size = 32usize;
+    let pagezero_size = 72usize;
+    let text_seg_size = 72usize + 80usize;
+    let main_cmd_size = 24usize;
+    let sizeofcmds = pagezero_size + text_seg_size + main_cmd_size;
+    let text_off = align_up(header_size + sizeofcmds, 16);
+    let page_align = if is_arm64 { 0x4000usize } else { 0x1000usize };
+    let file_end = align_up(text_off + text.len(), page_align);
+    let vm_base: u64 = 0x1_0000_0000;
+
+    let mut out = Vec::with_capacity(file_end);
+    // Mach-O 64-bit header (32 bytes)
+    push_u32(&mut out, MH_MAGIC_64);
+    push_u32(&mut out, if is_arm64 { CPU_TYPE_ARM64 } else { CPU_TYPE_X86_64 });
+    push_u32(&mut out, if is_arm64 { CPU_SUBTYPE_ARM64_ALL } else { CPU_SUBTYPE_X86_64_ALL });
+    push_u32(&mut out, MH_EXECUTE);
+    push_u32(&mut out, 3); // __PAGEZERO, __TEXT, LC_MAIN
+    push_u32(&mut out, sizeofcmds as u32);
+    push_u32(&mut out, MH_NOUNDEFS | MH_PIE);
+    push_u32(&mut out, 0);
+
+    // LC_SEGMENT_64: __PAGEZERO
+    push_u32(&mut out, LC_SEGMENT_64);
+    push_u32(&mut out, pagezero_size as u32);
+    push_fixed16(&mut out, "__PAGEZERO");
+    push_u64(&mut out, 0);
+    push_u64(&mut out, vm_base);
+    push_u64(&mut out, 0);
+    push_u64(&mut out, 0);
+    push_u32(&mut out, 0);
+    push_u32(&mut out, 0);
+    push_u32(&mut out, 0);
+    push_u32(&mut out, 0);
+
+    // LC_SEGMENT_64: __TEXT + __text section
+    push_u32(&mut out, LC_SEGMENT_64);
+    push_u32(&mut out, text_seg_size as u32);
+    push_fixed16(&mut out, "__TEXT");
+    push_u64(&mut out, vm_base);
+    push_u64(&mut out, file_end as u64);
+    push_u64(&mut out, 0);
+    push_u64(&mut out, file_end as u64);
+    push_u32(&mut out, 5); // R | X
+    push_u32(&mut out, 5); // R | X
+    push_u32(&mut out, 1); // nsects
+    push_u32(&mut out, 0);
+
+    // section_64: __text
+    push_fixed16(&mut out, "__text");
+    push_fixed16(&mut out, "__TEXT");
+    push_u64(&mut out, vm_base + text_off as u64);
+    push_u64(&mut out, text.len() as u64);
+    push_u32(&mut out, text_off as u32);
+    push_u32(&mut out, 4); // align = 2^4 = 16
+    push_u32(&mut out, 0);
+    push_u32(&mut out, 0);
+    push_u32(&mut out, S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS);
+    push_u32(&mut out, 0);
+    push_u32(&mut out, 0);
+    push_u32(&mut out, 0);
+
+    // LC_MAIN (24 bytes)
+    push_u32(&mut out, LC_MAIN);
+    push_u32(&mut out, main_cmd_size as u32);
+    push_u64(&mut out, text_off as u64 + entry_offset);
+    push_u64(&mut out, 0);
+
+    assert_eq!(out.len(), header_size + sizeofcmds);
+    out.resize(text_off, 0);
+    out.extend_from_slice(text);
+    out.resize(file_end, 0);
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -214,5 +299,15 @@ mod tests {
         ).unwrap();
         assert_eq!(u32::from_le_bytes(obj_arm[0..4].try_into().unwrap()), MH_MAGIC_64);
         assert_eq!(u32::from_le_bytes(obj_arm[4..8].try_into().unwrap()), CPU_TYPE_ARM64);
+
+        let exe_x64 = emit_macho64_executable(&[0xb8, 0x2a, 0x00, 0x00, 0x00, 0xc3], 0, false).unwrap();
+        assert_eq!(u32::from_le_bytes(exe_x64[0..4].try_into().unwrap()), MH_MAGIC_64);
+        assert_eq!(u32::from_le_bytes(exe_x64[12..16].try_into().unwrap()), MH_EXECUTE);
+        assert!(exe_x64.windows(10).any(|w| w == b"__PAGEZERO"));
+        assert!(exe_x64.windows(6).any(|w| w == b"__TEXT"));
+
+        let exe_arm = emit_macho64_executable(&[0x40, 0x05, 0x80, 0x52, 0xc0, 0x03, 0x5f, 0xd6], 0, true).unwrap();
+        assert_eq!(u32::from_le_bytes(exe_arm[4..8].try_into().unwrap()), CPU_TYPE_ARM64);
+        assert_eq!(u32::from_le_bytes(exe_arm[12..16].try_into().unwrap()), MH_EXECUTE);
     }
 }
