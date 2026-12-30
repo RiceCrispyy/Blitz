@@ -3280,6 +3280,53 @@ impl Condvar {
         }
     }
 }
+struct Cursor {
+    data: Vec<u8>,
+    pos: usize,
+}
+impl Cursor {
+    fn new(data: Vec<u8>) -> Cursor {
+        Cursor { data: data, pos: 0usize }
+    }
+    fn position(&self) -> usize {
+        self.pos
+    }
+    fn read_byte(&mut self) -> Option<u8> {
+        if self.pos >= self.data.len() {
+            return Option::<u8>::None;
+        }
+        let b = self.data.at(self.pos);
+        self.pos = self.pos + 1usize;
+        Option::Some(b)
+    }
+    fn remaining(&self) -> usize {
+        if self.pos >= self.data.len() { 0usize } else { self.data.len() - self.pos }
+    }
+}
+"#;
+
+const PRELUDE_COW: &str = r#"
+enum Cow<T> {
+    Borrowed(T),
+    Owned(T),
+}
+impl<T> Cow<T> {
+    fn is_borrowed(&self) -> bool {
+        match self {
+            Cow::Borrowed(_) => true,
+            Cow::Owned(_) => false,
+        }
+    }
+    fn is_owned(&self) -> bool {
+        !self.is_borrowed()
+    }
+    fn into_owned(self) -> T {
+        match self {
+            Cow::Borrowed(v) => v,
+            Cow::Owned(v) => v,
+        }
+    }
+}
 "#;
 
 const PRELUDE_PATH: &str = r#"
@@ -6864,7 +6911,7 @@ impl MonoCtx {
                         }
                     }
                 } else if kind == "VecIter" && rargs.len() == 1
-                    && matches!(method.as_str(), "filter" | "map" | "any" | "all" | "fold" | "for_each" | "find" | "position" | "take_while" | "skip_while")
+                    && matches!(method.as_str(), "filter" | "map" | "any" | "all" | "fold" | "for_each" | "find" | "position" | "take_while" | "skip_while" | "inspect")
                 {
                     let elem = rargs[0].clone();
                     let vec_ty = self.ensure_type(&format!("Vec<{elem}>"))?;
@@ -6945,6 +6992,18 @@ impl MonoCtx {
                                 if self.instantiated_fns.insert(fname.clone()) {
                                     let src = format!(
                                         "impl {rb} {{ fn {mname}(self, f: {f_clean}) -> {rb} {{ let mut __f = f; let mut src = self.data; let mut i = self.pos; while i < src.len() {{ if !__f(src.at(i)) {{ break; }} i = i + 1usize; }} let mut out = {vec_ty}::with_capacity(src.len() - i); while i < src.len() {{ out.push(src.at(i)); i = i + 1usize; }} {rb} {{ data: out, pos: 0usize }} }} }}"
+                                    );
+                                    for f in frontend::parse_program(&src)?.functions {
+                                        self.fn_returns.insert(f.name.clone(), Some(rb.clone()));
+                                        self.fn_queue.push_back(f);
+                                    }
+                                }
+                                return Ok(Expr::MethodCall(Box::new(pr), mname, vec![cl_expr]));
+                            }
+                            "inspect" => {
+                                if self.instantiated_fns.insert(fname.clone()) {
+                                    let src = format!(
+                                        "impl {rb} {{ fn {mname}(self, f: {f_clean}) -> {rb} {{ let mut __f = f; let mut src = self.data; let mut out = {vec_ty}::with_capacity(src.len() - self.pos); let mut i = self.pos; while i < src.len() {{ let item = src.at(i); __f(item); out.push(item); i = i + 1usize; }} {rb} {{ data: out, pos: 0usize }} }} }}"
                                     );
                                     for f in frontend::parse_program(&src)?.functions {
                                         self.fn_returns.insert(f.name.clone(), Some(rb.clone()));
@@ -9024,10 +9083,16 @@ pub fn monomorphize(program: &mut Program) -> Result<(), String> {
         program.records.append(&mut p.records);
         program.functions.append(&mut p.functions);
     }
+    if !user_enums.contains("Cow") && !user_records.contains("Cow") && prog_dbg.contains("Cow") {
+        let mut p = frontend::parse_program(PRELUDE_COW)?;
+        program.enums.append(&mut p.enums);
+        program.functions.append(&mut p.functions);
+    }
     let needs_time_io = prog_dbg.contains("Duration")
         || prog_dbg.contains("Instant")
         || prog_dbg.contains("BufReader")
         || prog_dbg.contains("BufWriter")
+        || prog_dbg.contains("Cursor")
         || prog_dbg.contains("Barrier")
         || prog_dbg.contains("Condvar");
     if needs_time_io && !user_records.contains("Duration") && !user_records.contains("BufReader") {
@@ -9177,6 +9242,10 @@ pub fn monomorphize(program: &mut Program) -> Result<(), String> {
         ("FnOnce", "trait FnOnce {}"),
         ("Future", "trait Future { type Output; }"),
         ("FromStr", "trait FromStr { type Err; fn from_str(s: &str) -> Result<Self, Self::Err>; }"),
+        ("ToString", "trait ToString { fn to_string(&self) -> String; }"),
+        ("Read", "trait Read { fn read_byte(&mut self) -> Option<u8>; }"),
+        ("Write", "trait Write { fn write_str(&mut self, s: &str) -> Result<usize, i32>; fn flush(&mut self) -> Result<i32, i32>; }"),
+        ("BufRead", "trait BufRead { fn read_line(&mut self, buf: &mut String) -> usize; }"),
     ] {
         if !program.traits.iter().any(|t| t.name == tname) {
             if let Ok(mut parsed) = frontend::parse_program(tsrc) {

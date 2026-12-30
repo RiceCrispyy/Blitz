@@ -697,12 +697,58 @@ fn expand_toks(
                             continue;
                         }
                     }
+fn collect_let_locals(toks: &[Tok], out: &mut std::collections::HashSet<String>) {
+    let mut i = 0usize;
+    while i < toks.len() {
+        if matches!(&toks[i], Tok::Ident(w) if w == "let") {
+            let mut j = i + 1;
+            if matches!(toks.get(j), Some(Tok::Ident(w)) if w == "mut") { j += 1; }
+            if let Some(Tok::Ident(name)) = toks.get(j) {
+                if !matches!(toks.get(j.saturating_sub(1)), Some(Tok::Punct(p)) if p == "$") {
+                    out.insert(name.clone());
+                }
+            }
+        } else if let Tok::Group(_, inner) = &toks[i] {
+            collect_let_locals(inner, out);
+        }
+        i += 1;
+    }
+}
+
+fn hygienize_toks(toks: &[Tok], locals: &std::collections::HashSet<String>, hid: usize) -> Vec<Tok> {
+    let mut out = Vec::with_capacity(toks.len());
+    let mut i = 0usize;
+    while i < toks.len() {
+        let prev_is_dollar_or_dot = i > 0 && matches!(&toks[i - 1], Tok::Punct(p) if p == "$" || p == "." || p == "::");
+        match &toks[i] {
+            Tok::Ident(w) if !prev_is_dollar_or_dot && locals.contains(w) => {
+                out.push(Tok::Ident(format!("__mac_{hid}_{w}")));
+            }
+            Tok::Group(ch, inner) => {
+                out.push(Tok::Group(*ch, hygienize_toks(inner, locals, hid)));
+            }
+            other => out.push(other.clone()),
+        }
+        i += 1;
+    }
+    out
+}
+
                     if let Some(rules) = macros.get(name) {
                         let mut expanded = None;
                         for rule in rules {
                             let mut bindings = HashMap::new();
                             if match_pattern(&rule.pattern, args, &mut bindings) {
-                                let sub = substitute_template(&rule.template, &bindings, None)?;
+                                static HYGIENE_SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+                                let mut locals = std::collections::HashSet::new();
+                                collect_let_locals(&rule.template, &mut locals);
+                                let tpl = if locals.is_empty() {
+                                    rule.template.clone()
+                                } else {
+                                    let hid = HYGIENE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                    hygienize_toks(&rule.template, &locals, hid)
+                                };
+                                let sub = substitute_template(&tpl, &bindings, None)?;
                                 expanded = Some(expand_toks(&sub, macros, depth + 1)?);
                                 break;
                             }

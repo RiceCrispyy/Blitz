@@ -28,6 +28,8 @@ pub struct Manifest {
     pub features: BTreeMap<String, Vec<String>>,
     pub dep_specs: Vec<(String, DepSpec)>,
     pub dependencies: Vec<(String, PathBuf)>,
+    pub dev_dependencies: Vec<(String, PathBuf)>,
+    pub build_dependencies: Vec<(String, PathBuf)>,
     pub workspace_members: Vec<String>,
     pub workspace_deps: BTreeMap<String, DepSpec>,
     pub bins: Vec<(String, PathBuf)>,
@@ -243,11 +245,45 @@ fn target_deps_active(section: &str) -> bool {
     false
 }
 
+fn lookup_workspace_pkg_field(start_dir: &Path, target_key: &str) -> Option<String> {
+    let mut cur = Some(start_dir);
+    while let Some(dir) = cur {
+        for fname in ["Blitz.toml", "Cargo.toml"] {
+            let p = dir.join(fname);
+            if p.is_file() {
+                if let Ok(text) = fs::read_to_string(&p) {
+                    let mut in_ws_pkg = false;
+                    for raw in text.lines() {
+                        let t = raw.split('#').next().unwrap_or("").trim();
+                        if t.starts_with('[') && t.ends_with(']') {
+                            in_ws_pkg = t[1..t.len() - 1].trim() == "workspace.package";
+                            continue;
+                        }
+                        if in_ws_pkg {
+                            if let Some((k, v)) = t.split_once('=') {
+                                if k.trim() == target_key {
+                                    if let Some(uq) = v.trim().strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+                                        return Some(uq.to_string());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        cur = dir.parent();
+    }
+    None
+}
+
 pub fn parse_manifest(path: &Path) -> io::Result<Manifest> {
     let text = fs::read_to_string(path)?;
     let mut name = None;
     let mut version = "0.1.0".to_string();
     let mut edition = "2024".to_string();
+    let mut dev_dependencies = Vec::<(String, PathBuf)>::new();
+    let mut build_dependencies = Vec::<(String, PathBuf)>::new();
     let mut entry: Option<PathBuf> = None;
     let mut backend = "auto".to_string();
     let mut build_script: Option<PathBuf> = None;
@@ -379,9 +415,17 @@ pub fn parse_manifest(path: &Path) -> io::Result<Manifest> {
                 }
             } else if key == "proc-macro" && val == "true" {
                 is_proc_macro = true;
+            } else if key == "version.workspace" && val == "true" {
+                if let Some(v) = lookup_workspace_pkg_field(base_dir, "version") {
+                    version = v;
+                }
+            } else if key == "edition.workspace" && val == "true" {
+                if let Some(ed) = lookup_workspace_pkg_field(base_dir, "edition") {
+                    edition = ed;
+                }
             }
-        } else if section == "workspace" {
-            if key == "members" {
+        } else if section == "workspace" || section == "workspace.package" {
+            if section == "workspace" && key == "members" {
                 workspace_members = parse_string_array(val)?;
             }
         } else if section == "workspace.dependencies" {
@@ -392,6 +436,33 @@ pub fn parse_manifest(path: &Path) -> io::Result<Manifest> {
             workspace_deps.insert(key.to_string(), spec);
         } else if section == "features" {
             features.insert(key.to_string(), parse_string_array(val)?);
+        } else if section == "dev-dependencies" || section == "build-dependencies" {
+            if !valid_pkg_name(key) {
+                return Err(err(format!("invalid dependency name '{key}' in {}", path.display())));
+            }
+            let spec = parse_dep_spec_value(base_dir, path, key, val, false)?;
+            if let DepSpec::Path { ref path, .. } = spec {
+                let dep_path = base_dir.join(path);
+                let dep_manifest = if dep_path.join("Blitz.toml").is_file() {
+                    Some(dep_path.join("Blitz.toml"))
+                } else if dep_path.join("Cargo.toml").is_file() {
+                    Some(dep_path.join("Cargo.toml"))
+                } else {
+                    None
+                };
+                let dep_entry = if dep_path.is_file() {
+                    dep_path
+                } else if let Some(dm_path) = dep_manifest {
+                    let dm = parse_manifest(&dm_path)?;
+                    dep_path.join(dm.entry)
+                } else {
+                    dep_path.join("src").join("lib.rs")
+                };
+                let target_vec = if section == "dev-dependencies" { &mut dev_dependencies } else { &mut build_dependencies };
+                if !target_vec.iter().any(|(n, _)| n == key) {
+                    target_vec.push((key.to_string(), dep_entry));
+                }
+            }
         } else if section == "dependencies" || target_deps_active(&section) {
             if !valid_pkg_name(key) {
                 return Err(err(format!("invalid dependency name '{key}' in {}", path.display())));
@@ -471,6 +542,8 @@ pub fn parse_manifest(path: &Path) -> io::Result<Manifest> {
         features,
         dep_specs,
         dependencies,
+        dev_dependencies,
+        build_dependencies,
         workspace_members,
         workspace_deps,
         bins,
@@ -596,7 +669,7 @@ fn run_build_script(
     let need_compile = !bin.is_file() || fs::read_to_string(&stamp_path).ok().as_deref() != Some(&script_hash);
 
     if need_compile {
-        if compile_independent_native(&script_path, &bin, true).is_err() {
+        if compile_independent_native_with_deps(&script_path, &manifest.build_dependencies, &bin, true).is_err() {
             let status = crate::backend::command(&crate::backend::compiler())?
                 .arg(&script_path)
                 .args(["-o"])
@@ -1776,7 +1849,12 @@ fn run_single_package_action(
             }
             if entry_path.is_file() {
                 let test_entry = maybe_expand_proc_macros(&entry_path, &resolved_deps, target_root)?.unwrap_or(entry_path.clone());
-                let rt_deps: Vec<(String, PathBuf)> = dep_entries.iter().filter(|(_, p)| !is_dep_proc_macro(p)).cloned().collect();
+                let mut rt_deps: Vec<(String, PathBuf)> = dep_entries.iter().filter(|(_, p)| !is_dep_proc_macro(p)).cloned().collect();
+                for (dn, dp) in &manifest.dev_dependencies {
+                    if !rt_deps.iter().any(|(n, _)| n == dn) {
+                        rt_deps.push((dn.clone(), dp.clone()));
+                    }
+                }
                 let code = run_native_tests_with_config(&test_entry, &rt_deps, &cfg, flags.filter.as_deref())?;
                 if code != ExitCode::SUCCESS {
                     return Ok(code);
@@ -1793,6 +1871,11 @@ fn run_single_package_action(
                 }
                 integration_files.sort();
                 let mut it_deps = dep_entries.clone();
+                for (dn, dp) in &manifest.dev_dependencies {
+                    if !it_deps.iter().any(|(n, _)| n == dn) {
+                        it_deps.push((dn.clone(), dp.clone()));
+                    }
+                }
                 let lib_rs = pkg_dir.join("src").join("lib.rs");
                 if lib_rs.is_file() {
                     let crate_ident = manifest.name.replace('-', "_");

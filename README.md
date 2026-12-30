@@ -2,6 +2,13 @@
 
 Blitz is a zero-dependency Rust compiler and build tool targeting instant zero-linker native compilation on **Linux x86-64 (ELF + DWARF v4)**, **Windows x86-64 (PE64 / COFF)**, **macOS (`x86_64` & `aarch64` Mach-O 64-bit)**, **Linux ARM64 (ELF + built-in ARM64 VM)**, and **WebAssembly / WASI (`wasm32` & `wasm32-wasip1` + built-in Wasm/WASI VM)**, alongside a native `Cargo.toml`/`Blitz.toml` build & sparse-registry layer with built-in SHA-256 caching, parallel crate graphs, project scaffolding, and onefile/onedir packaging.
 
+## Highlights (v1.9.0)
+
+- **Macros, Stdlib & Cargo Workspace Parity**:
+  - **Built-in Macros & Hygiene**: `concat!`, `stringify!`, `option_env!`, `line!`, `column!`, `file!`, `module_path!`, and hygienic `let` renaming inside `macro_rules!` expansions.
+  - **Stdlib**: `Cow<T>`, `Cursor`, `ToString` / `Read` / `Write` / `BufRead` traits, and `VecIter::inspect`.
+  - **Cargo Workspaces**: `[dev-dependencies]`, `[build-dependencies]` (passed natively into `build.rs`), and `[workspace.package]` inheritance (`version.workspace = true`, `edition.workspace = true`).
+
 ## Highlights (v1.8.0)
 
 - **Language, Proc-Macro, Stdlib & Cargo Parity Expansion**:
