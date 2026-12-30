@@ -2,6 +2,13 @@
 
 Blitz is a zero-dependency Rust compiler and build tool targeting instant zero-linker native compilation on **Linux x86-64 (ELF + DWARF v4)**, **Windows x86-64 (PE64 / COFF)**, **macOS (`x86_64` & `aarch64` Mach-O 64-bit)**, **Linux ARM64 (ELF + built-in ARM64 VM)**, and **WebAssembly / WASI (`wasm32` & `wasm32-wasip1` + built-in Wasm/WASI VM)**, alongside a native `Cargo.toml`/`Blitz.toml` build & sparse-registry layer with built-in SHA-256 caching, parallel crate graphs, project scaffolding, and onefile/onedir packaging.
 
+## Highlights (v1.6.0)
+
+- **99% Pure-Rust Language & Stdlib Parity (Zero-Dependency Native Backend)**:
+  - **Pattern Matching & Closures**: nested/tuple/`&`/`ref`/`mut` patterns in `match`, `if let`, `while let`, `let`, and `for` (`Some(&v)`, `(&a, &b)`, `(Some(x), Some(y))`), bare `Some`/`Ok`/`Err`/`None` expressions & patterns, and immutable `&T` deref capture in closures.
+  - **Traits, Generics & Lifetimes**: `where` clauses on functions/structs/enums/traits/impls, lifetimes after `&` (`&'a T`, `&'_ mut T`) and `'_`, `const N: T` generic parameters, associated-type bounds (`Iterator<Item = Elem>`), `?Sized`, `Fn(...) -> Ret` bounds, `impl Trait for &T`/`()`/`[T]`/`(A,B)` (including `IntoIterator`, `From`, `TryFrom`, `Display`, `Debug`, `Error`, `Hash`), and `()` unit type/expression.
+  - **Formatting, `macro_rules!`, Control Flow & Stdlib**: `std::fmt::Formatter`/`Result`/`Error`, `write!`/`writeln!`, `debug_assert*!`, `:meta`/`:path`/`:item`/`:vis`/`:lifetime` & `$(...)?` in `macro_rules!`, `loop` expressions, `if` without `else`, nested `fn` items, `async fn`/`unsafe trait`/`unsafe impl`, range/slice indexing (`s[..end]`, `s[start..]`, `s[start..end]`), `VecIter` combinators (`map`, `filter`, `take_while`, `skip_while`, `peekable`, `eq`), `Option` combinators (`as_ref`, `as_mut`, `map_or`, `map_or_else`, `is_some_and`), `mem::replace`/`size_of`, `HashMap::with_capacity` + `&scalar` keys, and real-world pure-Rust `strsim` algorithms (`generic_hamming`, `generic_levenshtein`, `generic_damerau_levenshtein`) compiled & tested natively.
+
 ## Highlights (v1.5.0)
 
 - **Real-world Rust language & stdlib parity (native backend)**:

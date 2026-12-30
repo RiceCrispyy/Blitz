@@ -7,7 +7,7 @@ use crate::frontend::{
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 
-const MAX_INSTANTIATIONS: usize = 256;
+const MAX_INSTANTIATIONS: usize = 4096;
 
 const PRELUDE_OPTION: &str = r#"
 enum Option<T> {
@@ -1248,6 +1248,57 @@ impl String {
         }
         String::new()
     }
+    fn write_str(&mut self, s: &str) -> Result<(), i32> {
+        self.push_str(s);
+        Result::Ok(())
+    }
+}
+"#;
+
+const PRELUDE_FORMATTER: &str = r#"
+struct Formatter {
+    ptr: usize,
+    len: usize,
+    cap: usize,
+}
+impl Formatter {
+    fn new() -> Formatter {
+        Formatter { ptr: 0usize, len: 0usize, cap: 0usize }
+    }
+    fn write_str(&mut self, s: &str) -> Result<(), i32> {
+        self.push_str(s);
+        Result::Ok(())
+    }
+    fn push_str(&mut self, s: &str) {
+        let add = s.len();
+        if add == 0usize { return; }
+        let needed = self.len + add;
+        if needed > self.cap {
+            let mut new_cap = if self.cap == 0usize { 16usize } else { self.cap };
+            while new_cap < needed { new_cap = new_cap * 2usize; }
+            let new_ptr = unsafe { blitz_alloc_bytes(new_cap) };
+            let mut i = 0usize;
+            while i < self.len {
+                unsafe { blitz_store_u8(new_ptr + i, blitz_load_u8(self.ptr + i)); }
+                i = i + 1usize;
+            }
+            if self.cap > 0usize {
+                unsafe { blitz_free_bytes(self.ptr, self.cap); }
+            }
+            self.ptr = new_ptr;
+            self.cap = new_cap;
+        }
+        let sp = s.as_ptr();
+        let mut j = 0usize;
+        while j < add {
+            unsafe { blitz_store_u8(self.ptr + self.len + j, blitz_load_u8(sp + j)); }
+            j = j + 1usize;
+        }
+        self.len = needed;
+    }
+    fn into_string(self) -> String {
+        String { ptr: self.ptr, len: self.len, cap: self.cap }
+    }
 }
 "#;
 
@@ -1437,6 +1488,7 @@ fn generate_slice_source_with_codec(
     elem: &str,
     sz: usize,
     load_body: &str,
+    store_body: &str,
     extra_helpers: &str,
 ) -> String {
     format!(r#"
@@ -1448,6 +1500,13 @@ impl {mangled} {{
     {extra_helpers}
     fn __load_elem(addr: usize) -> {elem} {{
         {load_body}
+    }}
+    fn __store_elem(addr: usize, val: {elem}) {{
+        {store_body}
+    }}
+    fn set(&mut self, idx: usize, val: {elem}) {{
+        assert!(idx < self.len, "slice index out of bounds");
+        {mangled}::__store_elem(self.ptr + idx * {sz}usize, val);
     }}
     fn len(&self) -> usize {{ self.len }}
     fn is_empty(&self) -> bool {{ self.len == 0usize }}
@@ -1497,12 +1556,22 @@ fn generate_vec_iter_source(mangled: &str, vec_ty: &str, elem: &str) -> String {
         ),
         _ => String::new(),
     };
+    let eq_method = if vec_elem_spec(elem).is_some() || matches!(elem, "String" | "&str" | "&'static str") {
+        format!(
+            "    fn eq(self, other: {mangled}) -> bool {{\n        let mut a = self.data;\n        let mut b = other.data;\n        let na = if self.pos >= a.len() {{ 0usize }} else {{ a.len() - self.pos }};\n        let nb = if other.pos >= b.len() {{ 0usize }} else {{ b.len() - other.pos }};\n        if na != nb {{ return false; }}\n        let mut i = 0usize;\n        while i < na {{\n            if a.at(self.pos + i) != b.at(other.pos + i) {{ return false; }}\n            i = i + 1usize;\n        }}\n        true\n    }}\n"
+        )
+    } else {
+        String::new()
+    };
     format!(r#"
 struct {mangled} {{
     data: {vec_ty},
     pos: usize,
 }}
 impl {mangled} {{
+    fn clone(&self) -> {mangled} {{
+        {mangled} {{ data: self.data.clone(), pos: self.pos }}
+    }}
     fn next(&mut self) -> Option<{elem}> {{
         if self.pos >= self.data.len() {{
             return Option::<{elem}>::None;
@@ -1572,6 +1641,15 @@ impl {mangled} {{
     }}
     fn cloned(self) -> {mangled} {{ self }}
     fn copied(self) -> {mangled} {{ self }}
+    fn into_iter(self) -> {mangled} {{ self }}
+    fn peekable(self) -> {mangled} {{ self }}
+    fn peek(&self) -> Option<{elem}> {{
+        if self.pos >= self.data.len() {{
+            return Option::<{elem}>::None;
+        }}
+        Option::Some(self.data.at(self.pos))
+    }}
+{eq_method}
 {sum_method}
 {min_max_methods}
     fn drop(&mut self) {{
@@ -2438,6 +2516,9 @@ impl {mangled} {{
     fn new() -> {mangled} {{
         {mangled} {{ states_ptr: 0usize, kptr_ptr: 0usize, klen_ptr: 0usize, vals_ptr: 0usize, len: 0usize, used: 0usize, cap: 0usize }}
     }}
+    fn with_capacity(_cap: usize) -> {mangled} {{
+        {mangled}::new()
+    }}
     fn len(&self) -> usize {{ self.len }}
     fn is_empty(&self) -> bool {{ self.len == 0usize }}
     fn hash_key(ptr: usize, len: usize) -> u64 {{
@@ -2627,11 +2708,15 @@ impl {mangled} {{
 "#));
     }
 
-    let (ksz, kload, kstore, kis_bool) = vec_elem_spec(key_ty)
+    let key_is_ref = key_ty.starts_with('&');
+    let store_key_ty = key_ty.strip_prefix('&').filter(|k| vec_elem_spec(k).is_some() && !matches!(*k, "f32" | "f64")).unwrap_or(key_ty);
+    let (ksz, kload, kstore, kis_bool) = vec_elem_spec(store_key_ty)
         .ok_or_else(|| format!("HashMap<{key_ty}, {val_ty}> currently supports integer/bool/&str keys"))?;
-    if matches!(key_ty, "f32" | "f64") {
+    if matches!(store_key_ty, "f32" | "f64") {
         return Err(format!("HashMap<{key_ty}, {val_ty}> does not support floating-point keys"));
     }
+    let key_deref = if key_is_ref { "let key = *key_arg;\n        " } else { "" };
+    let key_param = if key_is_ref { "key_arg" } else { "key" };
     let k_load = |addr: &str| if kis_bool { format!("{kload}({addr}) != 0u8") } else { format!("{kload}({addr})") };
     let k_store = |addr: &str, val: &str| if kis_bool { format!("{kstore}({addr}, if {val} {{ 1u8 }} else {{ 0u8 }})") } else { format!("{kstore}({addr}, {val})") };
     let key_to_u64 = if kis_bool { "if key { 1u64 } else { 0u64 }" } else { "(key as u64)" };
@@ -2657,9 +2742,12 @@ impl {mangled} {{
     fn new() -> {mangled} {{
         {mangled} {{ states_ptr: 0usize, keys_ptr: 0usize, vals_ptr: 0usize, len: 0usize, used: 0usize, cap: 0usize }}
     }}
+    fn with_capacity(_cap: usize) -> {mangled} {{
+        {mangled}::new()
+    }}
     fn len(&self) -> usize {{ self.len }}
     fn is_empty(&self) -> bool {{ self.len == 0usize }}
-    fn hash_key(key: {key_ty}) -> u64 {{
+    fn hash_key(key: {store_key_ty}) -> u64 {{
         let x = {key_to_u64};
         let y = (x ^ (x >> 30u64)) * 0xbf58476d1ce4e5b9u64;
         let z = (y ^ (y >> 27u64)) * 0x94d049bb133111ebu64;
@@ -2703,8 +2791,8 @@ impl {mangled} {{
             unsafe {{ blitz_free_bytes(old_vals, old_cap * vsz); }}
         }}
     }}
-    fn insert(&mut self, key: {key_ty}, val: {val_ty}) {{
-        let ksz = {ksz}usize;
+    fn insert(&mut self, {key_param}: {key_ty}, val: {val_ty}) {{
+        {key_deref}let ksz = {ksz}usize;
         let vsz = {vsz}usize;
         if self.cap == 0usize {{
             self.grow(16usize);
@@ -2739,8 +2827,8 @@ impl {mangled} {{
             slot = (slot + 1usize) & mask;
         }}
     }}
-    fn get(&self, key: {key_ty}) -> Option<{val_ty}> {{
-        let ksz = {ksz}usize;
+    fn get(&self, {key_param}: {key_ty}) -> Option<{val_ty}> {{
+        {key_deref}let ksz = {ksz}usize;
         let vsz = {vsz}usize;
         if self.cap == 0usize {{ return Option::<{val_ty}>::None; }}
         let mask = self.cap - 1usize;
@@ -2761,11 +2849,11 @@ impl {mangled} {{
         }}
         Option::<{val_ty}>::None
     }}
-    fn contains_key(&self, key: {key_ty}) -> bool {{
-        self.get(key).is_some()
+    fn contains_key(&self, {key_param}: {key_ty}) -> bool {{
+        self.get({key_param}).is_some()
     }}
-    fn remove(&mut self, key: {key_ty}) -> Option<{val_ty}> {{
-        let ksz = {ksz}usize;
+    fn remove(&mut self, {key_param}: {key_ty}) -> Option<{val_ty}> {{
+        {key_deref}let ksz = {ksz}usize;
         let vsz = {vsz}usize;
         if self.cap == 0usize {{ return Option::<{val_ty}>::None; }}
         let mask = self.cap - 1usize;
@@ -2867,7 +2955,10 @@ fn mangle_atom(ty: &str) -> String {
 }
 
 fn mangle_generic_name(base: &str, args: &[String]) -> String {
-    let parts: Vec<String> = args.iter().map(|a| mangle_atom(&mangle_type(a))).collect();
+    let parts: Vec<String> = args.iter().map(|a| {
+        let ma = if a == "()" { "$Unit".to_string() } else { mangle_type(a) };
+        mangle_atom(&ma)
+    }).collect();
     format!("{base}__{}", parts.join("__"))
 }
 
@@ -2888,8 +2979,43 @@ fn extract_slice_elem(ty: &str) -> Option<&str> {
     Some(inner)
 }
 
+fn normalize_trait_name(name: &str) -> String {
+    let mut s = name.trim();
+    if let Some((base, _)) = s.split_once('<') {
+        s = base.trim();
+    }
+    for pfx in [
+        "std::fmt::", "core::fmt::", "fmt::",
+        "std::error::", "core::error::", "error::",
+        "std::cmp::", "core::cmp::", "cmp::",
+        "std::clone::", "core::clone::", "clone::",
+        "std::default::", "core::default::", "default::",
+        "std::ops::", "core::ops::", "ops::",
+        "std::hash::", "core::hash::", "hash::",
+        "std::iter::", "core::iter::", "iter::",
+        "std::convert::", "core::convert::", "convert::",
+        "std::marker::", "core::marker::", "marker::",
+    ] {
+        if let Some(rest) = s.strip_prefix(pfx) {
+            return rest.to_string();
+        }
+    }
+    s.to_string()
+}
+
+fn normalize_builtin_type(ty: &str) -> &str {
+    match ty.trim() {
+        "fmt::Formatter" | "std::fmt::Formatter" | "core::fmt::Formatter" => "Formatter",
+        "fmt::Result" | "std::fmt::Result" | "core::fmt::Result" => "Result<$Unit,i32>",
+        "fmt::Error" | "std::fmt::Error" | "core::fmt::Error" => "i32",
+        "Chars" | "std::str::Chars" | "core::str::Chars" => "VecIter<u32>",
+        other => other,
+    }
+}
+
 /// Convert any type containing `Name<Args>` into its mangled concrete form `Name__Args`.
 fn mangle_type(ty: &str) -> String {
+    let ty = normalize_builtin_type(ty);
     if let Some(elem) = extract_slice_elem(ty) {
         return mangle_generic_name("Slice", &[elem.to_string()]);
     }
@@ -3198,6 +3324,7 @@ struct MonoCtx {
     /// Non-generic top-level function signatures `(param_types, ret_type)` so fn items can be passed as values.
     fn_sigs: HashMap<String, (Vec<String>, Option<String>)>,
     const_types: HashMap<String, String>,
+    global_assoc_map: HashMap<String, String>,
     closure_counter: usize,
     total_instantiations: usize,
 }
@@ -3217,9 +3344,27 @@ impl MonoCtx {
             let mangled = mangle_type(stripped);
             let base = type_base_name(stripped);
             for bound in bounds {
-                let ok = self.trait_impls.contains(&(stripped.to_string(), bound.clone()))
-                    || self.trait_impls.contains(&(mangled.clone(), bound.clone()))
-                    || self.trait_impls.contains(&(base.to_string(), bound.clone()));
+                if bound.starts_with('?') || bound.starts_with("$assoc:") { continue; }
+                let norm = normalize_trait_name(bound);
+                if matches!(norm.as_str(), "Sized" | "Send" | "Sync" | "Unpin" | "Error") {
+                    continue;
+                }
+                let is_builtin_scalar = matches!(
+                    stripped,
+                    "i8" | "u8" | "i16" | "u16" | "i32" | "u32" | "i64" | "u64"
+                    | "i128" | "u128" | "isize" | "usize" | "f32" | "f64" | "bool"
+                    | "char" | "&str" | "&'static str" | "$str" | "$Unit"
+                );
+                let is_builtin_container = stripped.starts_with('[')
+                    || matches!(base, "Vec" | "String" | "Option" | "Result" | "$tuple" | "Slice" | "VecIter");
+                if (is_builtin_scalar || is_builtin_container)
+                    && matches!(norm.as_str(), "Clone" | "Copy" | "PartialEq" | "Eq" | "PartialOrd" | "Ord" | "Default" | "Debug" | "Display" | "Hash" | "From" | "Into" | "AsRef" | "Iterator" | "IntoIterator")
+                {
+                    continue;
+                }
+                let ok = self.trait_impls.contains(&(stripped.to_string(), norm.clone()))
+                    || self.trait_impls.contains(&(mangled.clone(), norm.clone()))
+                    || self.trait_impls.contains(&(base.to_string(), norm));
                 if !ok {
                     return Err(format!("type '{concrete}' does not implement trait '{bound}' required by '{owner}'"));
                 }
@@ -3429,6 +3574,11 @@ impl MonoCtx {
 
     /// Ensure any `Name<Args>` inside `ty` is instantiated as a concrete Record/Enum (plus its generic impl methods).
     fn ensure_type(&mut self, ty: &str) -> Result<String, String> {
+        let ty = normalize_builtin_type(ty);
+        if ty == "Formatter" {
+            self.ensure_formatter()?;
+            return Ok("Formatter".into());
+        }
         if ty.starts_with("impl ") {
             return Ok(ty.to_string());
         }
@@ -3462,10 +3612,19 @@ impl MonoCtx {
             self.ensure_fs_env()?;
             return Ok(ty.to_string());
         }
+        if ty == "$Unit" {
+            self.ensure_unit();
+            return Ok("$Unit".into());
+        }
         if let Some((base, raw_args)) = split_generic_type(ty) {
             let mut concrete_args = Vec::with_capacity(raw_args.len());
             for a in &raw_args {
-                concrete_args.push(self.ensure_type(a)?);
+                if a == "()" {
+                    self.ensure_unit();
+                    concrete_args.push("$Unit".into());
+                } else {
+                    concrete_args.push(self.ensure_type(a)?);
+                }
             }
             let mangled = mangle_generic_name(base, &concrete_args);
 
@@ -3503,8 +3662,8 @@ impl MonoCtx {
                 }
                 if self.concrete_record_names.insert(mangled.clone()) {
                     self.bump_instantiations()?;
-                    let (sz, load_body, _, helpers) = self.elem_stride_and_codec(&mangled, &concrete_args[0])?;
-                    let src = generate_slice_source_with_codec(&mangled, &concrete_args[0], sz, &load_body, &helpers);
+                    let (sz, load_body, store_body, helpers) = self.elem_stride_and_codec(&mangled, &concrete_args[0])?;
+                    let src = generate_slice_source_with_codec(&mangled, &concrete_args[0], sz, &load_body, &store_body, &helpers);
                     let parsed = frontend::parse_internal_program(&src)?;
                     for r in parsed.records {
                         self.concrete_record_fields.insert(r.name.clone(), r.fields.clone());
@@ -3898,6 +4057,43 @@ impl MonoCtx {
         Ok(())
     }
 
+    fn ensure_unit(&mut self) {
+        if self.concrete_record_names.insert("$Unit".into()) {
+            let fields = vec![("_u".into(), "i32".into())];
+            self.concrete_record_fields.insert("$Unit".into(), fields.clone());
+            self.concrete_records.push(Record {
+                name: "$Unit".into(),
+                type_params: vec![],
+                fields,
+                repr: RecordRepr::Rust,
+                derives: vec![],
+            });
+        }
+    }
+
+    fn ensure_formatter(&mut self) -> Result<(), String> {
+        if !self.concrete_record_names.insert("Formatter".into()) {
+            return Ok(());
+        }
+        self.ensure_string()?;
+        let parsed = frontend::parse_program(PRELUDE_FORMATTER)?;
+        for r in parsed.records {
+            self.concrete_record_fields.insert(r.name.clone(), r.fields.clone());
+            self.concrete_records.push(r);
+        }
+        for f in parsed.functions {
+            let resolved_ret = match f.result.as_ref() {
+                Some(r) => Some(self.ensure_type(r)?),
+                None => None,
+            };
+            self.fn_returns.insert(f.name.clone(), resolved_ret);
+            if self.instantiated_fns.insert(f.name.clone()) {
+                self.fn_queue.push_back(f);
+            }
+        }
+        Ok(())
+    }
+
     fn ensure_string(&mut self) -> Result<(), String> {
         if !self.concrete_record_names.insert("String".into()) {
             return Ok(());
@@ -4075,10 +4271,29 @@ impl MonoCtx {
                         }
                     }
                 }
-                "PartialEq" if is_unit => {
+                "PartialEq" => {
                     let fname = format!("{name}::eq");
                     if self.instantiated_fns.insert(fname.clone()) {
-                        let src = format!("impl {name} {{ fn eq(&self, other: &{name}) -> bool {{ (*self as i32) == (*other as i32) }} }}");
+                        let src = if is_unit {
+                            format!("impl {name} {{ fn eq(&self, other: &{name}) -> bool {{ (*self as i32) == (*other as i32) }} }}")
+                        } else {
+                            let arms: Vec<String> = variants.iter().map(|v| {
+                                if v.fields.is_empty() {
+                                    format!("{name}::{} => match other {{ {name}::{} => true, _ => false }}", v.name, v.name)
+                                } else if v.is_struct {
+                                    let pats_a: Vec<String> = v.fields.iter().map(|(f, _)| format!("{f}: __a_{f}")).collect();
+                                    let pats_b: Vec<String> = v.fields.iter().map(|(f, _)| format!("{f}: __b_{f}")).collect();
+                                    let cmps: Vec<String> = v.fields.iter().map(|(f, _)| format!("__a_{f} == __b_{f}")).collect();
+                                    format!("{name}::{} {{ {} }} => match other {{ {name}::{} {{ {} }} => {}, _ => false }}", v.name, pats_a.join(", "), v.name, pats_b.join(", "), cmps.join(" && "))
+                                } else {
+                                    let pats_a: Vec<String> = (0..v.fields.len()).map(|i| format!("__a_{i}")).collect();
+                                    let pats_b: Vec<String> = (0..v.fields.len()).map(|i| format!("__b_{i}")).collect();
+                                    let cmps: Vec<String> = (0..v.fields.len()).map(|i| format!("__a_{i} == __b_{i}")).collect();
+                                    format!("{name}::{}({}) => match other {{ {name}::{}({}) => {}, _ => false }}", v.name, pats_a.join(", "), v.name, pats_b.join(", "), cmps.join(" && "))
+                                }
+                            }).collect();
+                            format!("impl {name} {{ fn eq(&self, other: &{name}) -> bool {{ match self {{ {} }} }} }}", arms.join(", "))
+                        };
                         let parsed = frontend::parse_program(&src)?;
                         for f in parsed.functions {
                             self.fn_returns.insert(f.name.clone(), Some("bool".into()));
@@ -4272,9 +4487,34 @@ impl MonoCtx {
             }
             Expr::Cast(_, t) => Some(mangle_type(t)),
             Expr::Neg(a) | Expr::Not(a) => self.infer_expr_type(a, env),
-            Expr::Binary(_, a, b) => self.infer_expr_type(a, env).or_else(|| self.infer_expr_type(b, env)),
-            Expr::If(_, a, b) => self.infer_expr_type(a, env).or_else(|| self.infer_expr_type(b, env)),
-            Expr::Match(_, arms) => arms.iter().find_map(|(_, b)| self.infer_expr_type(b, env)),
+            Expr::Binary(_, a, b) => {
+                let is_unsuffixed = |ex: &Expr| matches!(ex, Expr::Integer(s) if !s.ends_with("usize") && !s.ends_with("isize") && !s.ends_with("i32") && !s.ends_with("i64") && !s.ends_with("u64") && !s.ends_with("u32") && !s.ends_with("i16") && !s.ends_with("u16") && !s.ends_with("i8") && !s.ends_with("u8") && !s.ends_with("f32") && !s.ends_with("f64"));
+                if is_unsuffixed(a) {
+                    self.infer_expr_type(b, env).or_else(|| self.infer_expr_type(a, env))
+                } else {
+                    self.infer_expr_type(a, env).or_else(|| self.infer_expr_type(b, env))
+                }
+            }
+            Expr::If(_, a, b) => {
+                let is_unsuffixed = |ex: &Expr| matches!(ex, Expr::Integer(s) if !s.ends_with("usize") && !s.ends_with("isize") && !s.ends_with("i32") && !s.ends_with("i64") && !s.ends_with("u64") && !s.ends_with("u32"));
+                if is_unsuffixed(a) {
+                    self.infer_expr_type(b, env).or_else(|| self.infer_expr_type(a, env))
+                } else {
+                    self.infer_expr_type(a, env).or_else(|| self.infer_expr_type(b, env))
+                }
+            }
+            Expr::Match(_, arms) => {
+                let is_unsuffixed = |ex: &Expr| matches!(ex, Expr::Integer(s) if !s.ends_with("usize") && !s.ends_with("isize") && !s.ends_with("i32") && !s.ends_with("i64") && !s.ends_with("u64") && !s.ends_with("u32"));
+                let mut fallback = None;
+                for (_, b) in arms {
+                    let is_unsuf = is_unsuffixed(b);
+                    if let Some(t) = self.infer_expr_type(b, env) {
+                        if !is_unsuf { return Some(t); }
+                        if fallback.is_none() { fallback = Some(t); }
+                    }
+                }
+                fallback
+            }
             Expr::Block(stmts, tail) => {
                 let Some(t) = tail.as_deref() else { return None; };
                 let mut inner = env.clone();
@@ -4304,11 +4544,28 @@ impl MonoCtx {
                     .or_else(|| t.strip_prefix('&'))
             }).map(str::to_owned),
             Expr::Call(n, args) => {
+                if n == "$tuple_lit" && !args.is_empty() {
+                    let mut elems = Vec::with_capacity(args.len());
+                    for a in args {
+                        elems.push(self.infer_expr_type(a, env)?);
+                    }
+                    return Some(mangle_generic_name("$tuple", &elems));
+                }
                 if n == "$box_new" && args.len() == 1 {
                     return self.infer_expr_type(&args[0], env).map(|t| format!("Box<{t}>"));
                 }
                 if let Some(vt) = n.strip_prefix("$vec_lit::").or_else(|| n.strip_prefix("$vec_rep::")) {
                     return Some(vt.to_string());
+                }
+                if (n == "$range_excl" || n == "$range_incl") && args.len() == 2 {
+                    let is_unsuf = |ex: &Expr| matches!(ex, Expr::Integer(s) if !s.ends_with("usize") && !s.ends_with("isize") && !s.ends_with("i32") && !s.ends_with("i64") && !s.ends_with("u64") && !s.ends_with("u32"));
+                    let ety = if is_unsuf(&args[0]) {
+                        self.infer_expr_type(&args[1], env).or_else(|| self.infer_expr_type(&args[0], env))
+                    } else {
+                        self.infer_expr_type(&args[0], env).or_else(|| self.infer_expr_type(&args[1], env))
+                    }
+                    .unwrap_or_else(|| "usize".into());
+                    return Some(mangle_generic_name("VecIter", &[ety]));
                 }
                 if let Some((head, variant)) = n.rsplit_once("::") {
                     let base = type_base_name(head);
@@ -4349,11 +4606,38 @@ impl MonoCtx {
                 let full = format!("{base}::{m}");
                 self.fn_returns.get(&full).cloned().flatten()
             }
-            Expr::Field(n, f) => {
+            Expr::Array(items) => {
+                let first = items.first()?;
+                let ety = self.infer_expr_type(first, env)?;
+                Some(format!("[{ety};{}]", items.len()))
+            }
+            Expr::Repeat(val, n) => {
+                let ety = self.infer_expr_type(val, env)?;
+                Some(format!("[{ety};{n}]"))
+            }
+            Expr::Index(n, _) => {
                 let rty = env.get(n)?;
                 let base = strip_ref_box(rty);
-                self.concrete_record_fields.get(base)
-                    .and_then(|fs| fs.iter().find(|(k, _)| k == f).map(|(_, t)| t.clone()))
+                if let Some((kind, args)) = self.record_instances.get(base) {
+                    if (kind == "Vec" || kind == "Slice") && args.len() == 1 {
+                        return Some(args[0].clone());
+                    }
+                }
+                if let Some(inner) = base.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+                    if let Some((el, _)) = inner.rsplit_once(';') {
+                        return Some(el.trim().to_string());
+                    }
+                }
+                None
+            }
+            Expr::Field(n, f) => {
+                let mut cur = env.get(n)?.as_str();
+                for seg in f.split('.') {
+                    let base = strip_ref_box(cur);
+                    cur = self.concrete_record_fields.get(base)?
+                        .iter().find(|(k, _)| k == seg)?.1.as_str();
+                }
+                Some(cur.to_string())
             }
             _ => None,
         }
@@ -4400,6 +4684,13 @@ impl MonoCtx {
                     ref_caps.insert(var.clone(), (pfield, load_fn, store_fn, is_bool));
                     continue;
                 }
+            }
+            if cty.starts_with('&') && !cty.starts_with("&mut ") && cty != "&str" && cty != "&'static str" {
+                let inner = strip_ref_box(&cty).to_string();
+                cap_fields.push((var.clone(), inner));
+                cap_inits.push((var.clone(), Expr::Deref(var.clone())));
+                cap_set.insert(var.clone());
+                continue;
             }
             if mutated.contains(var) {
                 needs_mut_self = true;
@@ -4519,13 +4810,126 @@ impl MonoCtx {
                 let et = exp_elems.as_ref().and_then(|v| v.get(i)).map(String::as_str);
                 let pa = self.process_expr(a, et, env)?;
                 let it = self.infer_expr_type(&pa, env).or_else(|| et.map(str::to_string))
-                    .ok_or_else(|| "cannot infer tuple element type".to_string())?;
+                    .ok_or_else(|| format!("cannot infer tuple element type for {:?}", pa))?;
                 elem_tys.push(self.ensure_type(&it)?);
                 pargs.push(pa);
             }
             let mangled = self.ensure_type(&format!("$tuple<{}>", elem_tys.join(",")))?;
             let fields = pargs.into_iter().enumerate().map(|(i, e)| (i.to_string(), e)).collect();
             return Ok(Expr::Record(mangled, fields));
+        }
+        if name == "$range_from" && args.len() == 1 {
+            let a_raw = args.into_iter().next().unwrap();
+            let pa = self.process_expr(a_raw, None, env)?;
+            let ety = self.infer_expr_type(&pa, env).unwrap_or_else(|| "usize".into());
+            let vec_ty = self.ensure_type(&format!("Vec<{ety}>"))?;
+            let iter_ty = self.ensure_type(&format!("VecIter<{ety}>"))?;
+            let fname = format!("__blitz_range_from_{}", mangle_atom(&ety));
+            if self.instantiated_fns.insert(fname.clone()) {
+                let src = format!(
+                    "fn {fname}(start: {ety}) -> {iter_ty} {{ let mut out = {vec_ty}::with_capacity(1024usize); let mut i = start; let mut cnt = 0usize; while cnt < 1024usize {{ out.push(i); i = i + 1{ety}; cnt = cnt + 1usize; }} {iter_ty} {{ data: out, pos: 0usize }} }}"
+                );
+                for f in frontend::parse_internal_program(&src)?.functions {
+                    self.fn_returns.insert(f.name.clone(), Some(iter_ty.clone()));
+                    self.fn_queue.push_back(f);
+                }
+            }
+            return Ok(Expr::Call(fname, vec![pa]));
+        }
+        if (name == "$range_excl" || name == "$range_incl") && args.len() == 2 {
+            let incl = name == "$range_incl";
+            let mut it = args.into_iter();
+            let a_raw = it.next().unwrap();
+            let b_raw = it.next().unwrap();
+            let exp_elem = expected.and_then(|exp| {
+                let inner = strip_ref_box(exp);
+                self.record_instances.get(inner)
+                    .filter(|(b, _)| b == "VecIter")
+                    .and_then(|(_, v)| v.first().cloned())
+            }).or_else(|| {
+                let is_unsuf = matches!(&a_raw, Expr::Integer(s) if !s.ends_with("usize") && !s.ends_with("isize") && !s.ends_with("i32") && !s.ends_with("i64") && !s.ends_with("u64") && !s.ends_with("u32"));
+                if is_unsuf {
+                    self.infer_expr_type(&b_raw, env)
+                } else {
+                    None
+                }
+            });
+            let pa = self.process_expr(a_raw, exp_elem.as_deref(), env)?;
+            let ety = exp_elem
+                .or_else(|| self.infer_expr_type(&pa, env))
+                .unwrap_or_else(|| "usize".into());
+            let pb = self.process_expr(b_raw, Some(&ety), env)?;
+            let vec_ty = self.ensure_type(&format!("Vec<{ety}>"))?;
+            let iter_ty = self.ensure_type(&format!("VecIter<{ety}>"))?;
+            let fname = format!("__blitz_range_{}_{}", mangle_atom(&ety), if incl { "incl" } else { "excl" });
+            if self.instantiated_fns.insert(fname.clone()) {
+                let cmp_op = if incl { "<=" } else { "<" };
+                let src = format!(
+                    "fn {fname}(start: {ety}, end: {ety}) -> {iter_ty} {{ let mut out = {vec_ty}::new(); let mut i = start; while i {cmp_op} end {{ out.push(i); i = i + 1{ety}; }} {iter_ty} {{ data: out, pos: 0usize }} }}"
+                );
+                for f in frontend::parse_internal_program(&src)?.functions {
+                    self.fn_returns.insert(f.name.clone(), Some(iter_ty.clone()));
+                    self.fn_queue.push_back(f);
+                }
+            }
+            return Ok(Expr::Call(fname, vec![pa, pb]));
+        }
+        if name == "Default::default" && args.is_empty() {
+            let exp = expected.ok_or_else(|| "cannot infer type for Default::default()".to_string())?;
+            let def_src = self.default_expr_for_type(exp)?;
+            let mut parsed = frontend::parse_internal_program(&format!("fn __tmp() {{ {def_src} }}"))?;
+            if let Some(tail) = parsed.functions.pop().and_then(|f| f.tail) {
+                return self.process_expr(tail, expected, env);
+            }
+        }
+        if let Some((head, member)) = name.rsplit_once("::") {
+            if matches!(head, "std::mem" | "core::mem" | "mem") {
+                if let Some((mb, targs)) = split_generic_type(member).or_else(|| member.split_once("::<").and_then(|(b, r)| r.strip_suffix('>').map(|i| (b, vec![i.to_string()])))) {
+                    if mb == "size_of" && args.is_empty() && targs.len() == 1 {
+                        let sz = match targs[0].trim() {
+                            "i8" | "u8" | "bool" => 1usize,
+                            "i16" | "u16" => 2usize,
+                            "i32" | "u32" | "f32" | "char" => 4usize,
+                            "()" => 0usize,
+                            _ => 8usize,
+                        };
+                        return Ok(Expr::Integer(format!("{sz}usize")));
+                    }
+                }
+            }
+            if matches!(head, "usize"|"isize"|"u64"|"i64"|"u32"|"i32"|"u16"|"i16"|"u8"|"i8"|"f64"|"f32") && args.len() == 1 {
+                if member == "from" {
+                    let pa = self.process_expr(args.into_iter().next().unwrap(), None, env)?;
+                    if self.infer_expr_type(&pa, env).as_deref() == Some("bool") {
+                        let (one, zero) = if matches!(head, "f32" | "f64") {
+                            (format!("1.0{head}"), format!("0.0{head}"))
+                        } else {
+                            (format!("1{head}"), format!("0{head}"))
+                        };
+                        return Ok(Expr::If(Box::new(pa), Box::new(Expr::Integer(one)), Box::new(Expr::Integer(zero))));
+                    }
+                    return Ok(Expr::Cast(Box::new(pa), head.to_string()));
+                }
+                if member == "try_from" {
+                    let pa = self.process_expr(args.into_iter().next().unwrap(), None, env)?;
+                    let res_ty = self.ensure_type(&format!("Result<{head},i32>"))?;
+                    return Ok(Expr::Call(format!("{res_ty}::Ok"), vec![Expr::Cast(Box::new(pa), head.to_string())]));
+                }
+            }
+            if head == "char" && args.len() == 1 && matches!(member, "from_u32" | "is_whitespace" | "is_alphabetic" | "is_numeric" | "is_alphanumeric") {
+                let pa = self.process_expr(args.into_iter().next().unwrap(), None, env)?;
+                match member {
+                    "from_u32" => {
+                        let opt_ty = self.ensure_type("Option<u32>")?;
+                        return Ok(Expr::Call(format!("{opt_ty}::Some"), vec![Expr::Cast(Box::new(pa), "u32".into())]));
+                    }
+                    "is_whitespace" | "is_alphabetic" | "is_numeric" | "is_alphanumeric" => {
+                        return self.try_process_scalar_method(&pa, "u32", member, &[], env)
+                            .map(|o| o.unwrap_or(pa));
+                    }
+                    _ => unreachable!(),
+                }
+            }
         }
         if (name == "$std_cmp_min" || name == "$std_cmp_max" || name == "std::cmp::min" || name == "std::cmp::max") && args.len() == 2 {
             let is_min = name.ends_with("min");
@@ -4575,13 +4979,43 @@ impl MonoCtx {
             if let Expr::Borrow(va, true) = a_arg {
                 self.closure_counter += 1;
                 let tmp = format!("$rp_t_{}", self.closure_counter);
+                let (read_e, write_s) = if let Some((root, path)) = va.split_once('.') {
+                    (Expr::Field(root.into(), path.into()), Stmt::FieldAssign(root.into(), path.into(), v_arg))
+                } else {
+                    (Expr::Name(va.clone()), Stmt::Assign(va, v_arg))
+                };
                 return Ok(Expr::Block(
                     vec![
-                        Stmt::Let(tmp.clone(), None, Expr::Name(va.clone())),
-                        Stmt::Assign(va, v_arg),
+                        Stmt::Let(tmp.clone(), None, read_e),
+                        write_s,
                     ],
                     Some(Box::new(Expr::Name(tmp))),
                 ));
+            }
+            if let Expr::MethodCall(inner_opt, ref m1, _) = a_arg {
+                if m1 == "expect" || m1 == "unwrap" {
+                    let field_pair = match *inner_opt {
+                        Expr::Field(root, path) => Some((root, path)),
+                        Expr::MethodCall(base_place, ref m2, _) if m2 == "as_mut" => {
+                            if let Expr::Field(root, path) = *base_place { Some((root, path)) } else { None }
+                        }
+                        _ => None,
+                    };
+                    if let Some((root, path)) = field_pair {
+                        let opt_ty = self.infer_expr_type(&Expr::Field(root.clone(), path.clone()), env)
+                            .unwrap_or_default();
+                        let opt_base = strip_ref_box(&opt_ty).to_string();
+                        self.closure_counter += 1;
+                        let tmp = format!("$rp_t_{}", self.closure_counter);
+                        return Ok(Expr::Block(
+                            vec![
+                                Stmt::Let(tmp.clone(), None, Expr::MethodCall(Box::new(Expr::Field(root.clone(), path.clone())), "unwrap".into(), vec![])),
+                                Stmt::FieldAssign(root, path, Expr::Call(format!("{opt_base}::Some"), vec![v_arg])),
+                            ],
+                            Some(Box::new(Expr::Name(tmp))),
+                        ));
+                    }
+                }
             }
             return Err("std::mem::replace expects a &mut local variable reference".into());
         }
@@ -4604,15 +5038,16 @@ impl MonoCtx {
         }
         if name == "$vec_rep" && args.len() == 2 {
             let mut it = args.into_iter();
-            let val = self.process_expr(it.next().unwrap(), None, env)?;
-            let cnt = self.process_expr(it.next().unwrap(), Some("usize"), env)?;
-            let elem = expected.and_then(|exp| {
+            let elem_from_exp = expected.and_then(|exp| {
                 let inner = strip_ref_box(exp);
                 self.record_instances.get(inner)
                     .filter(|(b, _)| b == "Vec")
                     .and_then(|(_, a)| a.first().cloned())
                     .or_else(|| split_generic_type(inner).filter(|(b, _)| *b == "Vec").and_then(|(_, a)| a.into_iter().next()))
-            }).or_else(|| self.infer_expr_type(&val, env))
+            });
+            let val = self.process_expr(it.next().unwrap(), elem_from_exp.as_deref(), env)?;
+            let cnt = self.process_expr(it.next().unwrap(), Some("usize"), env)?;
+            let elem = elem_from_exp.or_else(|| self.infer_expr_type(&val, env))
             .ok_or_else(|| "cannot infer element type for vec![val; count]".to_string())?;
             let mangled = self.ensure_type(&format!("Vec<{elem}>"))?;
             return Ok(Expr::Call(format!("$vec_rep::{mangled}"), vec![val, cnt]));
@@ -4810,8 +5245,6 @@ impl MonoCtx {
             }
             if let Some(etpl) = self.generic_enums.get(head).cloned() {
                 if let Some(vdef) = etpl.variants.iter().find(|v| v.name == member) {
-                    let mut pargs = Vec::with_capacity(args.len());
-                    for a in args { pargs.push(self.process_expr(a, None, env)?); }
                     let tps: HashSet<String> = etpl.type_params.iter().cloned().collect();
                     let mut subst = HashMap::new();
                     if let Some(exp) = expected {
@@ -4826,6 +5259,15 @@ impl MonoCtx {
                                 }
                             }
                         }
+                    }
+                    let mut pargs = Vec::with_capacity(args.len());
+                    for (i, a) in args.into_iter().enumerate() {
+                        let f_exp = vdef.fields.get(i).map(|(_, fty)| subst_type(fty, &subst));
+                        let f_exp_concrete = match f_exp {
+                            Some(ref fe) if !tps.contains(fe) => Some(self.ensure_type(fe)?),
+                            _ => None,
+                        };
+                        pargs.push(self.process_expr(a, f_exp_concrete.as_deref(), env)?);
                     }
                     for ((_, fty), arg) in vdef.fields.iter().zip(pargs.iter()) {
                         if let Some(aty) = self.infer_expr_type(arg, env) {
@@ -4858,6 +5300,45 @@ impl MonoCtx {
             }
             if let (Some(ret_tpl), Some(exp)) = (&tpl.result, expected) {
                 unify_type(ret_tpl, exp, &tps, &mut subst, &self.record_instances, &self.enum_instances);
+            }
+            // Resolve associated-type params like `where Iter1: IntoIterator<Item = Elem1>`
+            for (tp, bounds) in &tpl.type_params {
+                if subst.contains_key(tp) { continue; }
+                for b in bounds {
+                    if let Some(rest) = b.strip_prefix("$assoc:") {
+                        if let Some((src_lhs, aname)) = rest.split_once(':') {
+                            let src_tp = src_lhs.trim_start_matches('&');
+                            if let Some(src_concrete) = subst.get(src_tp).cloned() {
+                                let sb = strip_ref_box(&src_concrete);
+                                let resolved = if aname == "Item" {
+                                    if let Some((k, a)) = self.record_instances.get(sb) {
+                                        if matches!(k.as_str(), "VecIter" | "Vec" | "Slice" | "VecDeque") && !a.is_empty() {
+                                            Some(a[0].clone())
+                                        } else { None }
+                                    } else if let Some(inner) = sb.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+                                        inner.rsplit_once(';').map(|(el, _)| el.trim().to_string())
+                                    } else {
+                                        None
+                                    }
+                                } else { None }.or_else(|| {
+                                    let keys = [
+                                        format!("&{sb}::{aname}"),
+                                        format!("{sb}::{aname}"),
+                                        format!("&{}::{aname}", type_base_name(sb)),
+                                        format!("{}::{aname}", type_base_name(sb)),
+                                    ];
+                                    keys.iter().find_map(|k| self.global_assoc_map.get(k).cloned())
+                                });
+                                if let Some(mut r) = resolved {
+                                    if r == "char" { r = "u32".into(); }
+                                    let cr = self.ensure_type(&r)?;
+                                    subst.insert(tp.clone(), cr);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
             }
             let mut gargs = Vec::with_capacity(tpl.type_params.len());
             for (tp, _) in &tpl.type_params {
@@ -4910,6 +5391,15 @@ impl MonoCtx {
                 if let Some((akind, aargs)) = self.record_instances.get(abase).cloned() {
                     if akind == "Vec" && aargs == exp_args && aty.starts_with('&') {
                         return self.process_method_call(expr, "as_slice".into(), vec![], env);
+                    }
+                }
+                if let Some(arr) = abase.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+                    if let Some((el, _)) = arr.rsplit_once(';') {
+                        if el.trim() == exp_args[0] && aty.starts_with('&') {
+                            let iter_e = self.process_method_call(expr, "into_iter".into(), vec![], env)?;
+                            let data_e = Expr::MethodCall(Box::new(iter_e), "$field$data".into(), vec![]);
+                            return self.process_method_call(data_e, "as_slice".into(), vec![], env);
+                        }
                     }
                 }
             }
@@ -5020,7 +5510,55 @@ impl MonoCtx {
                         }
                         return Ok(Expr::MethodCall(Box::new(pr), method, vec![]));
                     }
-                } else if kind == "Slice" && rargs.len() == 1 && method == "iter" && args.is_empty() {
+                    if method == "into_iter" && args.is_empty() {
+                        let iter_ty = self.ensure_type(&format!("VecIter<{elem}>"))?;
+                        let fname = format!("{rb}::into_iter");
+                        if self.instantiated_fns.insert(fname.clone()) {
+                            let src = format!(
+                                "impl {rb} {{ fn into_iter(self) -> {iter_ty} {{ {iter_ty} {{ data: self, pos: 0usize }} }} }}"
+                            );
+                            for f in frontend::parse_internal_program(&src)?.functions {
+                                self.fn_returns.insert(f.name.clone(), Some(iter_ty.clone()));
+                                self.fn_queue.push_back(f);
+                            }
+                        }
+                        return Ok(Expr::MethodCall(Box::new(pr), method, vec![]));
+                    }
+                    if method == "extend_from_slice" && args.len() == 1 {
+                        let other_e = self.process_expr(args.into_iter().next().unwrap(), None, env)?;
+                        let o_ty = self.infer_expr_type(&other_e, env).unwrap_or_default();
+                        let o_base = strip_ref_box(&o_ty).to_string();
+                        let mname = format!("extend_from_slice__{}", mangle_atom(&o_base));
+                        let fname = format!("{rb}::{mname}");
+                        if self.instantiated_fns.insert(fname.clone()) {
+                            let src = format!(
+                                "impl {rb} {{ fn {mname}(&mut self, other: &{o_base}) {{ let mut i = 0usize; while i < other.len() {{ self.push(other.at(i)); i = i + 1usize; }} }} }}"
+                            );
+                            for f in frontend::parse_internal_program(&src)?.functions {
+                                self.fn_returns.insert(f.name.clone(), None);
+                                self.fn_queue.push_back(f);
+                            }
+                        }
+                        return Ok(Expr::MethodCall(Box::new(pr), mname, vec![other_e]));
+                    }
+                    if (method == "split_at" || method == "split_at_mut") && args.len() == 1 {
+                        let mid_e = self.process_expr(args.into_iter().next().unwrap(), Some("usize"), env)?;
+                        let slice_ty = self.ensure_type(&format!("Slice<{elem}>"))?;
+                        let pair_ty = self.ensure_type(&format!("$tuple<{slice_ty},{slice_ty}>"))?;
+                        let fname = format!("{rb}::{method}");
+                        if self.instantiated_fns.insert(fname.clone()) {
+                            let sig = if method == "split_at_mut" { "&mut self" } else { "&self" };
+                            let src = format!(
+                                "impl {rb} {{ fn {method}({sig}, mid: usize) -> {pair_ty} {{ (self.slice(0usize, mid), self.slice(mid, self.len)) }} }}"
+                            );
+                            for f in frontend::parse_internal_program(&src)?.functions {
+                                self.fn_returns.insert(f.name.clone(), Some(pair_ty.clone()));
+                                self.fn_queue.push_back(f);
+                            }
+                        }
+                        return Ok(Expr::MethodCall(Box::new(pr), method, vec![mid_e]));
+                    }
+                } else if kind == "Slice" && rargs.len() == 1 && (method == "iter" || method == "into_iter") && args.is_empty() {
                     let elem = &rargs[0];
                     let vec_ty = self.ensure_type(&format!("Vec<{elem}>"))?;
                     let iter_ty = self.ensure_type(&format!("VecIter<{elem}>"))?;
@@ -5138,7 +5676,14 @@ impl MonoCtx {
                         return Ok(Expr::MethodCall(Box::new(pr), method, vec![]));
                     }
                     if method == "zip" && args.len() == 1 {
-                        let other_e = self.process_expr(args[0].clone(), None, env)?;
+                        let raw_other = self.process_expr(args[0].clone(), None, env)?;
+                        let raw_ty = self.infer_expr_type(&raw_other, env).unwrap_or_default();
+                        let raw_base = strip_ref_box(&raw_ty).to_string();
+                        let other_e = if self.record_instances.get(&raw_base).is_some_and(|(k, _)| k == "VecIter") {
+                            raw_other
+                        } else {
+                            self.process_method_call(raw_other, "into_iter".into(), vec![], env)?
+                        };
                         let o_ty = self.infer_expr_type(&other_e, env).unwrap_or_default();
                         let o_base = strip_ref_box(&o_ty).to_string();
                         if let Some((okind, oargs)) = self.record_instances.get(&o_base).cloned() {
@@ -5218,7 +5763,7 @@ impl MonoCtx {
                         }
                     }
                 } else if kind == "VecIter" && rargs.len() == 1
-                    && matches!(method.as_str(), "filter" | "map" | "any" | "all" | "fold" | "for_each" | "find" | "position")
+                    && matches!(method.as_str(), "filter" | "map" | "any" | "all" | "fold" | "for_each" | "find" | "position" | "take_while" | "skip_while")
                 {
                     let elem = rargs[0].clone();
                     let vec_ty = self.ensure_type(&format!("Vec<{elem}>"))?;
@@ -5275,6 +5820,30 @@ impl MonoCtx {
                                 if self.instantiated_fns.insert(fname.clone()) {
                                     let src = format!(
                                         "impl {rb} {{ fn {mname}(self, f: {f_clean}) -> {rb} {{ let mut __f = f; let mut src = self.data; let mut out = {vec_ty}::new(); let mut i = self.pos; while i < src.len() {{ let item = src.at(i); if __f(item) {{ out.push(item); }} i = i + 1usize; }} {rb} {{ data: out, pos: 0usize }} }} }}"
+                                    );
+                                    for f in frontend::parse_program(&src)?.functions {
+                                        self.fn_returns.insert(f.name.clone(), Some(rb.clone()));
+                                        self.fn_queue.push_back(f);
+                                    }
+                                }
+                                return Ok(Expr::MethodCall(Box::new(pr), mname, vec![cl_expr]));
+                            }
+                            "take_while" => {
+                                if self.instantiated_fns.insert(fname.clone()) {
+                                    let src = format!(
+                                        "impl {rb} {{ fn {mname}(self, f: {f_clean}) -> {rb} {{ let mut __f = f; let mut src = self.data; let mut out = {vec_ty}::new(); let mut i = self.pos; while i < src.len() {{ let item = src.at(i); if !__f(item) {{ break; }} out.push(item); i = i + 1usize; }} {rb} {{ data: out, pos: 0usize }} }} }}"
+                                    );
+                                    for f in frontend::parse_program(&src)?.functions {
+                                        self.fn_returns.insert(f.name.clone(), Some(rb.clone()));
+                                        self.fn_queue.push_back(f);
+                                    }
+                                }
+                                return Ok(Expr::MethodCall(Box::new(pr), mname, vec![cl_expr]));
+                            }
+                            "skip_while" => {
+                                if self.instantiated_fns.insert(fname.clone()) {
+                                    let src = format!(
+                                        "impl {rb} {{ fn {mname}(self, f: {f_clean}) -> {rb} {{ let mut __f = f; let mut src = self.data; let mut i = self.pos; while i < src.len() {{ if !__f(src.at(i)) {{ break; }} i = i + 1usize; }} let mut out = {vec_ty}::with_capacity(src.len() - i); while i < src.len() {{ out.push(src.at(i)); i = i + 1usize; }} {rb} {{ data: out, pos: 0usize }} }} }}"
                                     );
                                     for f in frontend::parse_program(&src)?.functions {
                                         self.fn_returns.insert(f.name.clone(), Some(rb.clone()));
@@ -5374,6 +5943,53 @@ impl MonoCtx {
                     return Ok(res);
                 }
             }
+            if let Some(inner) = rb.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+                if let Some((elem_raw, len_str)) = inner.rsplit_once(';') {
+                    if (method == "iter" || method == "into_iter") && args.is_empty() {
+                        if let Ok(len) = len_str.trim().parse::<usize>() {
+                            let elem = self.ensure_type(elem_raw.trim())?;
+                            let vec_ty = self.ensure_type(&format!("Vec<{elem}>"))?;
+                            let iter_ty = self.ensure_type(&format!("VecIter<{elem}>"))?;
+                            let arr_name = match &pr {
+                                Expr::Name(v) => v.clone(),
+                                _ => String::new(),
+                            };
+                            self.closure_counter += 1;
+                            let aid = self.closure_counter;
+                            let v_name = format!("__ai_v_{aid}");
+                            let a_name = format!("__ai_arr_{aid}");
+                            let mut stmts = vec![Stmt::LetMut(
+                                v_name.clone(),
+                                None,
+                                Expr::Call(format!("{vec_ty}::with_capacity"), vec![Expr::Integer(format!("{len}usize"))]),
+                            )];
+                            let src_expr = if arr_name.is_empty() {
+                                stmts.insert(0, Stmt::Let(a_name.clone(), None, pr.clone()));
+                                a_name
+                            } else {
+                                arr_name
+                            };
+                            for idx in 0..len {
+                                stmts.push(Stmt::Expr(Expr::Call(
+                                    format!("{vec_ty}::push"),
+                                    vec![
+                                        Expr::Borrow(v_name.clone(), true),
+                                        Expr::Index(src_expr.clone(), vec![Expr::Integer(format!("{idx}usize"))]),
+                                    ],
+                                )));
+                            }
+                            let ret_rec = Expr::Record(
+                                iter_ty,
+                                vec![
+                                    ("data".into(), Expr::Name(v_name)),
+                                    ("pos".into(), Expr::Integer("0usize".into())),
+                                ],
+                            );
+                            return Ok(Expr::Block(stmts, Some(Box::new(ret_rec))));
+                        }
+                    }
+                }
+            }
         }
         let mut pargs = Vec::with_capacity(args.len());
         for a in args { pargs.push(self.process_expr(a, None, env)?); }
@@ -5398,7 +6014,7 @@ impl MonoCtx {
         }
         if is_str_slice && matches!(method,
             "trim"|"trim_start"|"trim_end"|"starts_with"|"ends_with"|"find"|"contains"|
-            "replace"|"to_uppercase"|"to_lowercase"|"repeat"|"substr"|"strip_prefix"|
+            "replace"|"to_uppercase"|"to_lowercase"|"repeat"|"substr"|"slice"|"strip_prefix"|
             "strip_suffix"|"byte_at"|"to_string"|"to_owned"|"parse_i32"|"parse_i64"|
             "parse_u64"|"parse_usize"|"parse_f64"|"parse_bool"|"eq_str"|"chars"|
             "bytes"|"as_bytes"|"lines"|"split"|"split_whitespace"|"parse"
@@ -5410,6 +6026,11 @@ impl MonoCtx {
         }
         if !is_string {
             return Ok(None);
+        }
+        if method == "slice" && args.len() == 2 {
+            let a0 = self.process_expr(args[0].clone(), Some("usize"), env)?;
+            let a1 = self.process_expr(args[1].clone(), Some("usize"), env)?;
+            return Ok(Some(Expr::MethodCall(Box::new(pr.clone()), "substr".into(), vec![a0, a1])));
         }
         if method == "parse" && args.is_empty() {
             let target = turbo_args.and_then(|v| v.first()).map(String::as_str).unwrap_or("i32");
@@ -5656,10 +6277,14 @@ impl MonoCtx {
             let b = self.process_expr(args[0].clone(), Some(rb), env)?;
             return Ok(Some(Expr::Block(vec![Stmt::Let(na.clone(), Some(rb_s.clone()), pr.clone()), Stmt::Let(nb.clone(), Some(rb_s), b)], Some(Box::new(Expr::If(Box::new(Expr::Compare(">".into(), Box::new(Expr::Name(na.clone())), Box::new(Expr::Name(nb.clone())))), Box::new(Expr::Binary('-', Box::new(Expr::Name(na)), Box::new(Expr::Name(nb)))), Box::new(Expr::Integer(format!("0{rb}")))))))));
         }
-        if !is_float && (method == "wrapping_add" || method == "wrapping_sub") && args.len() == 1 {
+        if !is_float && (method == "wrapping_add" || method == "wrapping_sub" || method == "wrapping_mul") && args.len() == 1 {
             let b = self.process_expr(args[0].clone(), Some(rb), env)?;
-            let op = if method == "wrapping_add" { '+' } else { '-' };
+            let op = match method { "wrapping_add" => '+', "wrapping_sub" => '-', _ => '*' };
             return Ok(Some(Expr::Binary(op, Box::new(pr.clone()), Box::new(b))));
+        }
+        if !is_float && !is_signed && method == "saturating_add" && args.len() == 1 {
+            let b = self.process_expr(args[0].clone(), Some(rb), env)?;
+            return Ok(Some(Expr::Binary('+', Box::new(pr.clone()), Box::new(b))));
         }
         if !is_float && !is_signed && method == "is_power_of_two" && args.is_empty() {
             let nx = format!("$pot_{nid}");
@@ -5700,9 +6325,92 @@ impl MonoCtx {
         args: &[Expr],
         env: &HashMap<String, String>,
     ) -> Result<Option<Expr>, String> {
-        if args.len() != 1 { return Ok(None); }
         if ekind == "Option" && eargs.len() == 1 {
             let elem = &eargs[0];
+            if args.is_empty() && (method == "as_ref" || method == "as_mut") {
+                return Ok(Some(pr.clone()));
+            }
+            if args.len() == 2 && (method == "map_or" || method == "map_or_else") {
+                let mut it = args.iter().cloned();
+                let first_arg = it.next().unwrap();
+                let mut cl = it.next().unwrap();
+                if let Expr::Closure { params, .. } = &mut cl {
+                    if params.len() == 1 && params[0].1.is_none() {
+                        params[0].1 = Some(elem.clone());
+                    }
+                }
+                let cl_expr = self.process_expr(cl, None, env)?;
+                let f_ty = self.infer_expr_type(&cl_expr, env)
+                    .ok_or_else(|| format!("cannot infer closure type for Option::{method}"))?;
+                let f_clean = strip_ref_box(&f_ty).to_string();
+                let f_ret = self.fn_returns.get(&format!("{f_clean}::__call"))
+                    .and_then(|r| r.clone())
+                    .ok_or_else(|| format!("cannot infer closure return type for Option::{method}"))?;
+                let def_expr = {
+                    let mut d = first_arg;
+                    if method == "map_or_else" {
+                        if let Expr::Closure { ref mut ret, .. } = d {
+                            if ret.is_none() { *ret = Some(f_ret.clone()); }
+                        }
+                    }
+                    self.process_expr(d, if method == "map_or" { Some(&f_ret) } else { None }, env)?
+                };
+                if method == "map_or" {
+                    let mname = format!("map_or__{}", mangle_atom(&f_clean));
+                    let fname = format!("{rb}::{mname}");
+                    if self.instantiated_fns.insert(fname) {
+                        let src = format!(
+                            "impl {rb} {{ fn {mname}(self, def: {f_ret}, f: {f_clean}) -> {f_ret} {{ let mut __f = f; match self {{ {rb}::Some(v) => __f(v), {rb}::None => def }} }} }}"
+                        );
+                        for f in frontend::parse_program(&src)?.functions {
+                            self.fn_returns.insert(f.name.clone(), Some(f_ret.clone()));
+                            self.fn_queue.push_back(f);
+                        }
+                    }
+                    return Ok(Some(Expr::MethodCall(Box::new(pr.clone()), mname, vec![def_expr, cl_expr])));
+                } else {
+                    let d_ty = self.infer_expr_type(&def_expr, env)
+                        .ok_or_else(|| "cannot infer default closure type for Option::map_or_else".to_string())?;
+                    let d_clean = strip_ref_box(&d_ty).to_string();
+                    let mname = format!("map_or_else__{}__{}", mangle_atom(&d_clean), mangle_atom(&f_clean));
+                    let fname = format!("{rb}::{mname}");
+                    if self.instantiated_fns.insert(fname) {
+                        let src = format!(
+                            "impl {rb} {{ fn {mname}(self, d: {d_clean}, f: {f_clean}) -> {f_ret} {{ let mut __d = d; let mut __f = f; match self {{ {rb}::Some(v) => __f(v), {rb}::None => __d() }} }} }}"
+                        );
+                        for f in frontend::parse_program(&src)?.functions {
+                            self.fn_returns.insert(f.name.clone(), Some(f_ret.clone()));
+                            self.fn_queue.push_back(f);
+                        }
+                    }
+                    return Ok(Some(Expr::MethodCall(Box::new(pr.clone()), mname, vec![def_expr, cl_expr])));
+                }
+            }
+            if args.len() != 1 { return Ok(None); }
+            if method == "is_some_and" {
+                let mut cl = args[0].clone();
+                if let Expr::Closure { params, .. } = &mut cl {
+                    if params.len() == 1 && params[0].1.is_none() {
+                        params[0].1 = Some(elem.clone());
+                    }
+                }
+                let cl_expr = self.process_expr(cl, None, env)?;
+                let f_ty = self.infer_expr_type(&cl_expr, env)
+                    .ok_or_else(|| "cannot infer closure type for Option::is_some_and".to_string())?;
+                let f_clean = strip_ref_box(&f_ty).to_string();
+                let mname = format!("is_some_and__{}", mangle_atom(&f_clean));
+                let fname = format!("{rb}::{mname}");
+                if self.instantiated_fns.insert(fname) {
+                    let src = format!(
+                        "impl {rb} {{ fn {mname}(self, f: {f_clean}) -> bool {{ let mut __f = f; match self {{ {rb}::Some(v) => __f(v), {rb}::None => false }} }} }}"
+                    );
+                    for f in frontend::parse_program(&src)?.functions {
+                        self.fn_returns.insert(f.name.clone(), Some("bool".into()));
+                        self.fn_queue.push_back(f);
+                    }
+                }
+                return Ok(Some(Expr::MethodCall(Box::new(pr.clone()), mname, vec![cl_expr])));
+            }
             if method == "ok_or" {
                 let err_expr = self.process_expr(args[0].clone(), None, env)?;
                 let err_ty = self.infer_expr_type(&err_expr, env)
@@ -5772,7 +6480,7 @@ impl MonoCtx {
                 }
                 return Ok(Some(Expr::MethodCall(Box::new(pr.clone()), mname, vec![cl_expr])));
             }
-        } else if ekind == "Result" && eargs.len() == 2 && matches!(method, "map" | "map_err" | "and_then") {
+        } else if ekind == "Result" && eargs.len() == 2 && args.len() == 1 && matches!(method, "map" | "map_err" | "and_then") {
             let ok_ty = &eargs[0];
             let err_ty = &eargs[1];
             let mut cl = args[0].clone();
@@ -5864,6 +6572,35 @@ impl MonoCtx {
                 self.process_call(name, args, expected, env)
             }
             Expr::Path(head, member) => {
+                if let Some(cval) = match (head.as_str(), member.as_str()) {
+                    ("char", "MAX") => Some("1114111u32"),
+                    ("u8", "MIN") => Some("0u8"), ("u8", "MAX") => Some("255u8"),
+                    ("i8", "MIN") => Some("-128i8"), ("i8", "MAX") => Some("127i8"),
+                    ("u16", "MIN") => Some("0u16"), ("u16", "MAX") => Some("65535u16"),
+                    ("i16", "MIN") => Some("-32768i16"), ("i16", "MAX") => Some("32767i16"),
+                    ("u32", "MIN") => Some("0u32"), ("u32", "MAX") => Some("4294967295u32"),
+                    ("i32", "MIN") => Some("-2147483648i32"), ("i32", "MAX") => Some("2147483647i32"),
+                    ("u64", "MIN") => Some("0u64"), ("u64", "MAX") => Some("18446744073709551615u64"),
+                    ("i64", "MIN") => Some("-9223372036854775808i64"), ("i64", "MAX") => Some("9223372036854775807i64"),
+                    ("usize", "MIN") => Some("0usize"), ("usize", "MAX") => Some("18446744073709551615usize"),
+                    ("isize", "MIN") => Some("-9223372036854775808isize"), ("isize", "MAX") => Some("9223372036854775807isize"),
+                    ("f64", "MIN") => Some("-1.7976931348623157e308f64"), ("f64", "MAX") => Some("1.7976931348623157e308f64"),
+                    ("f64", "EPSILON") => Some("2.2204460492503131e-16f64"),
+                    ("f32", "MIN") => Some("-3.4028235e38f32"), ("f32", "MAX") => Some("3.4028235e38f32"),
+                    ("f32", "EPSILON") => Some("1.1920929e-7f32"),
+                    ("std::f64::consts" | "core::f64::consts" | "f64::consts", "PI") => Some("3.14159265358979323846f64"),
+                    ("std::f32::consts" | "core::f32::consts" | "f32::consts", "PI") => Some("3.14159265f32"),
+                    _ => None,
+                } {
+                    if let Some(neg_d) = cval.strip_prefix('-') {
+                        return Ok(Expr::Neg(Box::new(Expr::Integer(neg_d.to_string()))));
+                    }
+                    return Ok(Expr::Integer(cval.to_string()));
+                }
+                if head == "char" && matches!(member.as_str(), "len_utf8" | "is_whitespace" | "is_alphabetic" | "is_numeric" | "is_alphanumeric") {
+                    let body = Expr::MethodCall(Box::new(Expr::Name("__ch".into())), member, vec![]);
+                    return self.process_closure(false, vec![("__ch".into(), Some("u32".into()))], None, vec![], Some(Box::new(body)), env);
+                }
                 if let Some((base, gargs)) = split_generic_type(&head) {
                     let mangled = self.ensure_type(&format!("{base}<{}>", gargs.join(",")))?;
                     return Ok(Expr::Path(mangled, member));
@@ -5890,13 +6627,16 @@ impl MonoCtx {
                 Ok(Expr::Path(head, member))
             }
             Expr::Record(name, fields) => {
-                let mut pfields = Vec::with_capacity(fields.len());
-                for (f, v) in fields { pfields.push((f, self.process_expr(v, None, env)?)); }
+                if name == "$Unit" {
+                    self.ensure_unit();
+                    return Ok(Expr::Record(name, fields));
+                }
                 if let Some((head, vname)) = name.rsplit_once("::") {
-                    if let Some((base, gargs)) = split_generic_type(head) {
-                        let mangled = self.ensure_type(&format!("{base}<{}>", gargs.join(",")))?;
-                        return Ok(Expr::Record(format!("{mangled}::{vname}"), pfields));
-                    }
+                    let resolved_head = if let Some((base, gargs)) = split_generic_type(head) {
+                        self.ensure_type(&format!("{base}<{}>", gargs.join(",")))?
+                    } else { head.to_string() };
+                    let mut pfields = Vec::with_capacity(fields.len());
+                    for (f, v) in fields { pfields.push((f, self.process_expr(v, None, env)?)); }
                     if let Some(etpl) = self.generic_enums.get(head).cloned() {
                         if let Some(vdef) = etpl.variants.iter().find(|v| v.name == vname) {
                             let tps: HashSet<String> = etpl.type_params.iter().cloned().collect();
@@ -5917,13 +6657,33 @@ impl MonoCtx {
                             return Ok(Expr::Record(format!("{mangled}::{vname}"), pfields));
                         }
                     }
-                    return Ok(Expr::Record(name, pfields));
+                    return Ok(Expr::Record(format!("{resolved_head}::{vname}"), pfields));
                 }
                 if let Some((base, gargs)) = split_generic_type(&name) {
                     let mangled = self.ensure_type(&format!("{base}<{}>", gargs.join(",")))?;
+                    let fdefs = self.concrete_record_fields.get(&mangled).cloned();
+                    let mut pfields = Vec::with_capacity(fields.len());
+                    for (f, v) in fields {
+                        let fexp = fdefs.as_ref().and_then(|fs| fs.iter().find(|(k, _)| k == &f).map(|(_, t)| t.as_str()));
+                        pfields.push((f, self.process_expr(v, fexp, env)?));
+                    }
                     return Ok(Expr::Record(mangled, pfields));
                 }
                 if let Some(rtpl) = self.generic_records.get(&name).cloned() {
+                    if let Some(exp) = expected {
+                        let exp_inner = strip_ref_box(exp);
+                        if self.record_instances.get(exp_inner).is_some_and(|(b, _)| b == &name) {
+                            let fdefs = self.concrete_record_fields.get(exp_inner).cloned();
+                            let mut pfields = Vec::with_capacity(fields.len());
+                            for (f, v) in fields {
+                                let fexp = fdefs.as_ref().and_then(|fs| fs.iter().find(|(k, _)| k == &f).map(|(_, t)| t.as_str()));
+                                pfields.push((f, self.process_expr(v, fexp, env)?));
+                            }
+                            return Ok(Expr::Record(exp_inner.to_string(), pfields));
+                        }
+                    }
+                    let mut pfields = Vec::with_capacity(fields.len());
+                    for (f, v) in fields { pfields.push((f, self.process_expr(v, None, env)?)); }
                     let tps: HashSet<String> = rtpl.type_params.iter().cloned().collect();
                     let mut subst = HashMap::new();
                     for (fname, fexpr) in &pfields {
@@ -5940,6 +6700,12 @@ impl MonoCtx {
                     }
                     let mangled = self.ensure_type(&format!("{name}<{}>", gargs.join(",")))?;
                     return Ok(Expr::Record(mangled, pfields));
+                }
+                let fdefs = self.concrete_record_fields.get(&name).cloned();
+                let mut pfields = Vec::with_capacity(fields.len());
+                for (f, v) in fields {
+                    let fexp = fdefs.as_ref().and_then(|fs| fs.iter().find(|(k, _)| k == &f).map(|(_, t)| t.as_str()));
+                    pfields.push((f, self.process_expr(v, fexp, env)?));
                 }
                 Ok(Expr::Record(name, pfields))
             }
@@ -5962,10 +6728,14 @@ impl MonoCtx {
                 let ps = self.process_expr(*scrut, None, env)?;
                 let sty = self.infer_expr_type(&ps, env);
                 let mut pararms = Vec::with_capacity(arms.len());
+                let mut inferred_arm_ty: Option<String> = expected.map(str::to_string);
                 for (pats, body) in arms {
                     let mut arm_env = env.clone();
                     let npats = self.resolve_match_pats(pats, sty.as_deref(), &mut arm_env)?;
-                    let pb = self.process_expr(body, expected, &arm_env)?;
+                    let pb = self.process_expr(body, inferred_arm_ty.as_deref(), &arm_env)?;
+                    if inferred_arm_ty.is_none() {
+                        inferred_arm_ty = self.infer_expr_type(&pb, &arm_env);
+                    }
                     pararms.push((npats, pb));
                 }
                 Ok(Expr::Match(Box::new(ps), pararms))
@@ -5985,7 +6755,10 @@ impl MonoCtx {
             Expr::Neg(a) => Ok(Expr::Neg(Box::new(self.process_expr(*a, expected, env)?))),
             Expr::Not(a) => Ok(Expr::Not(Box::new(self.process_expr(*a, expected, env)?))),
             Expr::BorrowTemp(a, m) => Ok(Expr::BorrowTemp(Box::new(self.process_expr(*a, None, env)?), m)),
-            Expr::Repeat(a, n) => Ok(Expr::Repeat(Box::new(self.process_expr(*a, None, env)?), n)),
+            Expr::Repeat(a, n) => {
+                let elem_exp = expected.and_then(|e| e.strip_prefix('[').and_then(|s| s.strip_suffix(']')).and_then(|s| s.rsplit_once(';')).map(|(el, _)| el.trim()));
+                Ok(Expr::Repeat(Box::new(self.process_expr(*a, elem_exp, env)?), n))
+            }
             Expr::Binary(op, a, b) => {
                 let pa = self.process_expr(*a, None, env)?;
                 let pb = self.process_expr(*b, None, env)?;
@@ -5993,7 +6766,20 @@ impl MonoCtx {
             }
             Expr::Compare(op, a, b) => {
                 let pa = self.process_expr(*a, None, env)?;
-                let pb = self.process_expr(*b, None, env)?;
+                let a_ty = self.infer_expr_type(&pa, env);
+                let pb = self.process_expr(*b, a_ty.as_deref(), env)?;
+                if op == "==" || op == "!=" {
+                    if let Some(ref at) = a_ty {
+                        let ab = strip_ref_box(at).to_string();
+                        if ab.starts_with("Option__") || ab.starts_with("Result__") {
+                            if let Some(variants) = self.concrete_enum_map.get(&ab).cloned() {
+                                if variants.iter().any(|v| !v.fields.is_empty()) {
+                                    self.emit_enum_derives(&ab, &variants, &["PartialEq".into()])?;
+                                }
+                            }
+                        }
+                    }
+                }
                 Ok(Expr::Compare(op, Box::new(pa), Box::new(pb)))
             }
             Expr::Logical(op, a, b) => {
@@ -6002,8 +6788,9 @@ impl MonoCtx {
                 Ok(Expr::Logical(op, Box::new(pa), Box::new(pb)))
             }
             Expr::Array(v) => {
+                let elem_exp = expected.and_then(|e| e.strip_prefix('[').and_then(|s| s.strip_suffix(']')).and_then(|s| s.rsplit_once(';')).map(|(el, _)| el.trim()));
                 let mut out = Vec::with_capacity(v.len());
-                for x in v { out.push(self.process_expr(x, None, env)?); }
+                for x in v { out.push(self.process_expr(x, elem_exp, env)?); }
                 Ok(Expr::Array(out))
             }
             Expr::Index(n, v) => {
@@ -6047,7 +6834,9 @@ impl MonoCtx {
                         self.ensure_type(&format!("{base}<{}>", gargs.join(",")))?
                     } else if self.generic_enums.contains_key(&head) {
                         if let Some(sc) = scrut_concrete {
-                            if self.enum_instances.get(sc).is_some_and(|(b, _)| b == &head) {
+                            if self.enum_instances.get(sc).is_some_and(|(b, _)| b == &head)
+                                || sc.starts_with(&format!("{head}__"))
+                            {
                                 sc.to_string()
                             } else {
                                 head
@@ -6076,7 +6865,9 @@ impl MonoCtx {
                         self.ensure_type(&format!("{base}<{}>", gargs.join(",")))?
                     } else if self.generic_records.contains_key(&head) {
                         if let Some(sc) = scrut_concrete {
-                            if self.record_instances.get(sc).is_some_and(|(b, _)| b == &head) {
+                            if self.record_instances.get(sc).is_some_and(|(b, _)| b == &head)
+                                || sc.starts_with(&format!("{head}__"))
+                            {
                                 sc.to_string()
                             } else {
                                 head
@@ -6120,6 +6911,108 @@ impl MonoCtx {
         Ok(out)
     }
 
+    fn infer_int_var_from_stmts(
+        &self,
+        var: &str,
+        stmts: &[Stmt],
+        env: &HashMap<String, String>,
+        fn_ret: Option<&str>,
+    ) -> Option<String> {
+        let mut scan_env = env.clone();
+        for (idx, st) in stmts.iter().enumerate() {
+            match st {
+                Stmt::Let(ln, lty, lrhs) | Stmt::LetMut(ln, lty, lrhs) => {
+                    let is_unsuf_lit = lty.is_none() && matches!(lrhs, Expr::Integer(s) if !s.ends_with("usize") && !s.ends_with("isize") && !s.ends_with("i32") && !s.ends_with("i64") && !s.ends_with("u64") && !s.ends_with("u32"));
+                    let inferred = if is_unsuf_lit {
+                        self.infer_int_var_from_stmts(ln, &stmts[idx + 1..], &scan_env, fn_ret)
+                    } else {
+                        lty.as_ref()
+                            .map(|t| mangle_type(t))
+                            .or_else(|| self.infer_expr_type(lrhs, &scan_env))
+                    };
+                    if let Some(t) = inferred {
+                        scan_env.insert(ln.clone(), t);
+                    }
+                }
+                Stmt::Assign(vn, rhs) if vn == var => {
+                    let is_self_unsuf = matches!(rhs, Expr::Binary(_, a, b) if (matches!(&**a, Expr::Name(n) if n == var) || matches!(&**b, Expr::Name(n) if n == var)));
+                    if !is_self_unsuf {
+                        if let Some(t) = self.infer_expr_type(rhs, &scan_env) {
+                            if matches!(t.as_str(), "usize" | "isize" | "i64" | "u64" | "u32" | "i32") {
+                                return Some(t);
+                            }
+                        }
+                    }
+                }
+                Stmt::Return(Some(Expr::Call(cn, args))) if args.len() == 1 => {
+                    if matches!(&args[0], Expr::Name(vn) if vn == var) {
+                        if let Some(ret_ty) = fn_ret {
+                            let vname = cn.rsplit("::").next().unwrap_or(cn.as_str());
+                            if let Some(variants) = self.concrete_enum_map.get(ret_ty) {
+                                if let Some(vdef) = variants.iter().find(|v| v.name == vname && v.fields.len() == 1) {
+                                    let fty = &vdef.fields[0].1;
+                                    if matches!(fty.as_str(), "usize" | "isize" | "i64" | "u64" | "u32" | "i32") {
+                                        return Some(fty.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Stmt::If(_, tb, eb) => {
+                    if let Some(t) = self.infer_int_var_from_stmts(var, tb, &scan_env, fn_ret)
+                        .or_else(|| self.infer_int_var_from_stmts(var, eb, &scan_env, fn_ret))
+                    {
+                        return Some(t);
+                    }
+                }
+                Stmt::While(cond, wb) => {
+                    if let Expr::Compare(_, lhs, rhs) = cond {
+                        let is_unsuf_lit = matches!(&**rhs, Expr::Integer(s) if !s.ends_with("usize") && !s.ends_with("isize") && !s.ends_with("i32") && !s.ends_with("i64") && !s.ends_with("u64") && !s.ends_with("u32"));
+                        if !is_unsuf_lit && matches!(&**lhs, Expr::Name(n) if n == var) {
+                            if let Some(t) = self.infer_expr_type(rhs, &scan_env) {
+                                if matches!(t.as_str(), "usize" | "isize" | "i64" | "u64" | "u32" | "i32") {
+                                    return Some(t);
+                                }
+                            }
+                        }
+                    }
+                    if let Some(t) = self.infer_int_var_from_stmts(var, wb, &scan_env, fn_ret) {
+                        return Some(t);
+                    }
+                }
+                Stmt::Match(scrut, arms) => {
+                    let scrut_ty = self.infer_expr_type(scrut, &scan_env);
+                    for (pats, body) in arms {
+                        let mut arm_env = scan_env.clone();
+                        if let Some(ref st_ty) = scrut_ty {
+                            if let Some(variants) = self.concrete_enum_map.get(st_ty.as_str()) {
+                                for pat in pats {
+                                    if let MatchPat::Enum(_, variant, bindings) = pat {
+                                        if let Some(vdef) = variants.iter().find(|v| v.name == *variant) {
+                                            for (fname, bname) in bindings {
+                                                if let Some(bn) = bname {
+                                                    if let Some((_, fty)) = vdef.fields.iter().find(|(k, _)| *k == *fname) {
+                                                        arm_env.insert(bn.clone(), fty.clone());
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(t) = self.infer_int_var_from_stmts(var, body, &arm_env, fn_ret) {
+                            return Some(t);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
     fn process_stmts(
         &mut self,
         stmts: Vec<Stmt>,
@@ -6127,14 +7020,64 @@ impl MonoCtx {
         fn_ret: Option<&str>,
     ) -> Result<Vec<Stmt>, String> {
         let mut out = Vec::with_capacity(stmts.len());
-        for stmt in stmts {
+        let mut it = stmts.into_iter().peekable();
+        while let Some(stmt) = it.next() {
             let is_mut = matches!(&stmt, Stmt::LetMut(..));
             match stmt {
                 Stmt::Let(name, ty, expr) | Stmt::LetMut(name, ty, expr) => {
-                    let concrete_ty = match ty {
+                    let mut concrete_ty = match ty {
                         Some(t) => Some(self.ensure_type(&t)?),
                         None => None,
                     };
+                    if concrete_ty.is_none() && name.starts_with("$assert_l_") {
+                        if let Some(Stmt::Let(rn, None, re)) = it.peek() {
+                            if rn.starts_with("$assert_r_") {
+                                let hint = self.infer_expr_type(re, env).or_else(|| {
+                                    if let Expr::Call(fn_n, _) = re {
+                                        self.generic_fns.get(fn_n).and_then(|f| f.result.clone())
+                                            .or_else(|| self.fn_returns.get(fn_n).cloned().flatten())
+                                    } else { None }
+                                });
+                                if let Some(ht) = hint {
+                                    if let Ok(ct) = self.ensure_type(&ht) {
+                                        concrete_ty = Some(ct);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if concrete_ty.is_none() {
+                        if let Expr::Integer(ref s) = expr {
+                            if !s.ends_with("usize") && !s.ends_with("isize") && !s.ends_with("i32") && !s.ends_with("i64") && !s.ends_with("u64") && !s.ends_with("u32") {
+                                let remaining: Vec<Stmt> = it.clone().collect();
+                                if let Some(el) = self.infer_int_var_from_stmts(&name, &remaining, env, fn_ret) {
+                                    concrete_ty = Some(el);
+                                }
+                            }
+                        }
+                        if let Expr::Call(ref cn, ref cargs) = expr {
+                            if cn == "$vec_rep" && cargs.len() == 2 && matches!(cargs[0], Expr::Integer(ref s) if !s.ends_with("usize") && !s.ends_with("isize") && !s.ends_with("i32") && !s.ends_with("i64") && !s.ends_with("u64") && !s.ends_with("u32")) {
+                                let mut scan_env = env.clone();
+                                let hint_el = it.clone().find_map(|st| {
+                                    match st {
+                                        Stmt::Let(ln, lty, lrhs) | Stmt::LetMut(ln, lty, lrhs) => {
+                                            if let Some(t) = lty.map(|t| mangle_type(&t)).or_else(|| self.infer_expr_type(&lrhs, &scan_env)) {
+                                                scan_env.insert(ln, t);
+                                            }
+                                            None
+                                        }
+                                        Stmt::IndexAssign(ref vn, _, ref rhs) if vn == &name => self.infer_expr_type(rhs, &scan_env),
+                                        _ => None,
+                                    }
+                                });
+                                if let Some(el) = hint_el {
+                                    if let Ok(vt) = self.ensure_type(&format!("Vec<{el}>")) {
+                                        concrete_ty = Some(vt);
+                                    }
+                                }
+                            }
+                        }
+                    }
                     let mut pe = self.process_expr(expr, concrete_ty.as_deref(), env)?;
                     if let Some(ref exp) = concrete_ty {
                         pe = self.coerce_deref_expr(pe, exp, env)?;
@@ -6153,13 +7096,35 @@ impl MonoCtx {
                     out.push(Stmt::DerefAssign(n, pe));
                 }
                 Stmt::FieldAssign(n, f, e) => {
-                    let pe = self.process_expr(e, None, env)?;
+                    let fexp = env.get(&n).and_then(|ty| {
+                        let mut cur = ty.as_str();
+                        for seg in f.split('.') {
+                            let base = strip_ref_box(cur);
+                            cur = self.concrete_record_fields.get(base)?
+                                .iter().find(|(k, _)| k == seg)?.1.as_str();
+                        }
+                        Some(cur.to_string())
+                    });
+                    let pe = self.process_expr(e, fexp.as_deref(), env)?;
                     out.push(Stmt::FieldAssign(n, f, pe));
                 }
                 Stmt::IndexAssign(n, idx, e) => {
                     let mut pi = Vec::with_capacity(idx.len());
                     for x in idx { pi.push(self.process_expr(x, None, env)?); }
                     let pe = self.process_expr(e, None, env)?;
+                    if pi.len() == 1 {
+                        if let Some(vty) = env.get(&n) {
+                            let vb = strip_ref_box(vty);
+                            if self.record_instances.get(vb).is_some_and(|(k, _)| k == "Slice") {
+                                out.push(Stmt::Expr(Expr::MethodCall(
+                                    Box::new(Expr::Name(n)),
+                                    "set".into(),
+                                    vec![Expr::Cast(Box::new(pi.into_iter().next().unwrap()), "usize".into()), pe],
+                                )));
+                                continue;
+                            }
+                        }
+                    }
                     out.push(Stmt::IndexAssign(n, pi, pe));
                 }
                 Stmt::Compound(p, op, e) => {
@@ -6231,11 +7196,15 @@ impl MonoCtx {
                     out.push(Stmt::Print { stderr, newline, format, args: pargs });
                 }
                 Stmt::Return(Some(e)) => {
-                    let mut pe = self.process_expr(e, fn_ret, env)?;
-                    if let Some(exp) = fn_ret {
-                        pe = self.coerce_deref_expr(pe, exp, env)?;
+                    if matches!(e, Expr::Record(ref n, _) if n == "$Unit") && fn_ret.is_none_or(|r| r == "()") {
+                        out.push(Stmt::Return(None));
+                    } else {
+                        let mut pe = self.process_expr(e, fn_ret, env)?;
+                        if let Some(exp) = fn_ret {
+                            pe = self.coerce_deref_expr(pe, exp, env)?;
+                        }
+                        out.push(Stmt::Return(Some(pe)));
                     }
-                    out.push(Stmt::Return(Some(pe)));
                 }
                 Stmt::Expr(e) => {
                     let pe = self.process_expr(e, None, env)?;
@@ -6724,6 +7693,27 @@ pub fn monomorphize(program: &mut Program) -> Result<(), String> {
         ("Shl", "trait Shl { fn shl(self, rhs: Self) -> Self; }"),
         ("Shr", "trait Shr { fn shr(self, rhs: Self) -> Self; }"),
         ("Display", "trait Display { fn fmt_str(&self) -> String; }"),
+        ("Error", "trait Error {}"),
+        ("Sized", "trait Sized {}"),
+        ("Send", "trait Send {}"),
+        ("Sync", "trait Sync {}"),
+        ("Unpin", "trait Unpin {}"),
+        ("Hash", "trait Hash {}"),
+        ("Iterator", "trait Iterator { type Item; fn next(&mut self) -> Option<Self::Item>; }"),
+        ("IntoIterator", "trait IntoIterator { type Item; type IntoIter; fn into_iter(self) -> Self::IntoIter; }"),
+        ("From", "trait From { fn from(value: Self) -> Self; }"),
+        ("Into", "trait Into {}"),
+        ("TryFrom", "trait TryFrom {}"),
+        ("TryInto", "trait TryInto {}"),
+        ("AsRef", "trait AsRef {}"),
+        ("AsMut", "trait AsMut {}"),
+        ("Deref", "trait Deref {}"),
+        ("DerefMut", "trait DerefMut {}"),
+        ("Index", "trait Index {}"),
+        ("IndexMut", "trait IndexMut {}"),
+        ("Fn", "trait Fn {}"),
+        ("FnMut", "trait FnMut {}"),
+        ("FnOnce", "trait FnOnce {}"),
     ] {
         if !program.traits.iter().any(|t| t.name == tname) {
             if let Ok(mut parsed) = frontend::parse_program(tsrc) {
@@ -6742,20 +7732,25 @@ pub fn monomorphize(program: &mut Program) -> Result<(), String> {
     let mut global_assoc_map: HashMap<String, String> = HashMap::new();
     for timpl in std::mem::take(&mut program.trait_impls) {
         let TraitImpl { type_params, trait_name, target, assoc_types, methods } = timpl;
-        let tdef = trait_defs.get(&trait_name)
+        let norm_trait = normalize_trait_name(&trait_name);
+        let tdef = trait_defs.get(&norm_trait).or_else(|| trait_defs.get(&trait_name))
             .ok_or_else(|| format!("unknown trait '{trait_name}' in impl"))?;
+        let trait_name = tdef.name.clone();
         let mut assoc_map: HashMap<String, String> = HashMap::new();
         for (aname, aty) in &assoc_types {
             assoc_map.insert(format!("Self::{aname}"), aty.clone());
             assoc_map.insert(format!("{target}::{aname}"), aty.clone());
             global_assoc_map.insert(format!("{target}::{aname}"), aty.clone());
         }
-        for req_assoc in &tdef.assoc_types {
-            if !assoc_types.iter().any(|(a, _)| a == req_assoc) {
-                return Err(format!("missing associated type '{req_assoc}' in impl '{trait_name}' for '{target}'"));
+        if !matches!(trait_name.as_str(), "Iterator" | "IntoIterator") {
+            for req_assoc in &tdef.assoc_types {
+                if !assoc_types.iter().any(|(a, _)| a == req_assoc) {
+                    return Err(format!("missing associated type '{req_assoc}' in impl '{trait_name}' for '{target}'"));
+                }
             }
         }
         let mut provided: HashMap<String, Function> = HashMap::new();
+        let fn_target = strip_ref_box(&target);
         for mut m in methods {
             if !assoc_map.is_empty() {
                 for (_, pt) in &mut m.params { *pt = subst_type(pt, &assoc_map); }
@@ -6764,32 +7759,58 @@ pub fn monomorphize(program: &mut Program) -> Result<(), String> {
                 if let Some(ref mut t) = m.tail { subst_expr(t, &assoc_map); }
             }
             let short = m.name.rsplit("::").next().unwrap_or(&m.name).to_string();
+            m.name = format!("{fn_target}::{short}");
             if provided.insert(short.clone(), m).is_some() {
                 return Err(format!("duplicate method '{short}' in impl '{trait_name}' for '{target}'"));
             }
         }
-        // Check required methods & inherit default trait methods.
-        for (req, has_body) in &tdef.methods {
-            if let Some(impl_fn) = provided.get(&req.name) {
-                if impl_fn.params.len() != req.params.len() {
-                    return Err(format!(
-                        "method '{}' in impl '{}' for '{}' has {} parameter(s), trait requires {}",
-                        req.name, trait_name, target, impl_fn.params.len(), req.params.len()
-                    ));
+        // Bridge standard `impl Display`/`impl Debug` `fn fmt(&self, f: &mut Formatter) -> fmt::Result`
+        // to Blitz's `fmt_str(&self) -> String` / `debug_str(&self) -> String`.
+        if trait_name == "Display" && !provided.contains_key("fmt_str") && provided.contains_key("fmt") {
+            let bridge_src = format!(
+                "impl {target} {{ fn fmt_str(&self) -> String {{ let mut __f = Formatter::new(); let _ = {target}::fmt(self, &mut __f); __f.into_string() }} }}"
+            );
+            if let Ok(parsed) = frontend::parse_program(&bridge_src) {
+                if let Some(mut bf) = parsed.functions.into_iter().next() {
+                    bf.type_params = type_params.clone();
+                    provided.insert("fmt_str".into(), bf);
                 }
-            } else if *has_body {
-                let mut def = req.clone();
-                def.name = format!("{target}::{}", req.name);
-                def.type_params = type_params.clone();
-                let mut self_map = assoc_map.clone();
-                self_map.insert("Self".into(), target.clone());
-                for (_, pt) in &mut def.params { *pt = subst_type(pt, &self_map); }
-                if let Some(ref mut r) = def.result { *r = subst_type(r, &self_map); }
-                for st in &mut def.statements { subst_stmt(st, &self_map); }
-                if let Some(ref mut t) = def.tail { subst_expr(t, &self_map); }
-                provided.insert(req.name.clone(), def);
-            } else {
-                return Err(format!("missing required trait method '{}' in impl '{}' for '{}'", req.name, trait_name, target));
+            }
+        } else if trait_name == "Debug" && !provided.contains_key("debug_str") && provided.contains_key("fmt") {
+            let bridge_src = format!(
+                "impl {target} {{ fn debug_str(&self) -> String {{ let mut __f = Formatter::new(); let _ = {target}::fmt(self, &mut __f); __f.into_string() }} }}"
+            );
+            if let Ok(parsed) = frontend::parse_program(&bridge_src) {
+                if let Some(mut bf) = parsed.functions.into_iter().next() {
+                    bf.type_params = type_params.clone();
+                    provided.insert("debug_str".into(), bf);
+                }
+            }
+        }
+        // Check required methods & inherit default trait methods.
+        if !matches!(trait_name.as_str(), "Iterator" | "IntoIterator" | "From") {
+            for (req, has_body) in &tdef.methods {
+                if let Some(impl_fn) = provided.get(&req.name) {
+                    if impl_fn.params.len() != req.params.len() {
+                        return Err(format!(
+                            "method '{}' in impl '{}' for '{}' has {} parameter(s), trait requires {}",
+                            req.name, trait_name, target, impl_fn.params.len(), req.params.len()
+                        ));
+                    }
+                } else if *has_body {
+                    let mut def = req.clone();
+                    def.name = format!("{target}::{}", req.name);
+                    def.type_params = type_params.clone();
+                    let mut self_map = assoc_map.clone();
+                    self_map.insert("Self".into(), target.clone());
+                    for (_, pt) in &mut def.params { *pt = subst_type(pt, &self_map); }
+                    if let Some(ref mut r) = def.result { *r = subst_type(r, &self_map); }
+                    for st in &mut def.statements { subst_stmt(st, &self_map); }
+                    if let Some(ref mut t) = def.tail { subst_expr(t, &self_map); }
+                    provided.insert(req.name.clone(), def);
+                } else {
+                    return Err(format!("missing required trait method '{}' in impl '{}' for '{}'", req.name, trait_name, target));
+                }
             }
         }
         let target_base = type_base_name(&target).to_string();
@@ -6899,6 +7920,7 @@ pub fn monomorphize(program: &mut Program) -> Result<(), String> {
         fn_returns,
         fn_sigs,
         const_types,
+        global_assoc_map,
         closure_counter: 0,
         total_instantiations: 0,
     };
@@ -6931,6 +7953,13 @@ pub fn monomorphize(program: &mut Program) -> Result<(), String> {
         }
     }
 
+    let queue_sig_types: Vec<String> = ctx.fn_queue.iter()
+        .flat_map(|f| f.params.iter().map(|(_, t)| t.clone()).chain(f.result.iter().cloned()))
+        .collect();
+    for st in queue_sig_types {
+        let _ = ctx.ensure_type(&st)?;
+    }
+
     // 4. Worklist: process every concrete function until convergence.
     while let Some(mut f) = ctx.fn_queue.pop_front() {
         for (_, pty) in &mut f.params {
@@ -6947,10 +7976,14 @@ pub fn monomorphize(program: &mut Program) -> Result<(), String> {
         f.statements = ctx.process_stmts(stmts, &mut env, ret_clone.as_deref())?;
         if let Some(tail) = f.tail.take() {
             let mut pt = ctx.process_expr(tail, ret_clone.as_deref(), &env)?;
-            if let Some(ref exp) = ret_clone {
-                pt = ctx.coerce_deref_expr(pt, exp, &env)?;
+            if f.result.as_deref().is_none_or(|r| r == "()") && matches!(pt, Expr::Record(ref n, _) if n == "$Unit") {
+                f.tail = None;
+            } else {
+                if let Some(ref exp) = ret_clone {
+                    pt = ctx.coerce_deref_expr(pt, exp, &env)?;
+                }
+                f.tail = Some(pt);
             }
-            f.tail = Some(pt);
         }
         if is_impl_ret {
             let inferred = if let Some(ref t) = f.tail {

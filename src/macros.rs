@@ -238,10 +238,10 @@ fn parse_pattern(toks: &[Tok]) -> Result<Vec<PatItem>, String> {
                 let rep_items = parse_pattern(inner)?;
                 i += 2;
                 let (sep, rep_op) = match toks.get(i) {
-                    Some(Tok::Punct(p)) if p == "*" || p == "+" => { i += 1; (None, p.as_str()) }
+                    Some(Tok::Punct(p)) if p == "*" || p == "+" || p == "?" => { i += 1; (None, p.as_str()) }
                     Some(sep_tok) => {
                         let op = match toks.get(i + 1) {
-                            Some(Tok::Punct(p)) if p == "*" || p == "+" => p.as_str(),
+                            Some(Tok::Punct(p)) if p == "*" || p == "+" || p == "?" => p.as_str(),
                             _ => return Err("macro_rules: expected `*` or `+` after repetition".into()),
                         };
                         i += 2;
@@ -265,7 +265,7 @@ fn parse_pattern(toks: &[Tok]) -> Result<Vec<PatItem>, String> {
             let Some(Tok::Ident(kind)) = toks.get(i + 3) else {
                 return Err(format!("macro_rules: expected fragment specifier after `${var}:`"));
             };
-            if !matches!(kind.as_str(), "expr" | "ident" | "ty" | "lit" | "stmt" | "block" | "tt") {
+            if !matches!(kind.as_str(), "expr" | "ident" | "ty" | "lit" | "stmt" | "block" | "tt" | "meta" | "path" | "item" | "vis" | "lifetime") {
                 return Err(format!("macro_rules: unsupported fragment specifier `:{kind}`"));
             }
             out.push(PatItem::Capture(var.clone(), kind.clone()));
@@ -502,10 +502,10 @@ fn substitute_template(
             if let Some(Tok::Group('(', inner)) = tpl.get(i + 1) {
                 i += 2;
                 let (sep, _op) = match tpl.get(i) {
-                    Some(Tok::Punct(p)) if p == "*" || p == "+" => { i += 1; (None, p.as_str()) }
+                    Some(Tok::Punct(p)) if p == "*" || p == "+" || p == "?" => { i += 1; (None, p.as_str()) }
                     Some(sep_tok) => {
                         let op = match tpl.get(i + 1) {
-                            Some(Tok::Punct(p)) if p == "*" || p == "+" => p.as_str(),
+                            Some(Tok::Punct(p)) if p == "*" || p == "+" || p == "?" => p.as_str(),
                             _ => return Err("macro_rules: expected `*` or `+` in template repetition".into()),
                         };
                         i += 2;

@@ -310,7 +310,7 @@ impl CompileConfig {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Program { pub records:Vec<Record>, pub enums:Vec<EnumDef>, pub traits:Vec<TraitDef>, pub trait_impls:Vec<TraitImpl>, pub externs:Vec<ExternFn>, pub type_aliases:Vec<(String,String)>, pub functions:Vec<Function>, pub constants:Vec<(String,String,Expr)>, pub statics:Vec<String>, pub mods:Vec<String>, pub uses:Vec<(String,String)> }
-struct Parser { source:String, tokens:Vec<Token>, i:usize, tuples:Vec<Record>, pending:Vec<Stmt>, unsafe_depth:usize, temp_counter:usize, safe_calls:Vec<String>, config:CompileConfig, included_files:Vec<std::path::PathBuf> }
+struct Parser { source:String, tokens:Vec<Token>, i:usize, gt_half_pos:Option<usize>, tuples:Vec<Record>, pending:Vec<Stmt>, unsafe_depth:usize, temp_counter:usize, safe_calls:Vec<String>, config:CompileConfig, included_files:Vec<std::path::PathBuf> }
 impl Parser {
     fn peek(&self)->&Kind {&self.tokens[self.i].kind}
     fn err(&self,msg:&str)->String {
@@ -378,11 +378,19 @@ impl Parser {
         self.i=saved;self.local_type()
     }
     fn eat_gt(&mut self)->bool {
+        if self.gt_half_pos == Some(self.i) {
+            self.gt_half_pos = None;
+            self.i += 1;
+            return true;
+        }
         if self.eat(Kind::Compare(">".into())) { return true; }
-        if *self.peek()==Kind::Symbol('>') {
-            // Split `>>` into two `>` tokens for nested generics like `Option<Pair<i32,i32>>`.
+        if *self.peek()==Kind::Compare(">=".into()) {
             let tok=self.tokens[self.i].clone();
-            self.tokens[self.i]=Token{kind:Kind::Compare(">".into()),start:tok.start+1,end:tok.end};
+            self.tokens[self.i]=Token{kind:Kind::Symbol('='),start:tok.start+1,end:tok.end};
+            return true;
+        }
+        if *self.peek()==Kind::Symbol('>') {
+            self.gt_half_pos = Some(self.i);
             return true;
         }
         false
@@ -398,6 +406,75 @@ impl Parser {
             if self.eat_gt() { break; }
         }
         Ok(args)
+    }
+    fn parse_trait_bound_with_assocs(&mut self, lhs: &str, assoc_out: &mut Vec<(String, String)>) -> Result<String, String> {
+        let is_q = self.sym('?');
+        let mut b = self.type_name_plain()?;
+        if is_q { b = format!("?{b}"); }
+        if self.sym('(') {
+            self.skip_balanced('(', ')')?;
+            if self.eat(Kind::Arrow) { let _ = self.local_type_depth(1)?; }
+        } else if self.eat(Kind::Compare("<".into())) {
+            loop {
+                if self.eat_gt() { break; }
+                if self.lifetime().is_some() {
+                    if self.eat_gt() { break; }
+                    if self.sym(',') { continue; }
+                }
+                if matches!(self.peek(), Kind::Word(_)) && self.tokens.get(self.i + 1).is_some_and(|t| t.kind == Kind::Symbol('=')) {
+                    let aname = self.name()?;
+                    self.expect('=')?;
+                    let rhs = self.local_type()?;
+                    assoc_out.push((rhs, format!("$assoc:{lhs}:{aname}")));
+                } else {
+                    let _ = self.local_type()?;
+                }
+                if self.eat_gt() { break; }
+                if !self.sym(',') { break; }
+            }
+        }
+        Ok(b)
+    }
+    fn parse_trait_bound(&mut self)->Result<String,String> {
+        let mut dummy = Vec::new();
+        self.parse_trait_bound_with_assocs("", &mut dummy)
+    }
+    fn parse_where_clause(&mut self, _declared:&[String], lifetime_bounds:&mut Vec<(String,String)>, type_params:&mut Vec<(String,Vec<String>)>)->Result<(),String> {
+        if !self.word("where") { return Ok(()); }
+        let mut assoc_links = Vec::new();
+        loop {
+            if matches!(self.peek(), Kind::Symbol('{' | ';')) { break; }
+            if let Some(n)=self.lifetime() {
+                self.expect(':')?;
+                loop {
+                    let bound=self.lifetime().ok_or_else(||self.err("expected lifetime bound"))?;
+                    lifetime_bounds.push((n.clone(),bound));
+                    if !self.sym('+') { break; }
+                }
+            } else {
+                let lhs=self.local_type()?;
+                self.expect(':')?;
+                let mut bounds=Vec::new();
+                loop {
+                    if let Some(_lb)=self.lifetime() {
+                        // lifetime bound on type like `T: 'a`
+                    } else {
+                        bounds.push(self.parse_trait_bound_with_assocs(&lhs, &mut assoc_links)?);
+                    }
+                    if !self.sym('+') { break; }
+                }
+                if let Some((_,existing))=type_params.iter_mut().find(|(t,_)|t==&lhs) {
+                    existing.extend(bounds);
+                }
+            }
+            if !self.sym(',') || matches!(self.peek(), Kind::Symbol('{' | ';')) { break; }
+        }
+        for (target_tp, tag) in assoc_links {
+            if let Some((_, existing)) = type_params.iter_mut().find(|(t, _)| t == &target_tp) {
+                existing.push(tag);
+            }
+        }
+        Ok(())
     }
     fn parse_generic_params(&mut self)->Result<(Vec<String>,Vec<(String,String)>,Vec<(String,Vec<String>)>),String> {
         let mut lifetimes=Vec::new();
@@ -415,13 +492,21 @@ impl Parser {
                         if !self.sym('+'){break;}
                     }
                 }
+            } else if self.word("const") {
+                let cname=self.name()?;
+                self.expect(':')?;
+                let _cty=self.local_type()?;
+                type_params.push((cname,vec![]));
             } else {
                 let tp=self.name()?;
                 if type_params.iter().any(|(t,_)|t==&tp){return Err(self.err("duplicate type parameter"));}
                 let mut bounds=Vec::new();
                 if self.sym(':') {
                     loop {
-                        bounds.push(self.type_name_plain()?);
+                        if let Some(_lb)=self.lifetime() {
+                        } else {
+                            bounds.push(self.parse_trait_bound()?);
+                        }
                         if !self.sym('+'){break;}
                     }
                 }
@@ -434,7 +519,7 @@ impl Parser {
         Ok((lifetimes,lifetime_bounds,type_params))
     }
     fn local_type(&mut self)->Result<String,String>{self.local_type_depth(0)}
-    fn local_type_depth(&mut self,depth:usize)->Result<String,String>{if depth>=32{return Err(self.err("array type nesting limit"));}if self.sym('*'){let m=if self.word("mut"){true}else if self.word("const"){false}else{return Err(self.err("expected raw pointer mut or const"));};let t=self.type_name(depth)?;Ok(format!("*{}{t}",if m{"mut "}else{"const "}))}else if self.sym('&'){let m=self.word("mut");let t=self.local_type_depth(depth+1)?;Ok(format!("&{}{t}",if m{"mut "}else{""}))}else if self.word("dyn"){let t=self.type_name_plain()?;Ok(format!("dyn {t}"))}else if self.word("impl"){let mut first:Option<String>=None;loop{let b=self.type_name_plain()?;if self.sym('('){let mut d=1usize;while d>0 && self.i<self.tokens.len(){if self.sym('('){d+=1;}else if self.sym(')'){d-=1;}else{self.i+=1;}}if self.eat(Kind::Arrow){let _=self.local_type_depth(depth+1)?;}}else if self.eat(Kind::Compare("<".into())){while !self.eat_gt() && self.i<self.tokens.len(){self.i+=1;}}if first.is_none(){first=Some(b);}if !self.sym('+'){break;}}Ok(format!("impl {}",first.unwrap_or_default()))}else if self.sym('('){if self.sym(')'){return Ok("()".into());}let mut types=vec![self.local_type_depth(depth+1)?];if !self.sym(','){self.expect(')')?;return Ok(types.remove(0));}while !self.sym(')'){types.push(self.local_type_depth(depth+1)?);if !self.sym(','){self.expect(')')?;break;}}self.tuple_type(types)}else if self.sym('['){let t=self.local_type_depth(depth+1)?;if self.sym(';'){let n=self.array_length()?;self.expect(']')?;Ok(format!("[{t};{n}]"))}else{self.expect(']')?;Ok(format!("[{t}]"))}}else if self.word("Box"){if !self.eat(Kind::Compare("<".into())){return Err(self.err("expected Box<T>"));}let t=self.local_type_depth(depth+1)?;if !self.eat_gt(){return Err(self.err("expected >"));}Ok(format!("Box<{t}>"))}else{self.type_name(depth)}}
+    fn local_type_depth(&mut self,depth:usize)->Result<String,String>{if depth>=32{return Err(self.err("array type nesting limit"));}if self.sym('*'){let m=if self.word("mut"){true}else if self.word("const"){false}else{return Err(self.err("expected raw pointer mut or const"));};let t=self.type_name(depth)?;Ok(format!("*{}{t}",if m{"mut "}else{"const "}))}else if self.sym('&'){let _life=self.lifetime();let m=self.word("mut");let t=self.local_type_depth(depth+1)?;Ok(format!("&{}{t}",if m{"mut "}else{""}))}else if self.word("dyn"){let t=self.type_name_plain()?;Ok(format!("dyn {t}"))}else if self.word("impl"){let mut first:Option<String>=None;loop{let b=self.type_name_plain()?;if self.sym('('){let mut d=1usize;while d>0 && self.i<self.tokens.len(){if self.sym('('){d+=1;}else if self.sym(')'){d-=1;}else{self.i+=1;}}if self.eat(Kind::Arrow){let _=self.local_type_depth(depth+1)?;}}else if self.eat(Kind::Compare("<".into())){while !self.eat_gt() && self.i<self.tokens.len(){self.i+=1;}}if first.is_none(){first=Some(b);}if !self.sym('+'){break;}}Ok(format!("impl {}",first.unwrap_or_default()))}else if self.sym('('){if self.sym(')'){return Ok("()".into());}let mut types=vec![self.local_type_depth(depth+1)?];if !self.sym(','){self.expect(')')?;return Ok(types.remove(0));}while !self.sym(')'){types.push(self.local_type_depth(depth+1)?);if !self.sym(','){self.expect(')')?;break;}}self.tuple_type(types)}else if self.sym('['){let t=self.local_type_depth(depth+1)?;if self.sym(';'){let n=self.array_length()?;self.expect(']')?;Ok(format!("[{t};{n}]"))}else{self.expect(']')?;Ok(format!("[{t}]"))}}else if self.word("Box"){if !self.eat(Kind::Compare("<".into())){return Err(self.err("expected Box<T>"));}let t=self.local_type_depth(depth+1)?;if !self.eat_gt(){return Err(self.err("expected >"));}Ok(format!("Box<{t}>"))}else{self.type_name(depth)}}
     fn type_name_plain(&mut self)->Result<String,String>{let mut n=self.name()?;while self.eat(Kind::ColonColon){n.push_str("::");n.push_str(&self.name()?);}Ok(n)}
     fn type_name(&mut self,depth:usize)->Result<String,String>{
         let mut n=self.type_name_plain()?;
@@ -444,115 +529,12 @@ impl Parser {
         }
         Ok(n)
     }
-    fn match_patterns(&mut self)->Result<Vec<MatchPat>,String>{
-        let mut pats=Vec::new();
-        loop {
-            let pat=if self.word("_"){MatchPat::Wildcard}
-                else if self.word("true"){MatchPat::Bool(true)}
-                else if self.word("false"){MatchPat::Bool(false)}
-                else if self.sym('-') || matches!(self.peek(), Kind::Integer(_)) {
-                    let neg = self.tokens.get(self.i.saturating_sub(1)).is_some_and(|t| t.kind == Kind::Symbol('-')) && !matches!(self.peek(), Kind::Symbol('-'));
-                    // Parse integer literal (note: if '-' was already consumed above, neg is true).
-                    let Kind::Integer(n) = self.peek().clone() else { return Err(self.err("expected integer pattern after '-'")); };
-                    self.i += 1;
-                    if self.eat(Kind::DotDotEq) || self.eat(Kind::DotDot) {
-                        let inclusive = self.tokens[self.i - 1].kind == Kind::DotDotEq;
-                        let eneg = self.sym('-');
-                        let Kind::Integer(end_n) = self.peek().clone() else { return Err(self.err("expected end integer in range pattern")); };
-                        self.i += 1;
-                        MatchPat::Range(n, neg, end_n, eneg, inclusive)
-                    } else {
-                        MatchPat::Int(n, neg)
-                    }
-                }
-                else if let Kind::String(s)=self.peek().clone(){self.i+=1;MatchPat::Str(s)}
-                else {
-                    let mut head=self.name()?;
-                    if self.sym('{') {
-                        let mut bindings = Vec::new();
-                        let mut checks = Vec::new();
-                        while !self.sym('}') {
-                            if self.eat(Kind::DotDot) { self.expect('}')?; break; }
-                            let fname = self.name()?;
-                            if self.sym(':') {
-                                if self.word("_") {
-                                    bindings.push((fname, None));
-                                } else if self.word("true") {
-                                    checks.push((fname, Expr::Bool(true)));
-                                } else if self.word("false") {
-                                    checks.push((fname, Expr::Bool(false)));
-                                } else if self.sym('-') {
-                                    let Kind::Integer(n) = self.peek().clone() else { return Err(self.err("expected integer in struct pattern")); };
-                                    self.i += 1;
-                                    checks.push((fname, Expr::Neg(Box::new(Expr::Integer(n)))));
-                                } else if let Kind::Integer(n) = self.peek().clone() {
-                                    self.i += 1;
-                                    checks.push((fname, Expr::Integer(n)));
-                                } else if let Kind::String(s) = self.peek().clone() {
-                                    self.i += 1;
-                                    checks.push((fname, Expr::StringLit(s)));
-                                } else {
-                                    bindings.push((fname, Some(self.name()?)));
-                                }
-                            } else {
-                                bindings.push((fname.clone(), Some(fname)));
-                            }
-                            if !self.sym(',') { self.expect('}')?; break; }
-                        }
-                        MatchPat::Struct(head, bindings, checks)
-                    } else if !self.eat(Kind::ColonColon){
-                        MatchPat::Bind(head)
-                    } else {
-                        if self.eat(Kind::Compare("<".into())) {
-                            let args=self.parse_generic_args(0)?;
-                            head=format!("{head}<{}>",args.join(","));
-                            if !self.eat(Kind::ColonColon){return Err(self.err("expected '::' after generic enum type args"));}
-                        }
-                        let mut member=self.name()?;
-                        while self.eat(Kind::ColonColon){head.push_str("::");head.push_str(&member);member=self.name()?;}
-                        let mut bindings=Vec::new();
-                        if self.sym('(') {
-                            let mut idx=0usize;
-                            while !self.sym(')') {
-                                let _ = self.word("mut");
-                                let b=if self.word("_"){None}else{Some(self.name()?)};
-                                bindings.push((idx.to_string(),b));
-                                idx+=1;
-                                if !self.sym(','){self.expect(')')?;break;}
-                            }
-                        } else if self.sym('{') {
-                            while !self.sym('}') {
-                                if self.eat(Kind::DotDot) { self.expect('}')?; break; }
-                                let _ = self.word("mut");
-                                let fname=self.name()?;
-                                let b=if self.sym(':'){let _ = self.word("mut"); if self.word("_"){None}else{Some(self.name()?)}}else{Some(fname.clone())};
-                                bindings.push((fname,b));
-                                if !self.sym(','){self.expect('}')?;break;}
-                            }
-                        }
-                        MatchPat::Enum(head,member,bindings)
-                    }
-                };
-            pats.push(pat);
-            if !self.sym('|'){break;}
-        }
-        if self.word("if") {
-            let guard=self.expr(0,0)?;
-            pats=pats.into_iter().map(|p|MatchPat::Guard(Box::new(p),Box::new(guard.clone()))).collect();
-        }
-        Ok(pats)
-    }
     fn name(&mut self)->Result<String,String>{if let Kind::Word(w)=self.peek(){if ["fn","let","return","mut","pub","if","else","loop","while","break","continue","match","struct","enum","use","mod","impl","trait","const","static","true","false","_"].contains(&w.as_str()){return Err(self.err("expected identifier"));}let w=w.clone();self.i+=1;Ok(w)}else{Err(self.err("expected identifier"))}}
     #[inline(never)]
     fn try_slice_expr(&mut self, depth: u16) -> Option<Expr> {
         let saved_slice = self.i;
         let vname = self.name().ok()?;
         self.expect('[').ok()?;
-        let start_e = if *self.peek() == Kind::DotDot {
-            Expr::Integer("0usize".into())
-        } else {
-            self.expr(0, depth + 1).ok()?
-        };
         if self.eat(Kind::DotDot) {
             let end_e = if *self.peek() == Kind::Symbol(']') {
                 Expr::MethodCall(Box::new(Expr::Name(vname.clone())), "len".into(), vec![])
@@ -564,10 +546,40 @@ impl Parser {
                     Box::new(Expr::Name(vname)),
                     "slice".into(),
                     vec![
-                        Expr::Cast(Box::new(start_e), "usize".into()),
+                        Expr::Integer("0usize".into()),
                         Expr::Cast(Box::new(end_e), "usize".into()),
                     ],
                 ));
+            }
+        } else {
+            let index = self.expr(0, depth + 1).ok()?;
+            if self.expect(']').is_ok() {
+                match index {
+                    Expr::Call(ref cname, mut cargs) if cname == "$range_excl" && cargs.len() == 2 => {
+                        let e = cargs.pop().unwrap();
+                        let s = cargs.pop().unwrap();
+                        return Some(Expr::MethodCall(
+                            Box::new(Expr::Name(vname)),
+                            "slice".into(),
+                            vec![
+                                Expr::Cast(Box::new(s), "usize".into()),
+                                Expr::Cast(Box::new(e), "usize".into()),
+                            ],
+                        ));
+                    }
+                    Expr::Call(ref cname, mut cargs) if cname == "$range_from" && cargs.len() == 1 => {
+                        let s = cargs.pop().unwrap();
+                        return Some(Expr::MethodCall(
+                            Box::new(Expr::Name(vname.clone())),
+                            "slice".into(),
+                            vec![
+                                Expr::Cast(Box::new(s), "usize".into()),
+                                Expr::MethodCall(Box::new(Expr::Name(vname)), "len".into(), vec![]),
+                            ],
+                        ));
+                    }
+                    _ => {}
+                }
             }
         }
         self.i = saved_slice;
@@ -587,6 +599,16 @@ impl Parser {
                 if self.sym(';') {
                     stmts.push(Stmt::Expr(e));
                 } else {
+                    while *self.peek()==Kind::Symbol('#') && self.tokens.get(self.i+1).is_some_and(|t|t.kind==Kind::Symbol('[')) {
+                        let sv=self.i;
+                        if let Ok(a)=self.parse_outer_attrs() {
+                            if !a.cfg_active {
+                                if self.sym('{'){self.skip_balanced('{','}')?;let _=self.sym(';');continue;}
+                                else if self.statement(0).is_ok(){continue;}
+                            }
+                        }
+                        self.i=sv; break;
+                    }
                     self.expect('}')?;
                     tail = Some(Box::new(e));
                     break;
@@ -605,20 +627,22 @@ impl Parser {
         let mut lhs=if self.word("true"){Expr::Bool(true)}else if self.word("false"){Expr::Bool(false)}else if *self.peek()==Kind::Symbol('{'){self.block_expr(depth+1)?}else if (*self.peek()==Kind::Symbol('|') || *self.peek()==Kind::Logical("||".into())) || (matches!(self.peek(),Kind::Word(w) if w=="move") && matches!(self.tokens.get(self.i+1).map(|t|&t.kind),Some(Kind::Symbol('|')|Kind::Logical(_)))) {
             let is_move=self.word("move");
             let mut params=Vec::new();
+            let mut pre_stmts=Vec::new();
             if self.eat(Kind::Logical("||".into())) {
                 // zero-parameter closure
             } else {
                 self.expect('|')?;
                 while !self.sym('|') {
-                    let pn=self.name()?;
+                    let (pn,_pm,mut ps)=self.binding_pattern(false)?;
                     let pt=if self.sym(':'){Some(self.local_type()?)}else{None};
                     params.push((pn,pt));
+                    pre_stmts.append(&mut ps);
                     if !self.sym(','){self.expect('|')?;break;}
                 }
             }
             let ret=if self.eat(Kind::Arrow){Some(self.local_type()?)}else{None};
             if self.sym('{') {
-                let mut stmts=Vec::new();
+                let mut stmts=pre_stmts;
                 let mut tail=None;
                 while !self.sym('}') {
                     if let Some(st)=self.statement(0)? { stmts.push(st); stmts.append(&mut self.pending); }
@@ -631,23 +655,43 @@ impl Parser {
                 Expr::Closure{is_move,params,ret,statements:stmts,tail}
             } else {
                 let body=self.expr(0,depth+1)?;
-                Expr::Closure{is_move,params,ret,statements:vec![],tail:Some(Box::new(body))}
+                Expr::Closure{is_move,params,ret,statements:pre_stmts,tail:Some(Box::new(body))}
             }
-        }else if self.word("if"){if self.word("let"){let pats=self.match_patterns()?;self.expect('=')?;let scrut=self.expr(0,depth+1)?;let yes=self.block_expr(depth+1)?;if !self.word("else"){return Err(self.err("expected else"));}let no=if matches!(self.peek(),Kind::Word(w) if w=="if"){self.expr(0,depth+1)?}else{self.block_expr(depth+1)?};Expr::Match(Box::new(scrut),vec![(pats,yes),(vec![MatchPat::Wildcard],no)])}else{let cond=self.expr(0,depth+1)?;let yes=self.block_expr(depth+1)?;if !self.word("else"){return Err(self.err("expected else"));}let no=if matches!(self.peek(),Kind::Word(w) if w=="if"){self.expr(0,depth+1)?}else{self.block_expr(depth+1)?};Expr::If(Box::new(cond),Box::new(yes),Box::new(no))}}else if self.word("match"){let scrut=self.expr(0,depth+1)?;self.expect('{')?;let mut arms=Vec::new();while !self.sym('}'){let pats=self.match_patterns()?;if !self.eat(Kind::FatArrow){return Err(self.err("expected '=>' in match arm"));}let braced=*self.peek()==Kind::Symbol('{');let body=if braced{self.block_expr(depth+1)?}else{self.expr(0,depth+1)?};arms.push((pats,body));if !self.sym(',') && !braced && *self.peek()!=Kind::Symbol('}'){return Err(self.err("expected ',' or '}' after match arm"));}}if arms.is_empty(){return Err(self.err("match expression requires at least one arm"));}Expr::Match(Box::new(scrut),arms)}else if self.word("unsafe"){self.expect('{')?;self.unsafe_depth+=1;let e=self.expr(0,depth+1)?;self.unsafe_depth-=1;self.expect('}')?;e}else if self.sym('&'){let raw=self.word("raw");let m=if raw{if self.word("mut"){true}else if self.word("const"){false}else{return Err(self.err("expected raw mut or const"));}}else{self.word("mut")};let slice_expr=if !raw && !m && matches!(self.peek(),Kind::Word(_)) && self.tokens.get(self.i+1).is_some_and(|t|t.kind==Kind::Symbol('[')) { self.try_slice_expr(depth) } else { None };
-            if let Some(se)=slice_expr { se } else { let is_temp=!raw && *self.peek()!=Kind::Symbol('*') && (!matches!(self.peek(),Kind::Word(_)) || matches!(self.tokens.get(self.i+1).map(|t|&t.kind),Some(Kind::ColonColon|Kind::Symbol('(')|Kind::Symbol('{'))));if is_temp {Expr::BorrowTemp(Box::new(self.expr(11,depth+1)?),m)}else{let boxed=self.sym('*');if boxed&&raw{return Err(self.err("raw Box borrow unsupported"));}let mut n=self.name()?;if boxed{n=format!("$box_deref${n}");}while self.sym('.'){n.push('.');n.push_str(&self.field()?);}if !n.contains('.') {while self.sym('['){let k=match self.peek().clone(){
-                        Kind::Integer(k)=>{self.i+=1;k},
-                        Kind::Word(_) if !raw && !boxed => format!("$dynamic${}",self.name()?),
+        }else if self.word("if"){if self.word("let"){let pi=self.match_patterns()?;let pats=pi.pats;self.expect('=')?;let scrut=self.expr(0,depth+1)?;let yes=wrap_expr_body(&pi.wraps,self.block_expr(depth+1)?);let no=if self.word("else"){if matches!(self.peek(),Kind::Word(w) if w=="if"){self.expr(0,depth+1)?}else{self.block_expr(depth+1)?}}else{Expr::Record("$Unit".into(),vec![("_u".into(),Expr::Integer("0i32".into()))])};Expr::Match(Box::new(scrut),vec![(pats,yes),(vec![MatchPat::Wildcard],no)])}else{let cond=self.expr(0,depth+1)?;let yes=self.block_expr(depth+1)?;let no=if self.word("else"){if matches!(self.peek(),Kind::Word(w) if w=="if"){self.expr(0,depth+1)?}else{self.block_expr(depth+1)?}}else{Expr::Record("$Unit".into(),vec![("_u".into(),Expr::Integer("0i32".into()))])};Expr::If(Box::new(cond),Box::new(yes),Box::new(no))}}else if self.word("loop"){let body=self.statement_block(depth+1)?;Expr::Block(vec![Stmt::While(Expr::Bool(true),body)],Some(Box::new(Expr::Record("$Unit".into(),vec![("_u".into(),Expr::Integer("0i32".into()))]))))}else if self.word("match"){let scrut=self.expr(0,depth+1)?;self.expect('{')?;let mut arms=Vec::new();while !self.sym('}'){let pi=self.match_patterns()?;if !self.eat(Kind::FatArrow){return Err(self.err("expected '=>' in match arm"));}let braced=*self.peek()==Kind::Symbol('{');let body=if braced{self.block_expr(depth+1)?}else{self.expr(0,depth+1)?};arms.push((pi.pats,wrap_expr_body(&pi.wraps,body)));if !self.sym(',') && !braced && *self.peek()!=Kind::Symbol('}'){return Err(self.err("expected ',' or '}' after match arm"));}}if arms.is_empty(){return Err(self.err("match expression requires at least one arm"));}Expr::Match(Box::new(scrut),arms)}else if self.word("unsafe"){self.expect('{')?;self.unsafe_depth+=1;let e=self.expr(0,depth+1)?;self.unsafe_depth-=1;self.expect('}')?;e}else if self.sym('&'){let raw=self.word("raw");let m=if raw{if self.word("mut"){true}else if self.word("const"){false}else{return Err(self.err("expected raw mut or const"));}}else{self.word("mut")};let slice_expr=if !raw && !m && matches!(self.peek(),Kind::Word(_)) && self.tokens.get(self.i+1).is_some_and(|t|t.kind==Kind::Symbol('[')) { self.try_slice_expr(depth) } else { None };
+            if let Some(se)=slice_expr { se } else { let is_complex_index = !raw && !m && matches!(self.peek(),Kind::Word(_)) && self.tokens.get(self.i+1).is_some_and(|t|t.kind==Kind::Symbol('[')) && !(matches!(self.tokens.get(self.i+2).map(|t|&t.kind), Some(Kind::Integer(_)|Kind::Word(_))) && self.tokens.get(self.i+3).is_some_and(|t|t.kind==Kind::Symbol(']')));
+            let saved_borrow=self.i;
+            let is_temp=is_complex_index || (!raw && *self.peek()!=Kind::Symbol('*') && (!matches!(self.peek(),Kind::Word(_)) || matches!(self.tokens.get(self.i+1).map(|t|&t.kind),Some(Kind::ColonColon|Kind::Symbol('(')|Kind::Symbol('{')))));if is_temp {Expr::BorrowTemp(Box::new(self.expr(11,depth+1)?),m)}else{let boxed=self.sym('*');if boxed&&raw{return Err(self.err("raw Box borrow unsupported"));}let mut n=self.name()?;if boxed{n=format!("$box_deref${n}");}while self.sym('.'){n.push('.');n.push_str(&self.field()?);}if !raw && !boxed && (*self.peek()==Kind::Symbol('(') || *self.peek()==Kind::ColonColon){self.i=saved_borrow;Expr::BorrowTemp(Box::new(self.expr(11,depth+1)?),m)}else{let mut fallback_temp=false;while self.sym('['){let k=match self.peek().clone(){
+                        Kind::Integer(k) if self.tokens.get(self.i+1).is_some_and(|t|t.kind==Kind::Symbol(']'))=>{self.i+=1;k},
+                        Kind::Word(_) if !raw && !boxed && self.tokens.get(self.i+1).is_some_and(|t|t.kind==Kind::Symbol(']')) => format!("$dynamic${}",self.name()?),
+                        _ if !raw && !boxed => { fallback_temp=true; break; }
                         _=>return Err(self.err("borrow index must be a constant or local identifier")),
-                    };self.expect(']')?;n.push('[');n.push_str(&k);}}if raw{n=format!("$raw${n}");}Expr::Borrow(n,m)}}}else if self.sym('*'){let n=self.name()?;if self.sym('('){let mut args=Vec::new();while !self.sym(')'){args.push(self.expr(0,depth+1)?);if !self.sym(','){self.expect(')')?;break;}}Expr::Call(format!("$deref_call${n}"),args)}else{Expr::Deref(if self.unsafe_depth>0{format!("$unsafe${n}")}else{n})}}else if self.sym('!'){Expr::Not(Box::new(self.expr(11,depth+1)?))}else if self.sym('-'){Expr::Neg(Box::new(self.expr(11,depth+1)?))}else if self.sym('['){let mut a=Vec::new();if self.sym(']'){Expr::Array(a)}else{let first=self.expr(0,depth+1)?;if self.sym(';'){let n=self.array_length()?;self.expect(']')?;Expr::Repeat(Box::new(first),n)}else{a.push(first);while !self.sym(']'){self.expect(',')?;if self.sym(']'){break;}a.push(self.expr(0,depth+1)?);}Expr::Array(a)}}}else if self.sym('('){let e=self.expr(0,depth+1)?;if self.sym(','){let mut values=vec![e];while !self.sym(')'){values.push(self.expr(0,depth+1)?);if !self.sym(','){self.expect(')')?;break;}}self.tuple_literal(values)?}else{self.expect(')')?;e}}else if let Kind::Integer(n)=self.peek(){let n=n.clone();self.i+=1;Expr::Integer(n)}else if let Kind::String(s)=self.peek(){let s=s.clone();self.i+=1;Expr::StringLit(s)}else if matches!(self.peek(),Kind::Word(w) if w=="cfg") && self.tokens.get(self.i+1).is_some_and(|t|t.kind==Kind::Symbol('!')){self.i+=2;self.expect('(')?;let pred=self.parse_cfg_pred()?;self.expect(')')?;Expr::Bool(self.config.eval_cfg(&pred))}else if matches!(self.peek(),Kind::Word(w) if w=="env") && self.tokens.get(self.i+1).is_some_and(|t|t.kind==Kind::Symbol('!')){self.i+=2;self.expect('(')?;let Kind::String(key)=self.peek().clone() else {return Err(self.err("env! expects a string literal key"));};self.i+=1;self.expect(')')?;let val=self.config.env_vars.get(&key).cloned().or_else(||std::env::var(&key).ok()).ok_or_else(||self.err(&format!("environment variable '{key}' not defined at compile time")))?;Expr::StringLit(val)}else if matches!(self.peek(),Kind::Word(w) if w=="include_str") && self.tokens.get(self.i+1).is_some_and(|t|t.kind==Kind::Symbol('!')){self.i+=2;self.expect('(')?;let Kind::String(rel)=self.peek().clone() else {return Err(self.err("include_str! expects a string literal path"));};self.i+=1;self.expect(')')?;let resolved=if let Some(rest)=rel.strip_prefix("$OUT_DIR/") {let out=self.config.env_vars.get("OUT_DIR").ok_or_else(||self.err("OUT_DIR not defined for include_str!"))?;std::path::PathBuf::from(out).join(rest)}else if let Some(ref base)=self.config.base_dir {base.join(&rel)}else{std::path::PathBuf::from(&rel)};let text=std::fs::read_to_string(&resolved).map_err(|e|self.err(&format!("include_str!('{}'): {e}",resolved.display())))?;if let Ok(c)=std::fs::canonicalize(&resolved){self.included_files.push(c);}else{self.included_files.push(resolved);}Expr::StringLit(text)}else if matches!(self.peek(),Kind::Word(w) if w=="format") && self.tokens.get(self.i+1).is_some_and(|t|t.kind==Kind::Symbol('!')){self.i+=2;self.expect('(')?;let Kind::String(fmt)=self.peek().clone() else {return Err(self.err("format! expects a string literal format"));};self.i+=1;let mut fargs=Vec::new();while self.sym(','){if *self.peek()==Kind::Symbol(')'){break;}fargs.push(self.expr(0,depth+1)?);}self.expect(')')?;Expr::Format(fmt,fargs)}else if matches!(self.peek(),Kind::Word(w) if w=="vec") && self.tokens.get(self.i+1).is_some_and(|t|t.kind==Kind::Symbol('!')){self.i+=2;self.expect('[')?;if self.sym(']'){Expr::Call("$vec_lit".into(),vec![])}else{let first=self.expr(0,depth+1)?;if self.sym(';'){let count=self.expr(0,depth+1)?;self.expect(']')?;Expr::Call("$vec_rep".into(),vec![first,count])}else{let mut items=vec![first];while !self.sym(']'){self.expect(',')?;if self.sym(']'){break;}items.push(self.expr(0,depth+1)?);}Expr::Call("$vec_lit".into(),items)}}}else{let mut n=self.name()?;let mut path_segments=Vec::new();while self.eat(Kind::ColonColon){if self.eat(Kind::Compare("<".into())){let args=self.parse_generic_args(0)?;if let Some(last)=path_segments.last_mut(){*last=format!("{last}<{}>",args.join(","));}else{n=format!("{n}<{}>",args.join(","));}}else{path_segments.push(self.name()?);}}if !path_segments.is_empty(){if n=="Box" && path_segments.len()==1 && path_segments[0]=="new" {self.expect('(')?;let mut args=Vec::new();while !self.sym(')'){args.push(self.expr(0,depth+1)?);if !self.sym(','){self.expect(')')?;break;}}Expr::Call("$box_new".into(),args)}else{let full=format!("{n}::{}",path_segments.join("::"));if self.sym('('){let mut args=Vec::new();while !self.sym(')'){args.push(self.expr(0,depth+1)?);if !self.sym(','){self.expect(')')?;break;}}Expr::Call(full,args)}else if *self.peek()==Kind::Symbol('{') && (self.tokens.get(self.i+1).is_some_and(|t|t.kind==Kind::DotDot) || self.tokens.get(self.i+2).is_some_and(|t|t.kind==Kind::Symbol(':')) || (matches!(self.tokens.get(self.i+1).map(|t|&t.kind),Some(Kind::Word(_))) && self.tokens.get(self.i+2).is_some_and(|t|t.kind==Kind::Symbol(',')) && matches!(self.tokens.get(self.i+3).map(|t|&t.kind),Some(Kind::Word(_)|Kind::Symbol('}')|Kind::DotDot)))) {self.i+=1;let mut fields=Vec::new();while !self.sym('}'){if self.eat(Kind::DotDot){let base=self.expr(0,depth+1)?;fields.push(("..".into(),base));self.expect('}')?;break;}let field=self.field()?;let val=if self.sym(':'){self.expr(0,depth+1)?}else{Expr::Name(field.clone())};fields.push((field,val));if !self.sym(','){self.expect('}')?;break;}}Expr::Record(full,fields)}else{let last=path_segments.pop().unwrap();let head=if path_segments.is_empty(){n}else{format!("{n}::{}",path_segments.join("::"))};Expr::Path(head,last)}}}else if self.sym('('){let mut args=Vec::new();while !self.sym(')'){args.push(self.expr(0,depth+1)?);if !self.sym(','){self.expect(')')?;break;}}{let n=if matches!(n.as_str(),"blitz_file_write"|"blitz_file_read"|"blitz_get_cmdline"|"blitz_clock_ns"|"blitz_get_env"|"blitz_stdin_read"|"blitz_fs_remove"|"blitz_fs_mkdir"|"blitz_exec_cmd"|"blitz_sys_op"|"blitz_fn_addr"){if self.unsafe_depth==0{return Err(self.err("OS intrinsics require unsafe"));}format!("$os_{}",n.strip_prefix("blitz_").unwrap())}else if matches!(n.as_str(),"blitz_alloc"|"blitz_free"|"blitz_load_u64"|"blitz_store_u64"|"blitz_alloc_bytes"|"blitz_free_bytes"|"blitz_load_i8"|"blitz_store_i8"|"blitz_load_u8"|"blitz_store_u8"|"blitz_load_i16"|"blitz_store_i16"|"blitz_load_u16"|"blitz_store_u16"|"blitz_load_i32"|"blitz_store_i32"|"blitz_load_u32"|"blitz_store_u32"|"blitz_load_i64"|"blitz_store_i64"|"blitz_load_isize"|"blitz_store_isize"|"blitz_load_usize"|"blitz_store_usize"|"blitz_load_f32"|"blitz_store_f32"|"blitz_load_f64"|"blitz_store_f64"){if self.unsafe_depth==0{return Err(self.err("heap intrinsics require unsafe"));}format!("$heap${n}")}else{if self.unsafe_depth==0{self.safe_calls.push(n.clone());}n};Expr::Call(n,args)}}else if self.sym('.') {let field=self.field()?;if self.eat(Kind::ColonColon){if !self.eat(Kind::Compare("<".into())){return Err(self.err("expected turbofish <...> after ::"));}let targs=self.parse_generic_args(0)?;self.expect('(')?;let mut args=Vec::new();while !self.sym(')'){args.push(self.expr(0,depth+1)?);if !self.sym(','){self.expect(')')?;break;}}Expr::MethodCall(Box::new(Expr::Name(n)),format!("{field}::<{}>",targs.join(",")),args)}else if self.sym('('){if matches!(field.as_str(),"add"|"sub"|"offset") && self.unsafe_depth>0 {let offset=self.expr(0,depth+1)?;self.expect(')')?;Expr::Call(format!("$pointer_{field}"),vec![Expr::Name(n),offset])}else{let mut args=Vec::new();while !self.sym(')'){args.push(self.expr(0,depth+1)?);if !self.sym(','){self.expect(')')?;break;}}Expr::MethodCall(Box::new(Expr::Name(n)),field,args)}}else{let mut field=field;while *self.peek()==Kind::Symbol('.') && self.tokens.get(self.i+2).map(|t|&t.kind)!=Some(&Kind::Symbol('(')) && self.tokens.get(self.i+2).map(|t|&t.kind)!=Some(&Kind::ColonColon) {self.i+=1;field.push('.');field.push_str(&self.field()?);}Expr::Field(n,field)}} else if self.sym('['){let index=self.expr(0,depth+1)?;self.expect(']')?;{let mut indices=vec![index];while self.sym('['){indices.push(self.expr(0,depth+1)?);self.expect(']')?;}Expr::Index(n,indices)}}else if *self.peek()==Kind::Symbol('{') && (self.tokens.get(self.i+1).is_some_and(|t|t.kind==Kind::DotDot) || self.tokens.get(self.i+2).is_some_and(|t|t.kind==Kind::Symbol(':')) || (matches!(self.tokens.get(self.i+1).map(|t|&t.kind),Some(Kind::Word(_))) && ((self.tokens.get(self.i+2).is_some_and(|t|t.kind==Kind::Symbol(',')) && matches!(self.tokens.get(self.i+3).map(|t|&t.kind),Some(Kind::Word(_)|Kind::Symbol('}')|Kind::DotDot))) || (self.tokens.get(self.i+2).is_some_and(|t|t.kind==Kind::Symbol('}')) && n.chars().next().is_some_and(char::is_uppercase))))) {self.i+=1;let mut fields=Vec::new();while !self.sym('}'){if self.eat(Kind::DotDot){let base=self.expr(0,depth+1)?;fields.push(("..".into(),base));self.expect('}')?;break;}let field=self.field()?;let val=if self.sym(':'){self.expr(0,depth+1)?}else{Expr::Name(field.clone())};fields.push((field,val));if !self.sym(','){self.expect('}')?;break;}}Expr::Record(n,fields)}else{Expr::Name(n)}};
+                    };self.expect(']')?;n.push('[');n.push_str(&k);}if fallback_temp { self.i=saved_borrow; Expr::BorrowTemp(Box::new(self.expr(11,depth+1)?),m) } else { if raw{n=format!("$raw${n}");}Expr::Borrow(n,m) }}}}}else if self.sym('*'){let n=self.name()?;if self.sym('('){let mut args=Vec::new();while !self.sym(')'){args.push(self.expr(0,depth+1)?);if !self.sym(','){self.expect(')')?;break;}}Expr::Call(format!("$deref_call${n}"),args)}else{Expr::Deref(if self.unsafe_depth>0{format!("$unsafe${n}")}else{n})}}else if self.sym('!'){Expr::Not(Box::new(self.expr(11,depth+1)?))}else if self.sym('-'){Expr::Neg(Box::new(self.expr(11,depth+1)?))}else if self.sym('['){let mut a=Vec::new();if self.sym(']'){Expr::Array(a)}else{let first=self.expr(0,depth+1)?;if self.sym(';'){let n=self.array_length()?;self.expect(']')?;Expr::Repeat(Box::new(first),n)}else{a.push(first);while !self.sym(']'){self.expect(',')?;if self.sym(']'){break;}a.push(self.expr(0,depth+1)?);}Expr::Array(a)}}}else if self.sym('('){if self.sym(')'){Expr::Record("$Unit".into(),vec![("_u".into(),Expr::Integer("0i32".into()))])}else{let e=self.expr(0,depth+1)?;if self.sym(','){let mut values=vec![e];while !self.sym(')'){values.push(self.expr(0,depth+1)?);if !self.sym(','){self.expect(')')?;break;}}self.tuple_literal(values)?}else{self.expect(')')?;e}}}else if let Kind::Integer(n)=self.peek(){let n=n.clone();self.i+=1;Expr::Integer(n)}else if let Kind::String(s)=self.peek(){let s=s.clone();self.i+=1;Expr::StringLit(s)}else if matches!(self.peek(),Kind::Word(w) if w=="cfg") && self.tokens.get(self.i+1).is_some_and(|t|t.kind==Kind::Symbol('!')){self.i+=2;self.expect('(')?;let pred=self.parse_cfg_pred()?;self.expect(')')?;Expr::Bool(self.config.eval_cfg(&pred))}else if matches!(self.peek(),Kind::Word(w) if w=="env") && self.tokens.get(self.i+1).is_some_and(|t|t.kind==Kind::Symbol('!')){self.i+=2;self.expect('(')?;let Kind::String(key)=self.peek().clone() else {return Err(self.err("env! expects a string literal key"));};self.i+=1;self.expect(')')?;let val=self.config.env_vars.get(&key).cloned().or_else(||std::env::var(&key).ok()).ok_or_else(||self.err(&format!("environment variable '{key}' not defined at compile time")))?;Expr::StringLit(val)}else if matches!(self.peek(),Kind::Word(w) if w=="include_str") && self.tokens.get(self.i+1).is_some_and(|t|t.kind==Kind::Symbol('!')){self.i+=2;self.expect('(')?;let Kind::String(rel)=self.peek().clone() else {return Err(self.err("include_str! expects a string literal path"));};self.i+=1;self.expect(')')?;let resolved=if let Some(rest)=rel.strip_prefix("$OUT_DIR/") {let out=self.config.env_vars.get("OUT_DIR").ok_or_else(||self.err("OUT_DIR not defined for include_str!"))?;std::path::PathBuf::from(out).join(rest)}else if let Some(ref base)=self.config.base_dir {base.join(&rel)}else{std::path::PathBuf::from(&rel)};let text=std::fs::read_to_string(&resolved).map_err(|e|self.err(&format!("include_str!('{}'): {e}",resolved.display())))?;if let Ok(c)=std::fs::canonicalize(&resolved){self.included_files.push(c);}else{self.included_files.push(resolved);}Expr::StringLit(text)}else if matches!(self.peek(),Kind::Word(w) if w=="format") && self.tokens.get(self.i+1).is_some_and(|t|t.kind==Kind::Symbol('!')){self.i+=2;self.expect('(')?;let Kind::String(fmt)=self.peek().clone() else {return Err(self.err("format! expects a string literal format"));};self.i+=1;let mut fargs=Vec::new();while self.sym(','){if *self.peek()==Kind::Symbol(')'){break;}fargs.push(self.expr(0,depth+1)?);}self.expect(')')?;Expr::Format(fmt,fargs)}else if matches!(self.peek(),Kind::Word(w) if matches!(w.as_str(),"write"|"writeln")) && self.tokens.get(self.i+1).is_some_and(|t|t.kind==Kind::Symbol('!')){let is_ln=matches!(self.peek(),Kind::Word(w) if w=="writeln");self.i+=2;self.expect('(')?;let dst=self.expr(0,depth+1)?;self.expect(',')?;let Kind::String(mut fmt)=self.peek().clone() else {return Err(self.err("write!/writeln! expects a string literal format"));};self.i+=1;if is_ln { fmt.push('\n'); }let mut fargs=Vec::new();while self.sym(','){if *self.peek()==Kind::Symbol(')'){break;}fargs.push(self.expr(0,depth+1)?);}self.expect(')')?;self.temp_counter+=1;let wn=format!("$wr_s_{}",self.temp_counter);let rn=format!("$wr_r_{}",self.temp_counter);Expr::Block(vec![Stmt::Let(wn.clone(),None,Expr::Format(fmt,fargs)),Stmt::Let(rn.clone(),None,Expr::MethodCall(Box::new(dst),"write_str".into(),vec![Expr::MethodCall(Box::new(Expr::Name(wn)),"as_str".into(),vec![])]))],Some(Box::new(Expr::Name(rn))))}else if matches!(self.peek(),Kind::Word(w) if w=="vec") && self.tokens.get(self.i+1).is_some_and(|t|t.kind==Kind::Symbol('!')){self.i+=2;self.expect('[')?;if self.sym(']'){Expr::Call("$vec_lit".into(),vec![])}else{let first=self.expr(0,depth+1)?;if self.sym(';'){let count=self.expr(0,depth+1)?;self.expect(']')?;Expr::Call("$vec_rep".into(),vec![first,count])}else{let mut items=vec![first];while !self.sym(']'){self.expect(',')?;if self.sym(']'){break;}items.push(self.expr(0,depth+1)?);}Expr::Call("$vec_lit".into(),items)}}}else{let mut n=self.name()?;let mut path_segments=Vec::new();while self.eat(Kind::ColonColon){if self.eat(Kind::Compare("<".into())){let args=self.parse_generic_args(0)?;if let Some(last)=path_segments.last_mut(){*last=format!("{last}<{}>",args.join(","));}else{n=format!("{n}<{}>",args.join(","));}}else{path_segments.push(self.name()?);}}if !path_segments.is_empty(){if n=="Box" && path_segments.len()==1 && path_segments[0]=="new" {self.expect('(')?;let mut args=Vec::new();while !self.sym(')'){args.push(self.expr(0,depth+1)?);if !self.sym(','){self.expect(')')?;break;}}Expr::Call("$box_new".into(),args)}else{let full=format!("{n}::{}",path_segments.join("::"));if self.sym('('){let mut args=Vec::new();while !self.sym(')'){args.push(self.expr(0,depth+1)?);if !self.sym(','){self.expect(')')?;break;}}Expr::Call(full,args)}else if *self.peek()==Kind::Symbol('{') && (self.tokens.get(self.i+1).is_some_and(|t|t.kind==Kind::DotDot) || self.tokens.get(self.i+2).is_some_and(|t|t.kind==Kind::Symbol(':')) || (matches!(self.tokens.get(self.i+1).map(|t|&t.kind),Some(Kind::Word(_))) && self.tokens.get(self.i+2).is_some_and(|t|t.kind==Kind::Symbol(',')) && matches!(self.tokens.get(self.i+3).map(|t|&t.kind),Some(Kind::Word(_)|Kind::Symbol('}')|Kind::DotDot)))) {self.i+=1;let mut fields=Vec::new();while !self.sym('}'){if self.eat(Kind::DotDot){let base=self.expr(0,depth+1)?;fields.push(("..".into(),base));self.expect('}')?;break;}let field=self.field()?;let val=if self.sym(':'){self.expr(0,depth+1)?}else{Expr::Name(field.clone())};fields.push((field,val));if !self.sym(','){self.expect('}')?;break;}}Expr::Record(full,fields)}else{let last=path_segments.pop().unwrap();let head=if path_segments.is_empty(){n}else{format!("{n}::{}",path_segments.join("::"))};Expr::Path(head,last)}}}else if self.sym('('){let mut args=Vec::new();while !self.sym(')'){args.push(self.expr(0,depth+1)?);if !self.sym(','){self.expect(')')?;break;}}{let n=match n.as_str(){"Some"=>"Option::Some".to_string(),"Ok"=>"Result::Ok".to_string(),"Err"=>"Result::Err".to_string(),_=>n};let n=if matches!(n.as_str(),"blitz_file_write"|"blitz_file_read"|"blitz_get_cmdline"|"blitz_clock_ns"|"blitz_get_env"|"blitz_stdin_read"|"blitz_fs_remove"|"blitz_fs_mkdir"|"blitz_exec_cmd"|"blitz_sys_op"|"blitz_fn_addr"){if self.unsafe_depth==0{return Err(self.err("OS intrinsics require unsafe"));}format!("$os_{}",n.strip_prefix("blitz_").unwrap())}else if matches!(n.as_str(),"blitz_alloc"|"blitz_free"|"blitz_load_u64"|"blitz_store_u64"|"blitz_alloc_bytes"|"blitz_free_bytes"|"blitz_load_i8"|"blitz_store_i8"|"blitz_load_u8"|"blitz_store_u8"|"blitz_load_i16"|"blitz_store_i16"|"blitz_load_u16"|"blitz_store_u16"|"blitz_load_i32"|"blitz_store_i32"|"blitz_load_u32"|"blitz_store_u32"|"blitz_load_i64"|"blitz_store_i64"|"blitz_load_isize"|"blitz_store_isize"|"blitz_load_usize"|"blitz_store_usize"|"blitz_load_f32"|"blitz_store_f32"|"blitz_load_f64"|"blitz_store_f64"){if self.unsafe_depth==0{return Err(self.err("heap intrinsics require unsafe"));}format!("$heap${n}")}else{if self.unsafe_depth==0{self.safe_calls.push(n.clone());}n};Expr::Call(n,args)}}else if self.sym('.') {let field=self.field()?;if self.eat(Kind::ColonColon){if !self.eat(Kind::Compare("<".into())){return Err(self.err("expected turbofish <...> after ::"));}let targs=self.parse_generic_args(0)?;self.expect('(')?;let mut args=Vec::new();while !self.sym(')'){args.push(self.expr(0,depth+1)?);if !self.sym(','){self.expect(')')?;break;}}Expr::MethodCall(Box::new(Expr::Name(n)),format!("{field}::<{}>",targs.join(",")),args)}else if self.sym('('){if matches!(field.as_str(),"add"|"sub"|"offset") && self.unsafe_depth>0 {let offset=self.expr(0,depth+1)?;self.expect(')')?;Expr::Call(format!("$pointer_{field}"),vec![Expr::Name(n),offset])}else{let mut args=Vec::new();while !self.sym(')'){args.push(self.expr(0,depth+1)?);if !self.sym(','){self.expect(')')?;break;}}Expr::MethodCall(Box::new(Expr::Name(n)),field,args)}}else{let mut field=field;while *self.peek()==Kind::Symbol('.') && self.tokens.get(self.i+2).map(|t|&t.kind)!=Some(&Kind::Symbol('(')) && self.tokens.get(self.i+2).map(|t|&t.kind)!=Some(&Kind::ColonColon) {self.i+=1;field.push('.');field.push_str(&self.field()?);}Expr::Field(n,field)}} else if self.sym('['){if self.eat(Kind::DotDot){let end_e=if *self.peek()==Kind::Symbol(']'){Expr::MethodCall(Box::new(Expr::Name(n.clone())),"len".into(),vec![])}else{self.expr(0,depth+1)?};self.expect(']')?;Expr::MethodCall(Box::new(Expr::Name(n)),"slice".into(),vec![Expr::Integer("0usize".into()),Expr::Cast(Box::new(end_e),"usize".into())])}else{let index=self.expr(0,depth+1)?;self.expect(']')?;match index{Expr::Call(ref cname,mut cargs) if cname=="$range_excl" && cargs.len()==2=>{let e=cargs.pop().unwrap();let s=cargs.pop().unwrap();Expr::MethodCall(Box::new(Expr::Name(n)),"slice".into(),vec![Expr::Cast(Box::new(s),"usize".into()),Expr::Cast(Box::new(e),"usize".into())])},Expr::Call(ref cname,mut cargs) if cname=="$range_from" && cargs.len()==1=>{let s=cargs.pop().unwrap();Expr::MethodCall(Box::new(Expr::Name(n.clone())),"slice".into(),vec![Expr::Cast(Box::new(s),"usize".into()),Expr::MethodCall(Box::new(Expr::Name(n)),"len".into(),vec![])])},index=>{let mut indices=vec![index];while self.sym('['){indices.push(self.expr(0,depth+1)?);self.expect(']')?;}Expr::Index(n,indices)}}}}else if *self.peek()==Kind::Symbol('{') && (self.tokens.get(self.i+1).is_some_and(|t|t.kind==Kind::DotDot) || self.tokens.get(self.i+2).is_some_and(|t|t.kind==Kind::Symbol(':')) || (matches!(self.tokens.get(self.i+1).map(|t|&t.kind),Some(Kind::Word(_))) && ((self.tokens.get(self.i+2).is_some_and(|t|t.kind==Kind::Symbol(',')) && matches!(self.tokens.get(self.i+3).map(|t|&t.kind),Some(Kind::Word(_)|Kind::Symbol('}')|Kind::DotDot))) || (self.tokens.get(self.i+2).is_some_and(|t|t.kind==Kind::Symbol('}')) && n.chars().next().is_some_and(char::is_uppercase))))) {self.i+=1;let mut fields=Vec::new();while !self.sym('}'){if self.eat(Kind::DotDot){let base=self.expr(0,depth+1)?;fields.push(("..".into(),base));self.expect('}')?;break;}let field=self.field()?;let val=if self.sym(':'){self.expr(0,depth+1)?}else{Expr::Name(field.clone())};fields.push((field,val));if !self.sym(','){self.expect('}')?;break;}}Expr::Record(n,fields)}else if n=="None"{Expr::Path("Option".into(),"None".into())}else{Expr::Name(n)}};
         loop {
             if self.sym('?') {
                 lhs=Expr::Try(Box::new(lhs));
                 continue;
             }
             if self.sym('[') {
+                if self.eat(Kind::DotDot) {
+                    let end_e = if *self.peek()==Kind::Symbol(']') { Expr::MethodCall(Box::new(lhs.clone()),"len".into(),vec![]) } else { self.expr(0,depth+1)? };
+                    self.expect(']')?;
+                    lhs=Expr::MethodCall(Box::new(lhs),"slice".into(),vec![Expr::Integer("0usize".into()),Expr::Cast(Box::new(end_e),"usize".into())]);
+                    continue;
+                }
                 let idx=self.expr(0,depth+1)?;
                 self.expect(']')?;
-                lhs=Expr::MethodCall(Box::new(lhs),"$index".into(),vec![idx]);
+                lhs=match idx {
+                    Expr::Call(ref cname, mut cargs) if cname=="$range_excl" && cargs.len()==2 => {
+                        let e=cargs.pop().unwrap(); let s=cargs.pop().unwrap();
+                        Expr::MethodCall(Box::new(lhs),"slice".into(),vec![Expr::Cast(Box::new(s),"usize".into()),Expr::Cast(Box::new(e),"usize".into())])
+                    }
+                    Expr::Call(ref cname, mut cargs) if cname=="$range_from" && cargs.len()==1 => {
+                        let s=cargs.pop().unwrap();
+                        let len_e=Expr::MethodCall(Box::new(lhs.clone()),"len".into(),vec![]);
+                        Expr::MethodCall(Box::new(lhs),"slice".into(),vec![Expr::Cast(Box::new(s),"usize".into()),len_e])
+                    }
+                    other => Expr::MethodCall(Box::new(lhs),"$index".into(),vec![other]),
+                };
                 continue;
             }
             if self.sym('.') {
@@ -671,6 +715,16 @@ impl Parser {
                     continue;
                 }
             }
+            if min==0 && (self.eat(Kind::DotDotEq) || self.eat(Kind::DotDot)) {
+                let incl = self.tokens[self.i-1].kind == Kind::DotDotEq;
+                if !incl && matches!(self.peek(), Kind::Symbol(')' | ']' | ',' | ';')) {
+                    lhs = Expr::Call("$range_from".into(), vec![lhs]);
+                    continue;
+                }
+                let rhs = self.expr(1,depth+1)?;
+                lhs = Expr::Call(if incl{"$range_incl"}else{"$range_excl"}.into(),vec![lhs,rhs]);
+                continue;
+            }
             if min<=10 && self.word("as"){lhs=Expr::Cast(Box::new(lhs),self.name()?);continue;}if let Kind::Logical(op)=self.peek(){let p=if op=="||"{1}else{2};if min>p{break;}let op=op.clone();self.i+=1;let rhs=self.expr(p+1,depth+1)?;lhs=Expr::Logical(op,Box::new(lhs),Box::new(rhs));continue;}if let Kind::Compare(op)=self.peek(){if min>3{break;}if matches!(lhs,Expr::Compare(..)){return Err(self.err("chained comparisons are unsupported"));}let op=op.clone();self.i+=1;let rhs=self.expr(4,depth+1)?;lhs=Expr::Compare(op,Box::new(lhs),Box::new(rhs));continue;}let (op,p)=match self.peek(){Kind::Symbol(c @ '|')=>(*c,4),Kind::Symbol(c @ '^')=>(*c,5),Kind::Symbol(c @ '&')=>(*c,6),Kind::Symbol(c @ ('<'|'>'))=>(*c,7),Kind::Symbol(c @ ('+'|'-'))=>(*c,8),Kind::Symbol(c @ ('*'|'/'|'%'))=>(*c,9),_=>break};if p<min{break;}self.i+=1;let rhs=self.expr(p+1,depth+1)?;lhs=Expr::Binary(op,Box::new(lhs),Box::new(rhs));}Ok(lhs)
     }
     fn statement_block(&mut self,depth:u16)->Result<Vec<Stmt>,String>{
@@ -681,10 +735,10 @@ impl Parser {
     fn conditional_statement(&mut self,depth:u16)->Result<Stmt,String>{
         if depth>128{return Err(self.err("statement nesting limit exceeded"));}
         if self.word("let") {
-            let pats=self.match_patterns()?;
+            let pi=self.match_patterns()?;let pats=pi.pats;
             self.expect('=')?;
             let scrut=self.expr(0,0)?;
-            let yes=self.statement_block(depth)?;
+            let yes=wrap_stmt_body(&pi.wraps,self.statement_block(depth)?);
             let no=if self.word("else"){if self.word("if"){vec![self.conditional_statement(depth+1)?]}else{self.statement_block(depth)?}}else{Vec::new()};
             return Ok(Stmt::Match(scrut,vec![(pats,yes),(vec![MatchPat::Wildcard],no)]));
         }
@@ -694,24 +748,67 @@ impl Parser {
     }
     fn statement(&mut self,depth:u16)->Result<Option<Stmt>,String>{
         if depth>128{return Err(self.err("statement nesting limit exceeded"));}
+        if self.sym(';') { return Ok(Some(Stmt::If(Expr::Bool(false),vec![],vec![]))); }
         if *self.peek()==Kind::Symbol('#') {
+            let saved_attr=self.i;
             let attrs=self.parse_outer_attrs()?;
             let cfg_active=attrs.cfg_active;
+            if !cfg_active {
+                if self.sym('{') {
+                    self.skip_balanced('{', '}')?;
+                    let _ = self.sym(';');
+                    return Ok(Some(Stmt::If(Expr::Bool(false),vec![],vec![])));
+                }
+            }
             let pending_len=self.pending.len();
             let safe_len=self.safe_calls.len();
-            let inner=if let Some(s)=self.statement(depth+1)? {
-                s
+            if let Some(s)=self.statement(depth+1)? {
+                if !cfg_active {
+                    self.pending.truncate(pending_len);
+                    self.safe_calls.truncate(safe_len);
+                    return Ok(Some(Stmt::If(Expr::Bool(false),vec![],vec![])));
+                }
+                return Ok(Some(s));
             } else {
                 let e=self.expr(0,0)?;
-                self.expect(';')?;
-                Stmt::Expr(e)
-            };
-            if !cfg_active {
+                if self.sym(';') {
+                    if !cfg_active {
+                        self.pending.truncate(pending_len);
+                        self.safe_calls.truncate(safe_len);
+                        return Ok(Some(Stmt::If(Expr::Bool(false),vec![],vec![])));
+                    }
+                    return Ok(Some(Stmt::Expr(e)));
+                }
+                // Tail expression with `#[cfg(...)]` (e.g. `#[cfg(not(...))] { expr }`)
                 self.pending.truncate(pending_len);
                 self.safe_calls.truncate(safe_len);
+                if cfg_active {
+                    // Leave the expression tokens for the caller's tail-expression path.
+                    let after_attrs = {
+                        self.i = saved_attr;
+                        let _ = self.parse_outer_attrs()?;
+                        self.i
+                    };
+                    self.i = after_attrs;
+                    return Ok(None);
+                }
                 return Ok(Some(Stmt::If(Expr::Bool(false),vec![],vec![])));
             }
-            return Ok(Some(inner));
+        }
+        if matches!(self.peek(), Kind::Word(w) if w == "fn") {
+            let (inner_fn, _) = self.function(None, &[], false)?;
+            let cparams = inner_fn.params.into_iter().map(|(n, t)| (n, Some(t))).collect();
+            return Ok(Some(Stmt::Let(
+                inner_fn.name,
+                None,
+                Expr::Closure {
+                    is_move: false,
+                    params: cparams,
+                    ret: inner_fn.result,
+                    statements: inner_fn.statements,
+                    tail: inner_fn.tail.map(Box::new),
+                },
+            )));
         }
         if matches!(self.peek(),Kind::Word(w) if w=="if") {
             let saved=self.i;let pending=self.pending.len();self.i+=1;
@@ -724,18 +821,30 @@ impl Parser {
                 self.expect('{')?;
                 let mut arms=Vec::new();
                 while !self.sym('}') {
-                    let pats=self.match_patterns()?;
+                    let pi=self.match_patterns()?;let pats=pi.pats;
                     if !self.eat(Kind::FatArrow){return Err(self.err("expected '=>' in match arm"));}
                     let body=if *self.peek()==Kind::Symbol('{'){
                         let b=self.statement_block(depth+1)?;
                         self.sym(',');
                         b
                     }else{
-                        let s=if let Some(st)=self.statement(depth+1)?{vec![st]}else{let e=self.expr(0,0)?;vec![Stmt::Expr(e)]};
+                        let s=if self.word("return"){
+                            let e=if matches!(self.peek(),Kind::Symbol(','|'}'|';')){None}else{Some(self.expr(0,0)?)};
+                            self.sym(';');
+                            vec![Stmt::Return(e)]
+                        }else if self.word("break"){
+                            let lbl=self.lifetime();
+                            self.sym(';');
+                            vec![if let Some(l)=lbl{Stmt::BreakLabel(l)}else{Stmt::Break}]
+                        }else if self.word("continue"){
+                            let lbl=self.lifetime();
+                            self.sym(';');
+                            vec![if let Some(l)=lbl{Stmt::ContinueLabel(l)}else{Stmt::Continue}]
+                        }else if let Some(st)=self.statement(depth+1)?{vec![st]}else{let e=self.expr(0,0)?;vec![Stmt::Expr(e)]};
                         if !self.sym(',') && *self.peek()!=Kind::Symbol('}') { return Err(self.err("expected ',' or '}' after match arm")); }
                         s
                     };
-                    arms.push((pats,body));
+                    arms.push((pats,wrap_stmt_body(&pi.wraps,body)));
                 }
                 if arms.is_empty(){return Err(self.err("match requires at least one arm"));}
                 Ok(Stmt::Match(scrut,arms))
@@ -780,10 +889,11 @@ impl Parser {
             self.expect(';')?;
             return Ok(Some(Stmt::Print{stderr,newline,format,args}));
         }
-        if matches!(self.peek(),Kind::Word(w) if matches!(w.as_str(),"assert"|"assert_eq"|"assert_ne"|"panic"|"todo"|"unreachable"))
+        if matches!(self.peek(),Kind::Word(w) if matches!(w.as_str(),"assert"|"assert_eq"|"assert_ne"|"debug_assert"|"debug_assert_eq"|"debug_assert_ne"|"panic"|"todo"|"unreachable"))
             && self.tokens.get(self.i+1).is_some_and(|t|t.kind==Kind::Symbol('!'))
         {
             let Kind::Word(mname)=self.peek().clone() else {unreachable!()};
+            let mname=mname.strip_prefix("debug_").unwrap_or(&mname).to_string();
             self.i+=2;
             self.expect('(')?;
             let parse_msg=|p:&mut Self,default_msg:&str|->Result<(String,Vec<Expr>),String>{
@@ -941,6 +1051,7 @@ impl Parser {
             let saved=self.i;
             self.i+=1;
             let mut bind_prelude:Vec<Stmt>=Vec::new();
+            let _ = self.sym('&');
             let loop_var:Option<String>=if self.sym('(') {
                 self.temp_counter+=1;
                 let tv=format!("$for_tup_{}",self.temp_counter);
@@ -973,14 +1084,27 @@ impl Parser {
             };
             if let Some(var)=loop_var {
                 if self.word("in") {
-                    let start=self.expr(0,0)?;
-                    let range_kind=if self.eat(Kind::DotDotEq){Some(true)}else if self.eat(Kind::DotDot){Some(false)}else{None};
-                    let Some(inclusive)=range_kind else {
-                        let mut body=bind_prelude;
-                        body.extend(self.statement_block(depth)?);
-                        return Ok(Some(Stmt::ForIn(var,start,body)));
+                    let raw_start=self.expr(0,0)?;
+                    let (start, range_pair) = match raw_start {
+                        Expr::Call(ref cname, mut cargs) if (cname == "$range_excl" || cname == "$range_incl") && cargs.len() == 2 => {
+                            let end_e = cargs.pop().unwrap();
+                            let start_e = cargs.pop().unwrap();
+                            (start_e, Some((cname == "$range_incl", end_e)))
+                        }
+                        other => (other, None),
                     };
-                    let end=self.expr(0,0)?;
+                    let (start, end, inclusive) = if let Some((incl, end_e)) = range_pair {
+                        (start, end_e, incl)
+                    } else {
+                        let range_kind=if self.eat(Kind::DotDotEq){Some(true)}else if self.eat(Kind::DotDot){Some(false)}else{None};
+                        let Some(inclusive)=range_kind else {
+                            let mut body=bind_prelude;
+                            body.extend(self.statement_block(depth)?);
+                            return Ok(Some(Stmt::ForIn(var,start,body)));
+                        };
+                        let end=self.expr(0,0)?;
+                        (start, end, inclusive)
+                    };
                     let body=self.statement_block(depth)?;
                     self.temp_counter+=1;
                     let id=self.temp_counter;
@@ -1020,16 +1144,37 @@ impl Parser {
         }
         if self.word("while"){
             if self.word("let") {
-                let pats=self.match_patterns()?;
+                let pi=self.match_patterns()?;let pats=pi.pats;
                 self.expect('=')?;
                 let scrut=self.expr(0,0)?;
-                let body=self.statement_block(depth)?;
+                let body=wrap_stmt_body(&pi.wraps,self.statement_block(depth)?);
                 return Ok(Some(Stmt::While(Expr::Bool(true),vec![Stmt::Match(scrut,vec![(pats,body),(vec![MatchPat::Wildcard],vec![Stmt::Break])])])));
             }
             let cond=self.expr(0,0)?;self.expect('{')?;let mut body=Vec::new();while !self.sym('}'){if let Some(stmt)=self.statement(depth+1)?{body.push(stmt);body.append(&mut self.pending);}else{let e=self.expr(0,0)?;self.expect(';')?;body.push(Stmt::Expr(e));}}return Ok(Some(Stmt::While(cond,body)));
         }
         if matches!(self.peek(),Kind::Word(w) if w=="unsafe"){let saved=self.i;self.i+=1;self.unsafe_depth+=1;let body=self.statement_block(depth);self.unsafe_depth-=1;if let Ok(body)=body{self.sym(';');return Ok(Some(Stmt::If(Expr::Bool(true),body,vec![])));}self.i=saved;}
-        if *self.peek()==Kind::Symbol('*') {let saved=self.i;self.i+=1;if let Ok(n)=self.name(){let n=if self.unsafe_depth>0{format!("$unsafe${n}")}else{n};if self.sym('='){let e=self.expr(0,0)?;self.expect(';')?;return Ok(Some(Stmt::DerefAssign(n,e)));}if let Kind::Compound(op)=self.peek(){let op=*op;self.i+=1;let e=self.expr(0,0)?;self.expect(';')?;return Ok(Some(Stmt::DerefAssign(n.clone(),Expr::Binary(op,Box::new(Expr::Deref(n)),Box::new(e)))));}}self.i=saved;}
+        if *self.peek()==Kind::Symbol('*') {
+            let saved=self.i;self.i+=1;
+            if let Ok(n)=self.name(){
+                let n=if self.unsafe_depth>0{format!("$unsafe${n}")}else{n};
+                if self.sym('='){let e=self.expr(0,0)?;self.expect(';')?;return Ok(Some(Stmt::DerefAssign(n,e)));}
+                if let Kind::Compound(op)=self.peek(){let op=*op;self.i+=1;let e=self.expr(0,0)?;self.expect(';')?;return Ok(Some(Stmt::DerefAssign(n.clone(),Expr::Binary(op,Box::new(Expr::Deref(n)),Box::new(e)))));}
+            }
+            self.i=saved+1;
+            if let Ok(place)=self.expr(11,0) {
+                if self.sym('=') {
+                    let e=self.expr(0,0)?;self.expect(';')?;
+                    self.temp_counter+=1;let tmp=format!("$da_{}",self.temp_counter);
+                    return Ok(Some(Stmt::If(Expr::Bool(true),vec![Stmt::LetMut(tmp.clone(),None,place),Stmt::DerefAssign(tmp,e)],vec![])));
+                }
+                if let Kind::Compound(op)=self.peek() {
+                    let op=*op;self.i+=1;let e=self.expr(0,0)?;self.expect(';')?;
+                    self.temp_counter+=1;let tmp=format!("$da_{}",self.temp_counter);
+                    return Ok(Some(Stmt::If(Expr::Bool(true),vec![Stmt::LetMut(tmp.clone(),None,place),Stmt::DerefAssign(tmp.clone(),Expr::Binary(op,Box::new(Expr::Deref(tmp)),Box::new(e)))],vec![])));
+                }
+            }
+            self.i=saved;
+        }
         if matches!(self.peek(),Kind::Word(_)) {
             let saved=self.i;
             if let Ok(place)=self.expr(11,0) {
@@ -1038,6 +1183,17 @@ impl Parser {
                     if !matches!(place,Expr::Name(..)|Expr::Field(..)|Expr::Index(..)){return Err(self.err("invalid compound assignment target"));}
                     let rhs=self.expr(0,0)?;self.expect(';')?;
                     return Ok(Some(Stmt::Compound(place,op,rhs)));
+                }
+                if self.sym('=') {
+                    if let Expr::MethodCall(recv, method, args) = place {
+                        if args.is_empty() {
+                            if let Some(fld) = method.strip_prefix("$field$") {
+                                let rhs = self.expr(0,0)?; self.expect(';')?;
+                                self.temp_counter+=1; let tmp=format!("$fa_{}",self.temp_counter);
+                                return Ok(Some(Stmt::If(Expr::Bool(true),vec![Stmt::LetMut(tmp.clone(),None,*recv),Stmt::FieldAssign(tmp,fld.to_string(),rhs)],vec![])));
+                            }
+                        }
+                    }
                 }
             }
             self.i=saved;
@@ -1058,12 +1214,14 @@ impl Parser {
     }
     fn lifetime(&mut self)->Option<String>{if let Kind::Lifetime(n)=self.peek(){let n=n.clone();self.i+=1;Some(n)}else{None}}
     fn signature_type(&mut self, declared:&[String])->Result<(String,Option<String>),String>{
-        if self.sym('&'){let lifetime=self.lifetime();if lifetime.as_ref().is_some_and(|n|n!="static"&&!declared.contains(n)){return Err(self.err("undeclared or unsupported lifetime"));}let m=self.word("mut");let t=self.local_type()?;Ok((format!("&{}{t}",if m{"mut "}else{""}),lifetime))}else{Ok((self.local_type()?,None))}
+        if self.sym('&'){let lifetime=self.lifetime();if lifetime.as_ref().is_some_and(|n|n!="static"&&n!="_"&&!declared.contains(n)){return Err(self.err("undeclared or unsupported lifetime"));}let m=self.word("mut");let t=self.local_type()?;Ok((format!("&{}{t}",if m{"mut "}else{""}),lifetime))}else{Ok((self.local_type()?,None))}
     }
     fn function(&mut self, impl_target: Option<&str>, impl_type_params: &[(String,Vec<String>)], allow_empty_body: bool)->Result<(Function,bool),String>{
         let fn_start_byte = self.tokens[self.i].start.min(self.source.len());
         let source_line = (self.source[..fn_start_byte].bytes().filter(|&b| b == b'\n').count() + 1) as u32;
         let _is_const = self.word("const");
+        let _is_async = self.word("async");
+        let _is_unsafe = self.word("unsafe");
         if !self.word("fn"){return Err(self.err("expected fn"));}
         let raw_name=self.name()?;
         let name=if let Some(target)=impl_target{format!("{target}::{raw_name}")}else{raw_name};
@@ -1072,14 +1230,14 @@ impl Parser {
         for (tp,bounds) in fn_type_params {
             if !type_params.iter().any(|(t,_)|t==&tp) { type_params.push((tp,bounds)); }
         }
-        self.expect('(')?;let mut params=Vec::new();let mut param_lifetimes=Vec::new();
+        self.expect('(')?;let mut params=Vec::new();let mut param_lifetimes=Vec::new();let mut mut_param_inits=Vec::new();
         while !self.sym(')'){
             if let Some(target)=impl_target {
                 if params.is_empty() {
                     let saved=self.i;
                     if self.sym('&') {
                         let life=self.lifetime();
-                        if life.as_ref().is_some_and(|n|n!="static"&&!declared.contains(n)){return Err(self.err("undeclared or unsupported lifetime"));}
+                        if life.as_ref().is_some_and(|n|n!="static"&&n!="_"&&!declared.contains(n)){return Err(self.err("undeclared or unsupported lifetime"));}
                         let m=self.word("mut");
                         if self.word("self") {
                             params.push(("self".into(),format!("&{}{target}",if m{"mut "}else{""})));
@@ -1104,6 +1262,7 @@ impl Parser {
                     }
                 }
             }
+            let is_mut_param=self.word("mut");
             let n=self.name()?;self.expect(':')?;
             let (mut t,l)=if self.word("impl") {
                 let mut bounds=Vec::new();
@@ -1117,7 +1276,7 @@ impl Parser {
                 let life=self.lifetime();
                 let m=self.word("mut");
                 if self.word("impl") {
-                    if life.as_ref().is_some_and(|n|n!="static"&&!declared.contains(n)){return Err(self.err("undeclared or unsupported lifetime"));}
+                    if life.as_ref().is_some_and(|n|n!="static"&&n!="_"&&!declared.contains(n)){return Err(self.err("undeclared or unsupported lifetime"));}
                     let mut bounds=Vec::new();
                     loop { bounds.push(self.type_name_plain()?); if !self.sym('+'){break;} }
                     let tp=format!("$Impl{}",type_params.len());
@@ -1131,32 +1290,24 @@ impl Parser {
                 self.signature_type(&declared)?
             };
             if let Some(target)=impl_target { t=replace_self_type(&t,target); }
-            params.push((n,t));param_lifetimes.push(l);
+            if is_mut_param {
+                let pn=format!("$pmut_{n}");
+                mut_param_inits.push(Stmt::LetMut(n,Some(t.clone()),Expr::Name(pn.clone())));
+                params.push((pn,t));
+            } else {
+                params.push((n,t));
+            }
+            param_lifetimes.push(l);
             if !self.sym(','){self.expect(')')?;break;}
         }
         let (result,result_lifetime)=if self.eat(Kind::Arrow){let (mut t,l)=self.signature_type(&declared)?;if let Some(target)=impl_target{t=replace_self_type(&t,target);}(Some(t),l)}else{(None,None)};
-        if self.word("where"){
-            loop{
-                if let Some(n)=self.lifetime() {
-                    self.expect(':')?;
-                    loop{let bound=self.lifetime().ok_or_else(||self.err("expected lifetime bound"))?;lifetime_bounds.push((n.clone(),bound));if !self.sym('+'){break;}}
-                } else {
-                    let tp=self.name()?;
-                    self.expect(':')?;
-                    let mut bounds=Vec::new();
-                    loop{bounds.push(self.type_name_plain()?);if !self.sym('+'){break;}}
-                    if let Some((_,existing))=type_params.iter_mut().find(|(t,_)|t==&tp) { existing.extend(bounds); }
-                    else { return Err(self.err("undeclared type parameter in where clause")); }
-                }
-                if !self.sym(',')||*self.peek()==Kind::Symbol('{')||*self.peek()==Kind::Symbol(';'){break;}
-            }
-        }
+        self.parse_where_clause(&declared,&mut lifetime_bounds,&mut type_params)?;
         if lifetime_bounds.iter().any(|(a,b)|!declared.contains(a)||!declared.contains(b)){return Err(self.err("undeclared lifetime bound"));}
         if allow_empty_body && self.sym(';') {
             return Ok((Function{name,source_line,is_test:false,test_ignore:false,test_should_panic:false,is_extern_c:false,type_params,params,result,statements:vec![],tail:None,param_lifetimes,result_lifetime,lifetime_bounds},false));
         }
-        self.expect('{')?;let mut statements=Vec::new();let mut tail=None;
-        while !self.sym('}') {if let Some(stmt)=self.statement(0)? {statements.push(stmt);statements.append(&mut self.pending);}else{let e=self.expr(0,0)?;if self.sym(';'){statements.push(Stmt::Expr(e));}else{self.expect('}')?;tail=Some(e);break;}}}
+        self.expect('{')?;let mut statements=mut_param_inits;let mut tail=None;
+        while !self.sym('}') {if let Some(stmt)=self.statement(0)? {statements.push(stmt);statements.append(&mut self.pending);}else{let e=self.expr(0,0)?;if self.sym(';'){statements.push(Stmt::Expr(e));}else{while *self.peek()==Kind::Symbol('#') && self.tokens.get(self.i+1).is_some_and(|t|t.kind==Kind::Symbol('[')){let sv=self.i;if let Ok(a)=self.parse_outer_attrs(){if !a.cfg_active{if self.sym('{'){self.skip_balanced('{','}')?;let _=self.sym(';');continue;}else if self.statement(0).is_ok(){continue;}}}self.i=sv;break;}self.expect('}')?;tail=Some(e);break;}}}
         if let Some(target)=impl_target {
             for s in &mut statements { rewrite_self_stmt(s,target); }
             if let Some(e)=&mut tail { rewrite_self_expr(e,target); }
@@ -1248,7 +1399,268 @@ impl Default for ItemAttrs {
         Self { repr: RecordRepr::Rust, has_repr: false, has_inline: false, no_mangle: false, is_test: false, test_ignore: false, test_should_panic: false, derives: vec![], link_lib: None, cfg_active: true }
     }
 }
+/// Rich (nested) pattern as written in source, lowered to flat `MatchPat`s plus guards and body wrappers.
+#[derive(Clone)]
+enum RPat { Wild, Bind(String,bool), Lit(MatchPat), Tuple(Vec<RPat>), Enum(String,String,Vec<(String,RPat)>), Struct(String,Vec<(String,RPat)>) }
+/// Body wrapper produced by nested pattern lowering.
+#[derive(Clone)]
+enum PWrap { Let(String,bool,Expr), Match(Expr,MatchPat,Vec<PWrap>) }
+struct PatInfo { pats: Vec<MatchPat>, wraps: Vec<PWrap> }
+fn pat_field_of(e:&Expr,f:&str)->Expr{
+    match e {
+        Expr::Name(n)=>Expr::Field(n.clone(),f.into()),
+        Expr::Field(n,p)=>Expr::Field(n.clone(),format!("{p}.{f}")),
+        other=>Expr::MethodCall(Box::new(other.clone()),format!("$field${f}"),vec![]),
+    }
+}
+fn pat_and_all(mut v:Vec<Expr>)->Expr{
+    let mut acc=v.remove(0);
+    for e in v { acc=Expr::Logical("&&".into(),Box::new(acc),Box::new(e)); }
+    acc
+}
+fn pat_lit_expr(lp:&MatchPat)->Option<Expr>{
+    match lp {
+        MatchPat::Int(n,neg)=>Some(if *neg{Expr::Neg(Box::new(Expr::Integer(n.clone())))}else{Expr::Integer(n.clone())}),
+        MatchPat::Str(s)=>Some(Expr::StringLit(s.clone())),
+        MatchPat::Bool(b)=>Some(Expr::Bool(*b)),
+        _=>None,
+    }
+}
+fn pat_lit_cond(e:&Expr,lp:&MatchPat)->Expr{
+    if let MatchPat::Range(s,sn,en,enn,incl)=lp {
+        let lo=if *sn{Expr::Neg(Box::new(Expr::Integer(s.clone())))}else{Expr::Integer(s.clone())};
+        let hi=if *enn{Expr::Neg(Box::new(Expr::Integer(en.clone())))}else{Expr::Integer(en.clone())};
+        let c1=Expr::Compare(">=".into(),Box::new(e.clone()),Box::new(lo));
+        let c2=Expr::Compare((if *incl{"<="}else{"<"}).into(),Box::new(e.clone()),Box::new(hi));
+        return Expr::Logical("&&".into(),Box::new(c1),Box::new(c2));
+    }
+    Expr::Compare("==".into(),Box::new(e.clone()),Box::new(pat_lit_expr(lp).unwrap_or(Expr::Bool(true))))
+}
+fn pat_has_bindings(mp:&MatchPat)->bool{
+    match mp {
+        MatchPat::Bind(_)=>true,
+        MatchPat::Enum(_,_,b)|MatchPat::Struct(_,b,_)=>b.iter().any(|(_,x)|x.is_some()),
+        MatchPat::Guard(i,_)=>pat_has_bindings(i),
+        _=>false,
+    }
+}
+/// Marker for compiler-synthesized pattern guards: `true && cond` (trusted for exhaustiveness).
+pub fn is_trusted_guard(g:&Expr)->bool{
+    matches!(g,Expr::Bool(true)) || matches!(g,Expr::Logical(op,a,_) if op=="&&" && matches!(**a,Expr::Bool(true)))
+}
+fn wrap_expr_body(wraps:&[PWrap],body:Expr)->Expr{
+    let mut b=body;
+    for w in wraps.iter().rev() {
+        b=match w {
+            PWrap::Let(n,m,e)=>Expr::Block(vec![if *m{Stmt::LetMut(n.clone(),None,e.clone())}else{Stmt::Let(n.clone(),None,e.clone())}],Some(Box::new(b))),
+            PWrap::Match(e,mp,inner)=>{
+                let ib=wrap_expr_body(inner,b);
+                Expr::Match(Box::new(e.clone()),vec![(vec![MatchPat::Guard(Box::new(mp.clone()),Box::new(Expr::Bool(true)))],ib)])
+            }
+        };
+    }
+    b
+}
+fn wrap_stmt_body(wraps:&[PWrap],body:Vec<Stmt>)->Vec<Stmt>{
+    let mut b=body;
+    for w in wraps.iter().rev() {
+        b=match w {
+            PWrap::Let(n,m,e)=>{let mut v=vec![if *m{Stmt::LetMut(n.clone(),None,e.clone())}else{Stmt::Let(n.clone(),None,e.clone())}];v.extend(b);v}
+            PWrap::Match(e,mp,inner)=>{
+                let ib=wrap_stmt_body(inner,b);
+                vec![Stmt::Match(e.clone(),vec![(vec![MatchPat::Guard(Box::new(mp.clone()),Box::new(Expr::Bool(true)))],ib)])]
+            }
+        };
+    }
+    b
+}
+fn subst_pat_names(e:Expr,map:&std::collections::HashMap<String,Expr>)->Expr{
+    let r=|x:Box<Expr>|Box::new(subst_pat_names(*x,map));
+    match e {
+        Expr::Name(n)=>map.get(&n).cloned().unwrap_or(Expr::Name(n)),
+        Expr::Field(n,p)=>match map.get(&n) { Some(base)=>{let mut cur=base.clone();for seg in p.split('.'){cur=pat_field_of(&cur,seg);}cur}, None=>Expr::Field(n,p) },
+        Expr::Binary(op,a,b)=>Expr::Binary(op,r(a),r(b)),
+        Expr::Compare(op,a,b)=>Expr::Compare(op,r(a),r(b)),
+        Expr::Logical(op,a,b)=>Expr::Logical(op,r(a),r(b)),
+        Expr::Not(a)=>Expr::Not(r(a)),
+        Expr::Neg(a)=>Expr::Neg(r(a)),
+        Expr::Cast(a,t)=>Expr::Cast(r(a),t),
+        Expr::BorrowTemp(a,m)=>Expr::BorrowTemp(r(a),m),
+        Expr::Borrow(n,m) if map.contains_key(&n)=>Expr::BorrowTemp(Box::new(map[&n].clone()),m),
+        Expr::MethodCall(recv,m,args)=>Expr::MethodCall(r(recv),m,args.into_iter().map(|a|subst_pat_names(a,map)).collect()),
+        Expr::Call(n,args)=>Expr::Call(n,args.into_iter().map(|a|subst_pat_names(a,map)).collect()),
+        Expr::If(c,a,b)=>Expr::If(r(c),r(a),r(b)),
+        other=>other,
+    }
+}
 impl Parser {
+    fn fresh_pat_name(&mut self)->String{ self.temp_counter+=1; format!("$np_{}",self.temp_counter) }
+    fn parse_rpat(&mut self,depth:usize)->Result<RPat,String>{
+        if depth>32 { return Err(self.err("pattern nesting limit exceeded")); }
+        if self.word("_") { return Ok(RPat::Wild); }
+        if self.sym('&') { let _=self.word("mut"); return self.parse_rpat(depth+1); }
+        if *self.peek()==Kind::Logical("&&".into()) { self.i+=1; let _=self.word("mut"); return self.parse_rpat(depth+1); }
+        if matches!(self.peek(),Kind::Word(w) if w=="ref") { self.i+=1; let _=self.word("mut"); let n=self.name()?; return Ok(RPat::Bind(n,false)); }
+        if self.word("mut") { let n=self.name()?; return Ok(RPat::Bind(n,true)); }
+        if self.sym('(') {
+            if self.sym(')') { return Ok(RPat::Wild); }
+            let mut items=Vec::new(); let mut trailing=false;
+            loop {
+                if self.eat(Kind::DotDot) { items.push(RPat::Wild); } else { items.push(self.parse_rpat(depth+1)?); }
+                if self.sym(',') { if self.sym(')') { trailing=true; break; } continue; }
+                self.expect(')')?; break;
+            }
+            if items.len()==1 && !trailing { return Ok(items.pop().unwrap()); }
+            return Ok(RPat::Tuple(items));
+        }
+        if self.word("true") { return Ok(RPat::Lit(MatchPat::Bool(true))); }
+        if self.word("false") { return Ok(RPat::Lit(MatchPat::Bool(false))); }
+        if *self.peek()==Kind::Symbol('-') || matches!(self.peek(),Kind::Integer(_)) {
+            let neg=self.sym('-');
+            let Kind::Integer(n)=self.peek().clone() else { return Err(self.err("expected integer pattern after '-'")); };
+            self.i+=1;
+            if self.eat(Kind::DotDotEq) || self.eat(Kind::DotDot) {
+                let inclusive=self.tokens[self.i-1].kind==Kind::DotDotEq;
+                let eneg=self.sym('-');
+                let Kind::Integer(end_n)=self.peek().clone() else { return Err(self.err("expected end integer in range pattern")); };
+                self.i+=1;
+                return Ok(RPat::Lit(MatchPat::Range(n,neg,end_n,eneg,inclusive)));
+            }
+            return Ok(RPat::Lit(MatchPat::Int(n,neg)));
+        }
+        if let Kind::String(s)=self.peek().clone() { self.i+=1; return Ok(RPat::Lit(MatchPat::Str(s))); }
+        let _=self.eat(Kind::ColonColon);
+        let mut segs=vec![self.name()?];
+        while self.eat(Kind::ColonColon) {
+            if self.eat(Kind::Compare("<".into())) {
+                let args=self.parse_generic_args(0)?;
+                let last=segs.last_mut().unwrap();
+                *last=format!("{last}<{}>",args.join(","));
+            } else { segs.push(self.name()?); }
+        }
+        if self.sym('@') { let sub=self.parse_rpat(depth+1)?; let _=sub; return Ok(RPat::Bind(segs.remove(0),false)); }
+        let (head,member)=if segs.len()==1 {
+            match segs[0].as_str() { "Some"|"None"=>("Option".to_string(),Some(segs[0].clone())), "Ok"|"Err"=>("Result".to_string(),Some(segs[0].clone())), _=>(segs[0].clone(),None) }
+        } else { let m=segs.pop().unwrap(); (segs.join("::"),Some(m)) };
+        if self.sym('(') {
+            let mut subs=Vec::new(); let mut idx=0usize;
+            while !self.sym(')') {
+                if self.eat(Kind::DotDot) { if !self.sym(','){self.expect(')')?;break;} continue; }
+                subs.push((idx.to_string(),self.parse_rpat(depth+1)?)); idx+=1;
+                if !self.sym(','){self.expect(')')?;break;}
+            }
+            return Ok(match member { Some(m)=>RPat::Enum(head,m,subs), None=>RPat::Struct(head,subs) });
+        }
+        if *self.peek()==Kind::Symbol('{') && (member.is_some() || head.chars().next().is_some_and(char::is_uppercase)) {
+            self.i+=1;
+            let mut subs=Vec::new();
+            while !self.sym('}') {
+                if self.eat(Kind::DotDot) { self.expect('}')?; break; }
+                let is_ref=matches!(self.peek(),Kind::Word(w) if w=="ref"); if is_ref { self.i+=1; }
+                let m=self.word("mut");
+                let fname=self.field()?;
+                let sp=if self.sym(':') { self.parse_rpat(depth+1)? } else { RPat::Bind(fname.clone(),m) };
+                subs.push((fname,sp));
+                if !self.sym(','){self.expect('}')?;break;}
+            }
+            return Ok(match member { Some(m)=>RPat::Enum(head,m,subs), None=>RPat::Struct(head,subs) });
+        }
+        Ok(match member { Some(m)=>RPat::Enum(head,m,vec![]), None=>RPat::Bind(head,false) })
+    }
+    fn pat_slot(&mut self,p:RPat,conds:&mut Vec<Expr>,wraps:&mut Vec<PWrap>)->Result<Option<String>,String>{
+        match p {
+            RPat::Wild=>Ok(None),
+            RPat::Bind(n,false)=>Ok(Some(n)),
+            other=>{ let np=self.fresh_pat_name(); self.pat_refine(Expr::Name(np.clone()),other,conds,wraps)?; Ok(Some(np)) }
+        }
+    }
+    fn pat_refine(&mut self,e:Expr,p:RPat,conds:&mut Vec<Expr>,wraps:&mut Vec<PWrap>)->Result<(),String>{
+        match p {
+            RPat::Wild=>{}
+            RPat::Bind(n,m)=>wraps.push(PWrap::Let(n,m,e)),
+            RPat::Lit(lp)=>conds.push(pat_lit_cond(&e,&lp)),
+            RPat::Tuple(items)=>{ for (i,it) in items.into_iter().enumerate() { self.pat_refine(pat_field_of(&e,&i.to_string()),it,conds,wraps)?; } }
+            RPat::Struct(_,subs)=>{ for (k,sp) in subs { self.pat_refine(pat_field_of(&e,&k),sp,conds,wraps)?; } }
+            p=>{
+                let is_enum=matches!(p,RPat::Enum(..));
+                let mut ic=Vec::new(); let mut iw=Vec::new();
+                let mp=self.pat_lower(p,&mut ic,&mut iw)?;
+                if is_enum || !ic.is_empty() {
+                    let guarded=if ic.is_empty(){mp.clone()}else{MatchPat::Guard(Box::new(mp.clone()),Box::new(pat_and_all(ic)))};
+                    conds.push(Expr::Match(Box::new(e.clone()),vec![(vec![guarded],Expr::Bool(true)),(vec![MatchPat::Wildcard],Expr::Bool(false))]));
+                }
+                if pat_has_bindings(&mp) || !iw.is_empty() { wraps.push(PWrap::Match(e,mp,iw)); }
+            }
+        }
+        Ok(())
+    }
+    fn pat_lower(&mut self,p:RPat,conds:&mut Vec<Expr>,wraps:&mut Vec<PWrap>)->Result<MatchPat,String>{
+        Ok(match p {
+            RPat::Wild=>MatchPat::Wildcard,
+            RPat::Bind(n,false)=>MatchPat::Bind(n),
+            RPat::Bind(n,true)=>{ let np=self.fresh_pat_name(); wraps.push(PWrap::Let(n,true,Expr::Name(np.clone()))); MatchPat::Bind(np) }
+            RPat::Lit(lp)=>lp,
+            RPat::Tuple(items)=>{
+                if items.iter().all(|x|matches!(x,RPat::Wild)) { MatchPat::Wildcard }
+                else { let np=self.fresh_pat_name(); self.pat_refine(Expr::Name(np.clone()),RPat::Tuple(items),conds,wraps)?; MatchPat::Bind(np) }
+            }
+            RPat::Enum(head,member,subs)=>{
+                let mut b=Vec::with_capacity(subs.len());
+                for (k,sp) in subs { b.push((k,self.pat_slot(sp,conds,wraps)?)); }
+                MatchPat::Enum(head,member,b)
+            }
+            RPat::Struct(head,subs)=>{
+                let mut b=Vec::new(); let mut checks=Vec::new();
+                for (k,sp) in subs {
+                    if let RPat::Lit(lp)=&sp { if let Some(le)=pat_lit_expr(lp) { checks.push((k,le)); continue; } }
+                    b.push((k,self.pat_slot(sp,conds,wraps)?));
+                }
+                MatchPat::Struct(head,b,checks)
+            }
+        })
+    }
+    fn match_patterns(&mut self)->Result<PatInfo,String>{
+        let _=self.sym('|');
+        let mut alts=Vec::new();
+        loop { alts.push(self.parse_rpat(0)?); if !self.sym('|'){break;} }
+        let user_guard=if self.word("if") { Some(self.expr(0,0)?) } else { None };
+        let multi=alts.len()>1;
+        let mut pats=Vec::new(); let mut wraps=Vec::new();
+        for a in alts {
+            let mut conds=Vec::new(); let mut w=Vec::new();
+            let mp=self.pat_lower(a,&mut conds,&mut w)?;
+            if multi && !w.is_empty() { return Err(self.err("bindings inside nested OR-patterns are unsupported")); }
+            let ug=user_guard.clone().map(|g|{
+                let mut m=std::collections::HashMap::new();
+                for x in &w { if let PWrap::Let(n,_,e)=x { m.insert(n.clone(),e.clone()); } }
+                if m.is_empty(){g}else{subst_pat_names(g,&m)}
+            });
+            let pat=match (conds.is_empty(),ug) {
+                (true,None)=>mp,
+                (true,Some(g))=>MatchPat::Guard(Box::new(mp),Box::new(g)),
+                (false,None)=>MatchPat::Guard(Box::new(mp),Box::new(Expr::Logical("&&".into(),Box::new(Expr::Bool(true)),Box::new(pat_and_all(conds))))),
+                (false,Some(g))=>{ let mut c=conds; c.push(g); MatchPat::Guard(Box::new(mp),Box::new(pat_and_all(c))) }
+            };
+            pats.push(pat);
+            wraps.extend(w);
+        }
+        Ok(PatInfo{pats,wraps})
+    }
+    /// Parse a closure / for-loop / let binding pattern into a simple name plus prelude statements.
+    fn binding_pattern(&mut self,allow_or:bool)->Result<(String,bool,Vec<Stmt>),String>{
+        let _=allow_or;
+        let p=self.parse_rpat(0)?;
+        match p {
+            RPat::Bind(n,m)=>Ok((n,m,vec![])),
+            RPat::Wild=>{ let n=self.fresh_pat_name(); Ok((n,false,vec![])) }
+            other=>{
+                let np=self.fresh_pat_name();
+                let mut conds=Vec::new(); let mut wraps=Vec::new();
+                self.pat_refine(Expr::Name(np.clone()),other,&mut conds,&mut wraps)?;
+                Ok((np,false,wrap_stmt_body(&wraps,vec![])))
+            }
+        }
+    }
     fn parse_pub(&mut self)->bool{
         if !self.word("pub"){return false;}
         if self.sym('('){
@@ -1357,7 +1769,7 @@ impl Parser {
                 attrs.has_inline = true;
                 self.skip_attr_payload()?;
             }
-            "allow"|"warn"|"deny"|"forbid"|"cold"|"must_use"|"track_caller"|"doc"|"non_exhaustive"|"default"|"macro_export"|"macro_use"|"path"|"rustfmt"|"clippy"|"no_std"|"no_main"|"feature"|"deprecated"|"cfg_trace" => {
+            "allow"|"warn"|"deny"|"forbid"|"expect"|"cold"|"must_use"|"track_caller"|"doc"|"non_exhaustive"|"default"|"macro_export"|"macro_use"|"path"|"rustfmt"|"clippy"|"no_std"|"no_main"|"feature"|"deprecated"|"cfg_trace" => {
                 while self.eat(Kind::ColonColon) { let _ = self.name()?; }
                 self.skip_attr_payload()?;
             }
@@ -1501,9 +1913,10 @@ fn parse_program_inner(s:&str,config:&CompileConfig)->Result<(Program,Vec<std::p
     parse_program_tokens(&expanded,tokens,config)
 }
 fn parse_program_tokens(s:&str,tokens:Vec<Token>,config:&CompileConfig)->Result<(Program,Vec<std::path::PathBuf>),String>{
-    let mut p=Parser{source:s.to_owned(),tokens,i:0,tuples:vec![],pending:vec![],unsafe_depth:0,temp_counter:0,safe_calls:vec![],config:config.clone(),included_files:vec![]};
+    let mut p=Parser{source:s.to_owned(),tokens,i:0,gt_half_pos:None,tuples:vec![],pending:vec![],unsafe_depth:0,temp_counter:0,safe_calls:vec![],config:config.clone(),included_files:vec![]};
     let mut functions=Vec::new();let mut records=Vec::new();let mut enums=Vec::new();let mut traits=Vec::new();let mut trait_impls=Vec::new();let mut externs=Vec::new();let mut type_aliases=Vec::new();let mut constants=Vec::new();let mut statics=Vec::new();let mut mods=Vec::new();let mut uses=Vec::new();
     while *p.peek()!=Kind::Eof{
+        if p.sym(';') { continue; }
         if *p.peek()==Kind::Symbol('#') && p.tokens.get(p.i+1).is_some_and(|t|t.kind==Kind::Symbol('!')) && p.tokens.get(p.i+2).is_some_and(|t|t.kind==Kind::Symbol('[')) {
             p.i+=3;
             let ia=ItemAttrs::default();
@@ -1522,6 +1935,7 @@ fn parse_program_tokens(s:&str,tokens:Vec<Token>,config:&CompileConfig)->Result<
             continue;
         }
         let attrs=p.parse_outer_attrs()?;
+        if *p.peek()==Kind::Eof { break; }
         let repr=attrs.repr;
         let has_inline=attrs.has_inline;
         let no_mangle=attrs.no_mangle;
@@ -1569,10 +1983,19 @@ fn parse_program_tokens(s:&str,tokens:Vec<Token>,config:&CompileConfig)->Result<
             continue;
         }
         if link_lib.is_some() { return Err(p.err("#[link(...)] is only valid on extern blocks")); }
+        let _is_unsafe_item = if p.peek() == &Kind::Word("unsafe".into())
+            && matches!(p.tokens.get(p.i + 1).map(|t| &t.kind), Some(Kind::Word(w)) if w == "trait" || w == "impl")
+        {
+            p.i += 1;
+            true
+        } else {
+            false
+        };
         if p.word("type") {
             if has_inline { return Err(p.err("#[inline] is only valid on functions")); }
             if repr!=RecordRepr::Rust || no_mangle {return Err(p.err("invalid attribute on type alias"));}
             let alias=p.name()?;
+            let _=p.parse_generic_params()?;
             p.expect('=')?;
             let target=p.binding_type()?;
             p.expect(';')?;
@@ -1639,7 +2062,8 @@ fn parse_program_tokens(s:&str,tokens:Vec<Token>,config:&CompileConfig)->Result<
             if has_inline { return Err(p.err("#[inline] is only valid on functions")); }
             if no_mangle || is_test {return Err(p.err("#[no_mangle] and #[test] are only valid on functions"));}
             let name=p.name()?;
-            let (_,_,tp)=p.parse_generic_params()?;
+            let (s_life,mut s_lb,mut tp)=p.parse_generic_params()?;
+            p.parse_where_clause(&s_life,&mut s_lb,&mut tp)?;
             let type_params:Vec<String>=tp.iter().map(|(t,_)|t.clone()).collect();
             let mut fields=Vec::new();
             let mut is_tuple=false;
@@ -1685,7 +2109,8 @@ fn parse_program_tokens(s:&str,tokens:Vec<Token>,config:&CompileConfig)->Result<
             if has_inline { return Err(p.err("#[inline] is only valid on functions")); }
             if repr!=RecordRepr::Rust || no_mangle || is_test {return Err(p.err("invalid attribute on enum declaration"));}
             let name=p.name()?;
-            let (_,_,tp)=p.parse_generic_params()?;
+            let (e_life,mut e_lb,mut tp)=p.parse_generic_params()?;
+            p.parse_where_clause(&e_life,&mut e_lb,&mut tp)?;
             let type_params:Vec<String>=tp.into_iter().map(|(t,_)|t).collect();
             p.expect('{')?;let mut variants:Vec<EnumVariant>=Vec::new();let mut next_val=0i32;
             while !p.sym('}'){
@@ -1733,16 +2158,47 @@ fn parse_program_tokens(s:&str,tokens:Vec<Token>,config:&CompileConfig)->Result<
             if has_inline { return Err(p.err("#[inline] is only valid on functions")); }
             if repr!=RecordRepr::Rust{return Err(p.err("repr(C) requires a struct declaration"));}
             let name=p.name()?;
+            let (t_life,mut t_lb,mut t_tp)=p.parse_generic_params()?;
+            if p.sym(':') {
+                loop {
+                    if let Some(_lb)=p.lifetime() {} else { let _=p.parse_trait_bound()?; }
+                    if !p.sym('+') { break; }
+                }
+            }
+            p.parse_where_clause(&t_life,&mut t_lb,&mut t_tp)?;
             p.expect('{')?;
             let mut assoc_types=Vec::new();
             let mut methods=Vec::new();
             while !p.sym('}') {
                 let ma=p.parse_outer_attrs()?;
                 let _mpub=p.parse_pub();
-                if p.word("type") {
+                let _is_unsafe_item = if p.peek() == &Kind::Word("unsafe".into())
+            && matches!(p.tokens.get(p.i + 1).map(|t| &t.kind), Some(Kind::Word(w)) if w == "trait" || w == "impl")
+        {
+            p.i += 1;
+            true
+        } else {
+            false
+        };
+        if p.word("type") {
                     let aname=p.name()?;
+                    if p.sym(':') {
+                        loop {
+                            if let Some(_lb)=p.lifetime() {} else { let _=p.parse_trait_bound()?; }
+                            if !p.sym('+') { break; }
+                        }
+                    }
                     p.expect(';')?;
                     if ma.cfg_active { assoc_types.push(aname); }
+                    continue;
+                }
+                if p.peek()==&Kind::Word("const".into()) && p.tokens.get(p.i+1).is_some_and(|t|t.kind!=Kind::Word("fn".into())) {
+                    p.i+=1;
+                    let _cn=p.name()?;
+                    p.expect(':')?;
+                    let _ct=p.local_type()?;
+                    if p.sym('=') { let _=p.expr(0,0)?; }
+                    p.expect(';')?;
                     continue;
                 }
                 let (mut f,has_body)=p.function(Some("Self"),&[],true)?;
@@ -1753,17 +2209,26 @@ fn parse_program_tokens(s:&str,tokens:Vec<Token>,config:&CompileConfig)->Result<
         } else if p.word("impl"){
             if has_inline { return Err(p.err("#[inline] is only valid on functions")); }
             if repr!=RecordRepr::Rust{return Err(p.err("repr(C) requires a struct declaration"));}
-            let (_,_,impl_tp)=p.parse_generic_params()?;
-            let first=p.type_name(0)?;
+            let (impl_life,mut impl_lb,mut impl_tp)=p.parse_generic_params()?;
+            let first=p.local_type()?;
             if p.word("for") {
-                let target=p.type_name(0)?;
+                let target=p.local_type()?;
+                p.parse_where_clause(&impl_life,&mut impl_lb,&mut impl_tp)?;
                 p.expect('{')?;
                 let mut assoc_types=Vec::new();
                 let mut methods=Vec::new();
                 while !p.sym('}') {
                     let ma=p.parse_outer_attrs()?;
                     let _mpub=p.parse_pub();
-                    if p.word("type") {
+                    let _is_unsafe_item = if p.peek() == &Kind::Word("unsafe".into())
+            && matches!(p.tokens.get(p.i + 1).map(|t| &t.kind), Some(Kind::Word(w)) if w == "trait" || w == "impl")
+        {
+            p.i += 1;
+            true
+        } else {
+            false
+        };
+        if p.word("type") {
                         let aname=p.name()?;
                         p.expect('=')?;
                         let aty=p.binding_type()?;
@@ -1777,6 +2242,7 @@ fn parse_program_tokens(s:&str,tokens:Vec<Token>,config:&CompileConfig)->Result<
                 if cfg_active { trait_impls.push(TraitImpl{type_params:impl_tp,trait_name:first,target,assoc_types,methods}); }
             } else {
                 let target=first;
+                p.parse_where_clause(&impl_life,&mut impl_lb,&mut impl_tp)?;
                 p.expect('{')?;
                 while !p.sym('}'){
                     let ma=p.parse_outer_attrs()?;

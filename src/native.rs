@@ -428,7 +428,7 @@ fn compile_wide(p:&Procedure,m:&Module,os:TargetOs)->Result<Code,String>{
     };
     let regs=[7,6,2,1,8,9];let mut labels=HashMap::new();let mut jumps=Vec::new();
     for op in &p.operations {
-        let ty=|id:&usize|types.get(id).copied().ok_or("unknown value type");
+        let ty=|id:&usize|types.get(id).copied().ok_or_else(||format!("unknown value type for v{id} in `{}`", p.name));
         let (id,t)=match op {
             Op::HeapAlloc{id,size}=>{
                 match os {

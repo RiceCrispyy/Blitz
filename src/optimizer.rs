@@ -815,11 +815,22 @@ fn hoist_loop_invariants(ops: &mut Vec<Op>, pinned: &HashSet<usize>) {
     for (orig_h, orig_b) in loops {
         let h = orig_h + total_hoisted;
         let b = orig_b + total_hoisted;
-        if b >= ops.len() || !matches!(ops[h], Op::Label { .. }) {
+        let Op::Label { label: h_label } = ops[h] else {
+            continue;
+        };
+        if b >= ops.len()
+            || (h > 0
+                && matches!(
+                    ops[h - 1],
+                    Op::Jump { .. } | Op::BranchFalse { .. } | Op::Return { .. } | Op::Exit { .. }
+                ))
+        {
             continue;
         }
-        // Reject irreducible loops with external jumps into the middle `(h+1..=b)`.
+        // Reject irreducible loops with external jumps into `[h..=b]` (including `h_label`,
+        // since hoisting before `h` assumes fallthrough entry from `h - 1`).
         let mut inner_labels = HashSet::new();
+        inner_labels.insert(h_label);
         for op in &ops[(h + 1)..=b] {
             if let Op::Label { label } = op {
                 inner_labels.insert(*label);

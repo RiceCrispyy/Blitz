@@ -155,6 +155,9 @@ impl DesugarCtx {
             "i8" | "u8" | "i16" | "u16" | "i32" | "u32" | "i64" | "u64" | "isize" | "usize" | "i128" | "u128" => {
                 Ok(Expr::Integer(format!("0{ty}")))
             }
+            _ if ty.starts_with('&') || ty.starts_with("*mut ") || ty.starts_with("*const ") => {
+                Ok(Expr::Integer("0usize".into()))
+            }
             _ => {
                 let fields = self.record_fields.get(&ty)
                     .ok_or_else(|| format!("unsupported payload type '{raw_ty}' in data enum"))?;
@@ -298,6 +301,7 @@ impl DesugarCtx {
             Expr::MethodCall(recv, method, _) => {
                 let rty = self.expr_type(recv, env)?;
                 let base = Self::strip_ref_box(&rty);
+                let base = base.strip_prefix("$enum_").unwrap_or(base);
                 if let Some(fld) = method.strip_prefix("$field$") {
                     return self.record_fields.get(base)
                         .and_then(|fs| fs.iter().find(|(k, _)| k == fld).map(|(_, t)| t.clone()));
@@ -459,7 +463,7 @@ impl DesugarCtx {
                         None,
                     ));
                 }
-                if pat_bindings.len() != vdef.fields.len() {
+                if pat_bindings.len() > vdef.fields.len() {
                     return Err(format!(
                         "pattern for '{ename}::{variant}' expects {} field(s), got {}",
                         vdef.fields.len(),
@@ -492,8 +496,22 @@ impl DesugarCtx {
         let base_scrut = scrut_ty.map(Self::strip_ref_box);
         let mut inferred_enum: Option<String> = base_scrut.filter(|t| self.is_enum(t)).map(str::to_owned);
 
+        if arms.len() == 1 && arms[0].len() == 1 {
+            if let MatchPat::Guard(inner, g) = &arms[0][0] {
+                if matches!(**g, Expr::Bool(true)) {
+                    if let MatchPat::Enum(ename, _, _) = inner.as_ref() {
+                        return Ok(Some(ename.clone()));
+                    }
+                    return Ok(inferred_enum);
+                }
+            }
+        }
         for pats in arms {
             for pat in *pats {
+                let mut pat = pat;
+                while let MatchPat::Guard(sub, g) = pat {
+                    if crate::frontend::is_trusted_guard(g) { pat = sub; } else { break; }
+                }
                 match pat {
                     MatchPat::Wildcard | MatchPat::Bind(_) => has_wildcard = true,
                     MatchPat::Struct(_, _, checks) => {
@@ -629,7 +647,8 @@ impl DesugarCtx {
                 }
                 let rty = self.expr_type(&recv, env)
                     .ok_or_else(|| format!("cannot infer receiver type for method '.{method}()'"))?;
-                let base = Self::strip_ref_box(&rty).to_string();
+                let stripped = Self::strip_ref_box(&rty);
+                let base = stripped.strip_prefix("$enum_").unwrap_or(stripped).to_string();
                 let (full_name, mode, _) = self.methods.get(&(base.clone(), method.clone())).cloned()
                     .ok_or_else(|| {
                         let cands = self.methods.keys().filter(|(b, _)| b == &base).map(|(_, m)| m.as_str());
@@ -723,7 +742,7 @@ impl DesugarCtx {
                 if matches!(op.as_str(), "==" | "!=") {
                     if let Some(base) = ta.as_deref().map(Self::strip_ref_box) {
                         if self.methods.get(&(base.to_string(), "eq".into())).is_some()
-                            && !self.is_enum(base)
+                            && (!self.is_enum(base) || self.is_data_enum(base))
                         {
                             let da = self.desugar_expr(*a, env, prelude)?;
                             let db = self.desugar_expr(*b, env, prelude)?;
@@ -2360,9 +2379,18 @@ pub fn desugar(program: &mut Program) -> Result<(), String> {
                 f.tail = Some(Expr::Name(rv));
             }
         } else {
+            let ended_with_loop = matches!(new_stmts.last(), Some(Stmt::While(Expr::Bool(true), _)));
             let root_drops = if terminated { vec![] } else { ctx.emit_drops_from(0) };
             ctx.drop_scopes.pop();
             new_stmts.extend(root_drops);
+            if !terminated && ended_with_loop {
+                if let Some(ref rt) = f.result {
+                    if rt != "()" {
+                        let zd = ctx.zero_default(rt, 0)?;
+                        new_stmts.push(Stmt::Return(Some(zd)));
+                    }
+                }
+            }
         }
         f.statements = new_stmts;
         for (idx, (_, pty)) in f.params.iter_mut().enumerate() {

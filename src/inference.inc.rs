@@ -11,7 +11,7 @@ struct Inference<'a> {
 impl Inference<'_> {
     fn node(&mut self, ty:Option<Type>)->usize {let n=self.parent.len();self.parent.push(n);self.types.push(ty);n}
     fn root(&mut self, mut n:usize)->usize {while self.parent[n]!=n {let p=self.parent[n];self.parent[n]=self.parent[p];n=self.parent[n];}n}
-    fn join(&mut self,a:usize,b:usize)->Result<(),String>{let a=self.root(a);let b=self.root(b);if a!=b {if let (Some(x),Some(y))=(self.types[a],self.types[b]) {if x!=y{return Err("conflicting inferred types".into());}}self.parent[b]=a;self.types[a]=self.types[a].or(self.types[b]);}Ok(())}
+    fn join(&mut self,a:usize,b:usize)->Result<(),String>{let a=self.root(a);let b=self.root(b);if a!=b {if let (Some(x),Some(y))=(self.types[a],self.types[b]) {if x!=y{return Err(format!("conflicting inferred types: {x:?} vs {y:?}"));}}self.parent[b]=a;self.types[a]=self.types[a].or(self.types[b]);}Ok(())}
     fn anchor(&mut self,a:usize,t:Type)->Result<(),String>{let b=self.node(Some(t));self.join(a,b)}
     fn expr(&mut self,e:&Expr)->Result<usize,String>{
         let n=self.node(None);
