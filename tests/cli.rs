@@ -224,11 +224,11 @@ fn automatic_backend_and_host_dispatch() {
     assert!(!run(&["--backend","invalid","backend-info"]).status.success());
     let dir=std::env::temp_dir().join(format!("blitz-host-test-{}",std::process::id()));
     fs::create_dir_all(&dir).unwrap();
-    let src=dir.join("main.rs"); let bin=dir.join("app");
+    let src=dir.join("main.rs"); let bin=dir.join(format!("app{}",std::env::consts::EXE_SUFFIX));
     fs::write(&src,"fn main()->i32{42}").unwrap();
     let s=src.to_str().unwrap(); let b=bin.to_str().unwrap();
     let out=run(&["native-host",s,"-o",b]);
-    if cfg!(all(target_os="linux",target_arch="x86_64")) {
+    if cfg!(all(any(target_os="linux",target_os="windows"),target_arch="x86_64")) {
         assert!(out.status.success(),"{:?}",out);
         assert_eq!(Command::new(&bin).status().unwrap().code(),Some(42));
         assert!(!run(&["native-host",s,"-o",s]).status.success());

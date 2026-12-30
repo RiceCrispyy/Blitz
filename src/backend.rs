@@ -35,7 +35,7 @@ pub fn cargo_allowed() -> bool {
 
 pub fn host_native() -> Option<&'static str> {
     match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("linux", "x86_64") => Some("x86-64"),
+        ("linux", "x86_64") | ("windows", "x86_64") => Some("x86-64"),
         ("linux", "aarch64") => Some("ARM64"),
         _ => None,
     }

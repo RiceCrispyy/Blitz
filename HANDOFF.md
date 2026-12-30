@@ -934,3 +934,70 @@ integration suites, optimized release build/version check, focused nested-loop
 and out-of-domain tests in both modes with rustc comparisons, and
 `git diff --check`. Review artifacts and push to `origin` only after every
 check is zero-failure.
+
+### v0.5.0 Local Verified Checkpoint (2026-12-29 — ready for review)
+Version bumped to `0.5.0` with all local changes left uncommitted for review:
+- Fixed the `be5c17a` loop convergence regression (`tests/loop_ownership.rs`) with a nested RAII-guarded loop universe stack, fail-closed `identity_checked`, and product-lattice bound; added `.note.GNU-stack` to ELF objects and cleared all warnings.
+- Added pure-Rust SHA-256 (`src/cache.rs`), Windows dep-info support (`src/discovery.rs`), and a zero-linker Windows x86-64 PE32+ executable backend (`src/pe.rs`).
+- Added `loop`, `for` ranges, `enum`/`match`, `impl`/methods, temporary borrows `&expr`, `pub`, multi-file `mod`/`use`, and native `print!`/`println!`/`eprint!`/`eprintln!` I/O across Windows PE64, Linux ELF, and ARM64 ELF/VM.
+- Upgraded `src/optimizer.rs` to CFG-aware basic-block folding, algebraic simplification, and fixed-point DCE.
+- Added `src/project.rs` (`blitz new`, `blitz init`, `Blitz.toml`, `--fast`, `blitz bench`) and self-testing `blitz doctor`.
+- Verified 374/374 tests on Linux x86-64 (WSL2) and 156/156 tests on Windows x86-64, release builds on both platforms, and live benchmarks (48x–81x faster compile than `rustc -O`).
+
+### v0.6.0 Local Verified Checkpoint (2026-12-29 — ready for review)
+Version bumped to `0.6.0` with all local changes left uncommitted for review:
+- Added tagged data enums (tuple & struct variants), destructuring `match`, `if let`, `while let`, and expression `else if`.
+- Added `src/mono.rs`: built-in `Option<T>` / `Result<T, E>` prelude, demand-driven monomorphization for generic structs/enums/impls/functions (with inference & turbofish), `trait` declarations + default methods + `impl Trait for Type` + bounded static dispatch, and capturing closures (`[move] |x: T| ...`) with higher-order generic calls.
+- Added first-class `&str`/`&'static str` slices (`.len()`, `.is_empty()`, `.as_ptr()`, `Op::StaticBytes`, `Op::WriteSlice`) and runtime string printing across Windows PE64, Linux ELF, and ARM64 VM.
+- Added C ABI / FFI interop (`extern "C"`, `#[no_mangle]`, `#[link(name = "...")]`, mandatory `unsafe`), ELF64 `SHN_UNDEF` relocations verified bidirectionally with `gcc` on Linux x86-64, and zero-linker Windows PE64 multi-DLL Win64 IAT FFI (`KERNEL32.dll!GetCurrentProcessId` & `MulDiv`).
+- Verified 382/382 tests on Linux x86-64 (WSL2) and 164/164 tests on Windows x86-64 (zero warnings, zero failures), release builds `blitz 0.6.0` on both platforms, and live benchmarks (60.2x–86.2x faster compile than `rustc -O`).
+
+### v0.7.0 Local Verified Checkpoint (2026-12-29 — ready for review)
+Version bumped to `0.7.0` with all local changes left uncommitted for review:
+- Added `type` aliases, `char`/`b'...'` literals, struct field shorthand, `impl Trait` parameters, `&str` `==`/`!=` and `match` on strings, and nested record projection out of `&Record`.
+- Added `Op::Exit` (exit `101`), `assert!`/`assert_eq!`/`assert_ne!`/`panic!`/`todo!`/`unreachable!`, `#[test]` parsing, and zero-linker native `blitz test [FILE.rs | filter]`.
+- Added dynamic heap `Vec<T>`, `vec![...]` / `vec![v; n]`, and owned `String` across Windows PE64, Linux ELF64, and ARM64 VM.
+- Added full `f32`/`f64` C ABI FFI (Linux SysV `xmm0..xmm7` verified bidirectionally with `gcc`; Windows Win64 `xmm0..xmm3` + multi-DLL PE64 verified against `ucrtbase.dll` `sqrt`/`pow`/`fabs`).
+- Added multi-crate local `[dependencies]` path resolution in `Blitz.toml` across `check`/`build`/`run`/`release`/`test`, plus `examples/native/full_demo.rs`.
+- Verified 387/387 tests on Linux x86-64 (WSL2) and 169/169 tests on Windows x86-64 (zero warnings, zero failures), release builds `blitz 0.7.0` on both platforms, native `full_demo.rs` run & `blitz test` in 3.75–6.02 ms, and `showcase.rs` benchmarks (52.7x–88.8x faster compile than `rustc -O`).
+
+### v0.8.0 Local Verified Checkpoint (2026-12-29 — ready for review)
+Version bumped to `0.8.0` with all local changes left uncommitted for review:
+- Added `line:col (byte N)` caret (`^`) source diagnostics, `?` propagation on `Option<T>`/`Result<T, E>`, and `#[derive(Clone, Copy, PartialEq, Eq)]` for structs and unit enums.
+- Added built-in `Drop` trait and automatic LIFO RAII cleanup on scope exit, early return, `break`, `continue`, and loop iterations for user types and built-in `Vec<T>`, `String`, and `HashMap<K, V>`.
+- Added `Vec<T>` indexing (`v[i]`, `v[i] = x`), `for x in &v` / `for x in arr`, `format!("...", args...) -> String`, and built-in generic `HashMap<K, V>` (scalar + FNV-1a `&str` keys, growth/rehash, tombstones, RAII drop).
+- Added zero-linker OS file I/O (`fs::write`, `fs::exists`, `fs::read_to_string`) and CLI args (`env::arg_count`, `env::arg`) on Linux x86-64 (syscalls + `/proc/self/cmdline`) and Windows x86-64 PE64 (`KERNEL32.dll` IAT), plus comprehensive cross-platform tests in `tests/v08_stdlib_raii.rs`.
+- Verified 392/392 tests on Linux x86-64 (WSL2) and 174/174 tests on Windows x86-64 (zero warnings, zero failures), release builds `blitz 0.8.0` on both platforms, native `full_demo.rs` run (6.88–7.75 ms) & `blitz test` (6.03–6.83 ms, 1/1 passed), and `showcase.rs` benchmarks (38.0x–80.6x faster compile than `rustc -O`).
+
+### v0.9.0 Local Verified Checkpoint (2026-12-29 — Tier 2 complete, ready for review)
+Version bumped to `0.9.0` with all local changes left uncommitted for review:
+- Upgraded `src/optimizer.rs` with leaf function inlining (`optimize`), intra-procedural `optimize_procedures` for relocatable objects, copy propagation, constant comparison/branch folding, fallthrough jump elimination, intra-block CSE, and LICM.
+- Added loop-weighted linear-scan register allocation (`r12..r15`) to `compile_wide` in `src/native.rs`, shrinking generated executables (`showcase.rs`: 2,560 B PE64 / 5,344 B ELF64).
+- Added zero-dependency Windows PE/COFF `.obj` and standard `ar` static library `.a`/`.lib` emitters (`src/coff.rs`, `--emit coff|elf-obj|object|archive|lib`), verified live by linking a Blitz `.a` archive into C with `gcc` on Linux x86-64.
+- Added zero-dependency WebAssembly 1.0 (`wasm32`) backend + built-in Wasm decoder/interpreter (`src/wasm.rs`, `blitz wasm`, `blitz vm-wasm`, `--emit wasm`, `blitz doctor` self-test).
+- Added `&dyn Trait` dynamic dispatch across x86-64, ARM64 VM, and Wasm32, `self.field.method()` parsing, and `#[repr(C)]` <=8-byte struct-by-value C ABI FFI (verified bidirectionally with `gcc` on Linux x86-64).
+- Verified 402/402 tests on Linux x86-64 (WSL2) and 184/184 tests on Windows x86-64 (zero warnings, zero failures), release builds `blitz 0.9.0` on both platforms, `blitz doctor`, `blitz wasm`/`vm-wasm`, and `showcase.rs` benchmarks (56.7x–65.9x faster compile than `rustc -O`).
+
+### v1.0.0 Local Verified Checkpoint (2026-12-29 — Tier 3 complete, ready for review)
+Version bumped to `1.0.0` with all local changes left uncommitted for review:
+- Added `#[cfg(...)]` (items & statements, `#[test]` gated on `cfg(test)`), `cfg!(...)`, `env!("...")`, and `include_str!("...")` (with `$OUT_DIR/` support) in `src/frontend.rs`, plus full CFG reachability BFS in `src/optimizer.rs`.
+- Added pure-Rust SemVer resolver, local/remote/git package registry, SHA-256 directory checksums, deterministic `Blitz.lock` with `--locked`/`--offline` tamper detection, and `blitz tree` / `blitz lock` in `src/registry.rs`.
+- Added `[workspace]` topological multi-member orchestration (`-p <pkg>`), `[features]` (`--features`, `--no-default-features`, `--all-features`), native-first `build.rs` execution (`OUT_DIR`, `cargo:rustc-cfg`, `cargo:rustc-env`, `cargo:rerun-if-changed`), and a native incremental SHA-256 build cache (`target/blitz/cache/`) in `src/project.rs`.
+- Added built-in `HashSet<T>`, native `env::var` (`GetEnvironmentVariableA` / `/proc/self/environ`), and native monotonic `Instant::now()` / `.elapsed_ns()` / `.elapsed_ms()` (`GetTickCount64` / `clock_gettime`).
+- Verified 410/410 tests on Linux x86-64 (WSL2) and 192/192 tests on Windows x86-64 (zero warnings, zero failures), release builds `blitz 1.0.0` on both platforms, `blitz doctor` (x86-64 + ARM64 + Wasm32), `full_demo.rs`, `blitz wasm`/`vm-wasm`, and `showcase.rs` benchmarks (51.7x–73.6x faster compile than `rustc -O`).
+
+### v1.1.0 Local Verified Checkpoint (2026-12-30 — all 4 post-v1.0.0 parity waves complete, ready for review)
+Version bumped to `1.1.0` with all local changes left uncommitted for review:
+- **Wave 1**: Added `src/macros.rs` (declarative `macro_rules!` with multi-arm matching, `$x:expr|ident|ty|lit|stmt|block|tt`, `$(...),*`/`+` repetitions), match guards & scalar bindings (`n if cond => ...`), labeled loops (`'outer: loop/while/for`, `break 'outer`, `continue 'outer` with RAII drops), and `#[derive(Default, Debug)]` + `{:?}` formatting.
+- **Wave 2**: Generalized `Vec<T>` to arbitrary structs, tuples, unit enums, and tagged data enums; added chained `.field` access (`pts[0].x`), first-class `&[T]` slices (`as_slice`, `&v[a..b]`, `s[i]`, `for x in s`), and functional `VecIter<T>` pipelines (`iter().filter().map().fold()/.sum()/.collect()/.any()/.all()/.count()` with inferred closure parameters).
+- **Wave 3**: Added WASI (`wasm32-wasip1`) compilation & built-in WASI VM execution (`blitz wasm --wasi`, `blitz vm-wasm`, `--emit wasi`), macOS Mach-O 64-bit relocatable object emitter (`src/macho.rs`, `--emit macho` & `--emit macho-arm64`), and DWARF v4 `.debug_info`/`.debug_abbrev`/`.debug_str`/`.debug_line` emission in Linux ELF64 (`--emit elf-debug` / `-g`, verified live with `readelf` on Linux).
+- **Wave 4**: Added zero-linker native `io::read_line`/`io::read_stdin`, `fs::remove_file`, `fs::create_dir`/`fs::create_dir_all`, and `process::exec`/`Command::new(...).arg(...).status()` across Linux x86-64 syscalls and Windows PE64 `KERNEL32.dll` IAT; native `Cargo.toml` parsing (`blitz --fast build|run|test|check|tree|lock` without `Blitz.toml`); and official crates.io Sparse Registry Index support (`BLITZ_SPARSE_INDEX` + `index.crates.io` NDJSON + yanked filtering + transitive normal deps + tarball SHA-256 `cksum` verification).
+- Verified **417/417 tests** on Linux x86-64 (WSL2) and **199/199 tests** on Windows x86-64 (zero warnings, zero failures), release binaries `blitz 1.1.0` on both platforms, `blitz doctor`, `full_demo.rs`, `test`, and `bench showcase.rs`.
+
+### v1.2.0 Local Verified Checkpoint (2026-12-30 — systems stdlib, atomics, OS threads, TCP, `const fn` & Cargo parity complete, ready for review)
+Version bumped to `1.2.0` with all local changes left uncommitted for review:
+- **Language A**: Range patterns (`0..=9`, `10..20`), struct destructuring in `let` & `match` (plus `mut` match bindings), `FnMut` closures (`move` + non-`move` stack-ref via `$addr_of` + `VecIter::for_each`), and bare function items passed as values (`v.iter().map(double)`, `apply(double, 21)`).
+- **Language B**: 16 rich `String` stdlib methods (`.trim`, `.starts_with`, `.ends_with`, `.contains`, `.find`, `.substr`, `.replace`, `.to_uppercase`, `.to_lowercase`, `.parse_i64`, `.parse_i32`, `.split_count`, `.split_nth`, `.clone`, `.eq`, `.byte_at`), `const fn` compile-time evaluator (`src/module_constants.rs`), trait operator overloading (`Add`/`Sub`/`Mul`/`Div`), and `#[derive(PartialOrd, Ord)]`.
+- **Systems Stdlib, Hardware Atomics, OS Threads & TCP**: Unified `Op::SysCallOp` + `Op::FnAddr`, least-privilege PE64 IAT pruning (`src/pe.rs`), `thread::sleep_ms`, `fs::remove_dir`/`rename`, `env::current_dir`, live pipe `Command::output() -> Output { status, stdout }`, hardware x86-64 `AtomicI64` (`lfence`/`xchg`/`lock xadd`/`lock cmpxchg`), zero-libc OS threads (`thread::spawn` + `JoinHandle::join` via Linux `SYS_clone`+`SYS_futex` and Windows `CreateThread`+`WaitForSingleObject`), and zero-linker TCP sockets (`TcpListener`, `TcpStream`, raw Linux sockets / Windows `WS2_32.dll`).
+- **Cargo Ecosystem Parity**: `blitz add` / `blitz remove`, native `tests/*.rs` integration test auto-discovery in `blitz test`, and `[workspace.dependencies]` inheritance (`dep = { workspace = true }`).
+- Verified **422/422 tests** on Linux x86-64 (WSL2) and **204/204 tests** on Windows x86-64 (zero warnings, zero failures), release binaries `blitz 1.2.0` on both platforms, `blitz doctor`, `full_demo.rs`, `test`, and `bench showcase.rs` (2,560 B PE64 / 5,344 B ELF64).

@@ -1,5 +1,5 @@
 //! Module constant evaluation, before local inference and machine-code lowering.
-use crate::frontend::{Expr,Stmt,Program};
+use crate::frontend::{Expr,Function,Stmt,Program};
 use std::collections::{HashMap,HashSet};
 
 fn bounds(t:&str)->Option<(i128,i128)> {
@@ -12,7 +12,7 @@ fn magnitude(s:&str,t:&str)->Result<i128,String>{
     let (digits,radix)=if let Some(d)=s.strip_prefix("0x"){(d,16)}else if let Some(d)=s.strip_prefix("0o"){(d,8)}else if let Some(d)=s.strip_prefix("0b"){(d,2)}else{(s.as_str(),10)};
     i128::from_str_radix(digits,radix).map_err(|_|"invalid constant integer or mismatched suffix".into())
 }
-struct Evaluator { defs:HashMap<String,(String,Expr)>, values:HashMap<String,Expr>, active:HashSet<String>, static_names:HashSet<String> }
+struct Evaluator { defs:HashMap<String,(String,Expr)>, values:HashMap<String,Expr>, active:HashSet<String>, static_names:HashSet<String>, fns:HashMap<String,Function> }
 impl Evaluator {
     fn get(&mut self,n:&str)->Result<Expr,String>{
         if self.static_names.contains(n){return Err(format!("static storage {n} cannot be used as a constant initializer"));}
@@ -52,12 +52,147 @@ impl Evaluator {
             _=>return Err("unsupported floating constant initializer".into())
         };Ok(v)
     }
+    fn eval_const_expr(&mut self, e: &Expr, t: &str, locals: &HashMap<String, i128>, steps: &mut usize) -> Result<i128, String> {
+        *steps += 1;
+        if *steps > 10_000 { return Err("const fn evaluation step limit exceeded".into()); }
+        match e {
+            Expr::Integer(s) => magnitude(s, t),
+            Expr::Bool(b) => Ok(i128::from(*b)),
+            Expr::Name(n) => {
+                if let Some(&v) = locals.get(n) { return Ok(v); }
+                let val = self.get(n)?;
+                self.integer(&val, t)
+            }
+            Expr::Neg(a) => self.eval_const_expr(a, t, locals, steps)?.checked_neg().ok_or("const fn overflow".into()),
+            Expr::Not(a) => {
+                let v = self.eval_const_expr(a, t, locals, steps)?;
+                Ok(if v == 0 { 1 } else { 0 })
+            }
+            Expr::Cast(a, _) => self.eval_const_expr(a, t, locals, steps),
+            Expr::Binary(op, a, b) => {
+                let x = self.eval_const_expr(a, t, locals, steps)?;
+                let y = self.eval_const_expr(b, t, locals, steps)?;
+                match op {
+                    '+' => x.checked_add(y),
+                    '-' => x.checked_sub(y),
+                    '*' => x.checked_mul(y),
+                    '/' => x.checked_div(y),
+                    '%' => x.checked_rem(y),
+                    '&' => Some(x & y),
+                    '|' => Some(x | y),
+                    '^' => Some(x ^ y),
+                    '<' => u32::try_from(y).ok().and_then(|s| x.checked_shl(s)),
+                    '>' => u32::try_from(y).ok().and_then(|s| x.checked_shr(s)),
+                    _ => return Err("unsupported const fn binary operator".into()),
+                }.ok_or("const fn arithmetic overflow or division by zero".into())
+            }
+            Expr::Compare(op, a, b) => {
+                let x = self.eval_const_expr(a, t, locals, steps)?;
+                let y = self.eval_const_expr(b, t, locals, steps)?;
+                let r = match op.as_str() {
+                    "==" => x == y, "!=" => x != y, "<" => x < y, "<=" => x <= y, ">" => x > y, ">=" => x >= y,
+                    _ => return Err("unsupported const fn comparison".into()),
+                };
+                Ok(i128::from(r))
+            }
+            Expr::Logical(op, a, b) => {
+                let x = self.eval_const_expr(a, t, locals, steps)? != 0;
+                if op == "&&" {
+                    if !x { Ok(0) } else { Ok(i128::from(self.eval_const_expr(b, t, locals, steps)? != 0)) }
+                } else if op == "||" {
+                    if x { Ok(1) } else { Ok(i128::from(self.eval_const_expr(b, t, locals, steps)? != 0)) }
+                } else {
+                    Err("unsupported const fn logical operator".into())
+                }
+            }
+            Expr::If(c, a, b) => {
+                if self.eval_const_expr(c, t, locals, steps)? != 0 {
+                    self.eval_const_expr(a, t, locals, steps)
+                } else {
+                    self.eval_const_expr(b, t, locals, steps)
+                }
+            }
+            Expr::Call(fname, args) => {
+                let mut evaled = Vec::with_capacity(args.len());
+                for a in args { evaled.push(self.eval_const_expr(a, t, locals, steps)?); }
+                self.call_const_fn(fname, &evaled, t, steps)
+            }
+            _ => Err("unsupported expression in const fn evaluation".into()),
+        }
+    }
+    fn eval_const_stmts(&mut self, stmts: &[Stmt], t: &str, locals: &mut HashMap<String, i128>, steps: &mut usize) -> Result<Option<i128>, String> {
+        for st in stmts {
+            *steps += 1;
+            if *steps > 10_000 { return Err("const fn evaluation step limit exceeded".into()); }
+            match st {
+                Stmt::Let(n, _, e) | Stmt::LetMut(n, _, e) => {
+                    let v = self.eval_const_expr(e, t, locals, steps)?;
+                    locals.insert(n.clone(), v);
+                }
+                Stmt::Assign(n, e) => {
+                    let v = self.eval_const_expr(e, t, locals, steps)?;
+                    locals.insert(n.clone(), v);
+                }
+                Stmt::Compound(Expr::Name(n), op, e) => {
+                    let cur = *locals.get(n).ok_or("unknown local in const fn")?;
+                    let rhs = self.eval_const_expr(e, t, locals, steps)?;
+                    let nv = match op {
+                        '+' => cur.checked_add(rhs), '-' => cur.checked_sub(rhs), '*' => cur.checked_mul(rhs),
+                        '/' => cur.checked_div(rhs), '%' => cur.checked_rem(rhs),
+                        '&' => Some(cur & rhs), '|' => Some(cur | rhs), '^' => Some(cur ^ rhs),
+                        _ => None,
+                    }.ok_or("const fn compound arithmetic overflow")?;
+                    locals.insert(n.clone(), nv);
+                }
+                Stmt::If(c, yes, no) => {
+                    let branch = if self.eval_const_expr(c, t, locals, steps)? != 0 { yes } else { no };
+                    if let Some(rv) = self.eval_const_stmts(branch, t, locals, steps)? { return Ok(Some(rv)); }
+                }
+                Stmt::While(c, body) => {
+                    while self.eval_const_expr(c, t, locals, steps)? != 0 {
+                        if let Some(rv) = self.eval_const_stmts(body, t, locals, steps)? { return Ok(Some(rv)); }
+                    }
+                }
+                Stmt::Return(Some(e)) => return Ok(Some(self.eval_const_expr(e, t, locals, steps)?)),
+                Stmt::Expr(e) => { let _ = self.eval_const_expr(e, t, locals, steps)?; }
+                _ => return Err("unsupported statement in const fn evaluation".into()),
+            }
+        }
+        Ok(None)
+    }
+    fn call_const_fn(&mut self, fname: &str, args: &[i128], t: &str, steps: &mut usize) -> Result<i128, String> {
+        let f = self.fns.get(fname).cloned().ok_or_else(|| format!("unknown const fn '{fname}'"))?;
+        if f.params.len() != args.len() {
+            return Err(format!("const fn '{fname}' expects {} argument(s), got {}", f.params.len(), args.len()));
+        }
+        let mut locals = HashMap::new();
+        for ((pn, _), &val) in f.params.iter().zip(args.iter()) {
+            locals.insert(pn.clone(), val);
+        }
+        if let Some(rv) = self.eval_const_stmts(&f.statements, t, &mut locals, steps)? {
+            return Ok(rv);
+        }
+        if let Some(ref tail) = f.tail {
+            return self.eval_const_expr(tail, t, &locals, steps);
+        }
+        Err(format!("const fn '{fname}' did not return a value"))
+    }
     fn integer(&mut self,e:&Expr,t:&str)->Result<i128,String>{
         let v=match e {
             Expr::Integer(s)=>magnitude(s,t)?,
             Expr::Name(n)=>{if self.defs.get(n).map(|d|d.0.as_str())!=Some(t){return Err("constant type mismatch".into());}let e=self.get(n)?;return self.integer(&e,t);},
             Expr::Neg(a)=>{if bounds(t).is_none_or(|(lo,_)|lo==0){return Err("unsigned constant negation".into());}let v=if let Expr::Integer(s)=a.as_ref(){magnitude(s,t)?}else{self.integer(a,t)?};v.checked_neg().ok_or("constant overflow")?},
             Expr::Binary(op,a,b)=>{let a=self.integer(a,t)?;let b=self.integer(b,t)?;match op {'+'=>a.checked_add(b),'-'=>a.checked_sub(b),'*'=>a.checked_mul(b),'/'=>a.checked_div(b),'%'=>{if b== -1 && a==bounds(t).unwrap().0{return Err("constant remainder overflow".into());}a.checked_rem(b)},'&'=>Some(a&b),'|'=>Some(a|b),'^'=>Some(a^b),_=>return Err("unsupported constant operator".into())}.ok_or("constant arithmetic overflow or division by zero")?},
+            Expr::Call(fname, args) => {
+                let mut evaled = Vec::with_capacity(args.len());
+                for a in args { evaled.push(self.integer(a, t)?); }
+                let mut steps = 0usize;
+                self.call_const_fn(fname, &evaled, t, &mut steps)?
+            }
+            Expr::If(..) => {
+                let mut steps = 0usize;
+                self.eval_const_expr(e, t, &HashMap::new(), &mut steps)?
+            }
             _=>return Err("unsupported integer constant initializer".into())
         };checked(v,t)
     }
@@ -67,7 +202,7 @@ fn expr(e:&mut Expr,values:&HashMap<String,Expr>,locals:&HashSet<String>){use Ex
     Name(n) if !locals.contains(n)=>{if let Some(v)=values.get(n){*e=v.clone();}},
     Binary(_,a,b)|Logical(_,a,b)|Compare(_,a,b)=>{expr(a,values,locals);expr(b,values,locals);},If(a,b,c)=>{expr(a,values,locals);expr(b,values,locals);expr(c,values,locals);},Neg(a)|Not(a)|Cast(a,_)|Repeat(a,_)=>expr(a,values,locals),Array(v)|Call(_,v)|Index(_,v)=>{for a in v{expr(a,values,locals);}},Record(_,v)=>{for (_,a) in v{expr(a,values,locals);}},_=>{}}}
 fn block(stmts:&mut [Stmt],values:&HashMap<String,Expr>,locals:&mut HashSet<String>){use Stmt::*;for s in stmts{match s{
-    Let(n,_,e)|LetMut(n,_,e)=>{expr(e,values,locals);locals.insert(n.clone());},Assign(_,e)|DerefAssign(_,e)|FieldAssign(_,_,e)|Expr(e)|Return(Some(e))=>expr(e,values,locals),Compound(_,_,b)=>expr(b,values,locals),IndexAssign(_,v,e)=>{for a in v{expr(a,values,locals);}expr(e,values,locals);},While(e,v)=>{expr(e,values,locals);block(v,values,&mut locals.clone());},If(e,a,b)=>{expr(e,values,locals);block(a,values,&mut locals.clone());block(b,values,&mut locals.clone());},_=>{}}}}
+    Let(n,_,e)|LetMut(n,_,e)=>{expr(e,values,locals);locals.insert(n.clone());},Assign(_,e)|DerefAssign(_,e)|FieldAssign(_,_,e)|Expr(e)|Return(Some(e))=>expr(e,values,locals),Compound(_,_,b)=>expr(b,values,locals),IndexAssign(_,v,e)=>{for a in v{expr(a,values,locals);}expr(e,values,locals);},While(e,v)=>{expr(e,values,locals);block(v,values,&mut locals.clone());},If(e,a,b)=>{expr(e,values,locals);block(a,values,&mut locals.clone());block(b,values,&mut locals.clone());},Print{args,..}=>{for a in args{expr(a,values,locals);}},_=>{}}}}
 // Serialize constant aggregate initializers in the same eight-byte-per-element
 // order used by Blitz's aggregate calling convention. Nested arrays are row-major.
 fn static_words(ev:&mut Evaluator,e:&Expr,t:&str,records:&HashMap<String,Vec<(String,String)>>)->Result<Vec<u64>,String>{
@@ -103,7 +238,8 @@ fn static_words(ev:&mut Evaluator,e:&Expr,t:&str,records:&HashMap<String,Vec<(St
 #[derive(Clone,Debug)]
 pub struct StaticData { pub ty:String, pub words:Vec<u64>, pub align:usize }
 pub fn expand(p:&mut Program)->Result<HashMap<String,StaticData>,String>{
-    let mut ev=Evaluator{defs:HashMap::new(),values:HashMap::new(),active:HashSet::new(),static_names:p.statics.iter().cloned().collect()};
+    let fns_map: HashMap<String, Function> = p.functions.iter().map(|f| (f.name.clone(), f.clone())).collect();
+    let mut ev=Evaluator{defs:HashMap::new(),values:HashMap::new(),active:HashSet::new(),static_names:p.statics.iter().cloned().collect(),fns:fns_map};
     for (n,t,e) in &p.constants{if p.functions.iter().any(|f|f.name==*n)||ev.defs.insert(n.clone(),(t.clone(),e.clone())).is_some(){return Err(format!("duplicate module value {n}"));}}
     // Static objects must remain addressable storage, not be substituted with constants.
     // Evaluate only ordinary constants for expression substitution.

@@ -31,15 +31,30 @@ impl Inference<'_> {
             Expr::Call(s,args) if s.starts_with("$deref_call$")=>{let callee=s.trim_start_matches("$deref_call$");let sig=self.signatures.get(callee).cloned();for (i,v) in args.iter().enumerate(){let a=self.expr(v)?;if let Some(t)=sig.as_ref().and_then(|s|s.0.get(i)){self.anchor(a,*t)?;}}if let Some((_,t))=sig{self.anchor(n,t)?;}},
             Expr::Call(s,args) if s=="$box_new"=>{if args.len()!=1{return Err("Box::new expects one value".into());}let a=self.expr(&args[0])?;self.join(n,a)?;},
             Expr::Call(s,args) if s.starts_with("$heap$")=>{let (params,result)=heap_signature(s).ok_or("unknown heap intrinsic")?;if args.len()!=params.len(){return Err("heap intrinsic argument count mismatch".into());}for (v,t) in args.iter().zip(params){let a=self.expr(v)?;self.anchor(a,*t)?;}self.anchor(n,result)?;},
+            Expr::Call(s,args) if s=="$static_bytes"=>{self.anchor(n,Type::Usize)?;},
+            Expr::Call(s,args) if s=="$addr_of"=>{for v in args{let _=self.expr(v)?;}self.anchor(n,Type::Usize)?;},
+            Expr::Call(s,args) if s=="$blitz_exit"=>{if let Some(v)=args.first(){let a=self.expr(v)?;self.anchor(a,Type::I32)?;}self.anchor(n,Type::Unit)?;},
+            Expr::Call(s,args) if s=="$os_file_write"=>{for v in args{let a=self.expr(v)?;self.anchor(a,Type::Usize)?;}self.anchor(n,Type::Bool)?;},
+            Expr::Call(s,args) if s=="$os_file_read"=>{for v in args{let a=self.expr(v)?;self.anchor(a,Type::Usize)?;}self.anchor(n,Type::Isize)?;},
+            Expr::Call(s,args) if s=="$os_get_cmdline"=>{for v in args{let a=self.expr(v)?;self.anchor(a,Type::Usize)?;}self.anchor(n,Type::Usize)?;},
+            Expr::Call(s,_) if s=="$os_clock_ns"=>{self.anchor(n,Type::U64)?;},
+            Expr::Call(s,args) if s=="$os_get_env"=>{for v in args{let a=self.expr(v)?;self.anchor(a,Type::Usize)?;}self.anchor(n,Type::Isize)?;},
+            Expr::Call(s,args) if s=="$os_stdin_read"=>{for v in args{let a=self.expr(v)?;self.anchor(a,Type::Usize)?;}self.anchor(n,Type::Isize)?;},
+            Expr::Call(s,args) if s=="$os_fs_remove" || s=="$os_fs_mkdir"=>{for v in args{let a=self.expr(v)?;self.anchor(a,Type::Usize)?;}self.anchor(n,Type::Bool)?;},
+            Expr::Call(s,args) if s=="$os_exec_cmd"=>{for v in args{let a=self.expr(v)?;self.anchor(a,Type::Usize)?;}self.anchor(n,Type::I32)?;},
+            Expr::Call(s,args) if s=="$os_sys_op"=>{for (i,v) in args.iter().enumerate(){let a=self.expr(v)?;self.anchor(a,if i==0{Type::I32}else{Type::Usize})?;}self.anchor(n,Type::I64)?;},
+            Expr::Call(s,_) if s=="$os_fn_addr"=>{self.anchor(n,Type::Usize)?;},
+            Expr::Call(s,args) if s=="$str_slice"=>{for v in args{let a=self.expr(v)?;self.anchor(a,Type::Usize)?;}}
             Expr::Call(s,args) if s.starts_with("$pointer_")=>{let a=self.expr(&args[0])?;self.join(n,a)?;let b=self.expr(&args[1])?;self.anchor(b,if s=="$pointer_offset"{Type::Isize}else{Type::Usize})?;},
             Expr::Call(s,args)=>{let sig=self.signatures.get(s).cloned();for (i,v) in args.iter().enumerate(){let a=self.expr(v)?;if let Some(t)=sig.as_ref().and_then(|s|s.0.get(i)){self.anchor(a,*t)?;}}if let Some((_,t))=sig{self.anchor(n,t)?;}},
             Expr::Record(s,fields)=>{for (f,v) in fields{let a=self.expr(v)?;if let Some(t)=self.records.get(s).and_then(|r|r.get(f)){self.anchor(a,*t)?;}}},
             Expr::Repeat(v,_)=>{let a=self.expr(v)?;self.join(n,a)?;},
             Expr::Array(items)=>{for v in items{let a=self.expr(v)?;self.join(n,a)?;}},
             Expr::Index(name,i)=>{for v in i {let idx=self.expr(v)?;self.indices.push(idx); }if let Some(&a)=self.arrays.get(name){self.join(n,a)?;}}, Expr::Field(name,f)=>{if let Some(t)=self.structs.get(name).and_then(|s|self.records.get(s)).and_then(|r|r.get(f)).copied(){self.anchor(n,t)?;}},
+            Expr::StringLit(_)|Expr::Path(..)|Expr::Match(..)|Expr::Block(..)|Expr::MethodCall(..)|Expr::BorrowTemp(..)|Expr::Closure{..}|Expr::Try(..)|Expr::Format(..)=>{},
         } Ok(n)
     }
-    fn record_kind(&self,e:&Expr)->Option<String>{match e{Expr::Name(n)|Expr::Borrow(n,_)=>self.structs.get(n.strip_prefix("$box_deref$").unwrap_or(n)).cloned(),Expr::Record(r,..)=>Some(r.clone()),Expr::Call(n,a) if n=="$box_new"&&a.len()==1=>self.record_kind(&a[0]),Expr::Call(n,_)=>self.record_returns.get(n).cloned(),_=>None}}
+    fn record_kind(&self,e:&Expr)->Option<String>{match e{Expr::Name(n)|Expr::Borrow(n,_)=>self.structs.get(n.strip_prefix("$box_deref$").unwrap_or(n)).cloned(),Expr::Record(r,..)=>Some(r.clone()),Expr::If(_,a,_)=>self.record_kind(a),Expr::Call(n,a) if n=="$box_new"&&a.len()==1=>self.record_kind(&a[0]),Expr::Call(n,_)=>self.record_returns.get(n).cloned(),_=>None}}
     fn rank(&self,e:&Expr)->usize{match e{Expr::Call(n,a) if n=="$box_new"&&a.len()==1=>self.rank(&a[0]),Expr::Call(n,_)=>self.return_shapes.get(n).map_or(0,Vec::len),Expr::Name(n)|Expr::Borrow(n,_)=>self.shapes.get(n.strip_prefix("$box_deref$").unwrap_or(n)).copied().unwrap_or(0),Expr::Index(n,i)=>self.shapes.get(n).copied().unwrap_or(0).saturating_sub(i.len()),Expr::Array(v)=>1+v.first().map(|e|self.rank(e)).unwrap_or(0),Expr::Repeat(v,_)=>1+self.rank(v),_=>0}}
     fn block(&mut self,stmts:&[Stmt])->Result<(),String>{let saved=self.bindings.clone();let arrays=self.arrays.clone();let shapes=self.shapes.clone();let structs=self.structs.clone();for s in stmts{match s{
         Stmt::Let(name,t,e)|Stmt::LetMut(name,t,e)=>{let a=self.expr(e)?;let rank=self.rank(e).max(t.as_deref().and_then(|t|t.strip_prefix("&'static [")).map(|t|format!("[{t}")).and_then(|t|array_annotation(&t).ok()).map(|(_,shape)|shape.len()).unwrap_or(0));let record=t.as_deref().and_then(|t|t.strip_prefix("&'static ")).filter(|t|self.records.contains_key(*t)).map(str::to_owned).or_else(||self.record_kind(e));self.shapes.remove(name);self.bindings.remove(name);self.arrays.remove(name);self.structs.remove(name);match e {_ if record.is_some()=>{self.structs.insert(name.clone(),record.unwrap());},_ if rank>0=>{if let Some(t)=t{let (element,_)=array_annotation(t.strip_prefix("Box<").and_then(|v|v.strip_suffix('>')).or_else(||t.strip_prefix("&'static ")).or_else(||t.strip_prefix("&mut ")).or_else(||t.strip_prefix('&')).unwrap_or(t))?;self.anchor(a,element)?;}self.arrays.insert(name.clone(),a);self.shapes.insert(name.clone(),rank);self.declarations.insert(e as *const Expr as usize,a);},Expr::Record(r,..)=>{self.structs.insert(name.clone(),r.clone());},_=>{if let Some(t)=t{let t=t.strip_prefix("Box<").and_then(|v|v.strip_suffix('>')).unwrap_or(t);self.anchor(a,Type::parse(if matches!(e,Expr::Borrow(..)|Expr::Call(..))||t.starts_with("&'static "){t.strip_prefix("&'static ").or_else(||t.strip_prefix("&mut ")).or_else(||t.strip_prefix('&')).or_else(||t.strip_prefix("*mut ")).or_else(||t.strip_prefix("*const ")).unwrap_or(t)}else{t})?)?;}self.bindings.insert(name.clone(),a);self.declarations.insert(e as *const Expr as usize,a);}}},
@@ -49,7 +64,9 @@ impl Inference<'_> {
         Stmt::If(c,a,b)=>{let c=self.expr(c)?;self.anchor(c,Type::Bool)?;self.block(a)?;self.block(b)?;},
         Stmt::While(c,b)=>{let c=self.expr(c)?;self.anchor(c,Type::Bool)?;self.block(b)?;},
         Stmt::Expr(e)=>{self.expr(e)?;}, Stmt::FieldAssign(name,f,e)=>{let a=self.expr(e)?;if let Some(t)=self.structs.get(name).and_then(|s|self.records.get(s)).and_then(|r|r.get(f)).copied(){self.anchor(a,t)?;}},
-        Stmt::IndexAssign(name,i,e)=>{for v in i {let idx=self.expr(v)?;self.indices.push(idx); }let a=self.expr(e)?;if let Some(&b)=self.arrays.get(name){self.join(a,b)?;}},_=>{}
+        Stmt::IndexAssign(name,i,e)=>{for v in i {let idx=self.expr(v)?;self.indices.push(idx); }let a=self.expr(e)?;if let Some(&b)=self.arrays.get(name){self.join(a,b)?;}},
+        Stmt::Print{args,..}=>{for a in args { if !matches!(a,Expr::StringLit(_)) { self.expr(a)?; } }},
+        _=>{}
     }}self.bindings=saved;self.arrays=arrays;self.shapes=shapes;self.structs=structs;Ok(())}
 }
 fn infer_locals(f:&Function,signatures:&HashMap<String,(Vec<Type>,Type)>,records:&HashMap<String,HashMap<String,Type>>,return_shapes:&HashMap<String,Vec<usize>>,record_returns:&HashMap<String,String>)->Result<HashMap<usize,Type>,String>{

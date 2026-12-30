@@ -20,7 +20,7 @@ fn index_literal(text: &str) -> Result<usize,String> {
     usize::try_from(integer_magnitude(text.strip_suffix("usize").unwrap_or(text))?).map_err(|_|"array index exceeds host range".into())
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Type { I8, U8, I16, U16, I32, I64, Isize, U32, U64, Usize, F32, F64, Bool, Unit }
 impl Type {
     fn parse(s: &str) -> Result<Self, String> {
@@ -34,6 +34,7 @@ pub enum Op {
     HeapStore {pointer:usize,value:usize,ty:Type},
     Address {id:usize, base:usize},
     StaticAddress {id:usize, words:Vec<u64>, align:usize},
+    StaticBytes {id:usize, bytes:Vec<u8>},
     IndirectLoad {id:usize,pointer:usize,ty:Type},
     ReturnStore {pointer:usize, offset:usize, value:usize},
     Cast {id:usize,value:usize,from:Type,to:Type,raw:bool},
@@ -51,17 +52,41 @@ pub enum Op {
     UnaryNeg { id: usize, value: usize },
     Binary { id: usize, operator: char, lhs: usize, rhs: usize },
     Call { id: Option<usize>, name: String, args: Vec<usize> },
+    WriteBytes { fd: u8, bytes: Vec<u8> },
+    WriteSlice { fd: u8, ptr: usize, len: usize },
+    WriteInt { fd: u8, value: usize, signed: bool },
+    FileWrite { id: usize, path_ptr: usize, path_len: usize, data_ptr: usize, data_len: usize },
+    FileRead { id: usize, path_ptr: usize, path_len: usize, buf_ptr: usize, buf_cap: usize },
+    GetCmdLine { id: usize, buf_ptr: usize, buf_cap: usize },
+    ClockNs { id: usize },
+    GetEnv { id: usize, key_ptr: usize, key_len: usize, buf_ptr: usize, buf_cap: usize },
+    StdinRead { id: usize, buf_ptr: usize, buf_cap: usize },
+    FsRemove { id: usize, path_ptr: usize, path_len: usize },
+    FsMkdir { id: usize, path_ptr: usize, path_len: usize },
+    ExecCmd { id: usize, cmd_ptr: usize, cmd_len: usize },
+    SysCallOp { id: usize, kind: u8, a: usize, b: usize, c: usize, d: usize },
+    FnAddr { id: usize, name: String },
+    Exit { code: usize },
     Return { value: Option<usize> },
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Procedure {
     pub name: String,
+    pub source_line: u32,
     pub params: Vec<Type>,
     pub result: Type,
     pub operations: Vec<Op>,
+    pub is_extern_c: bool,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Module { pub procedures: Vec<Procedure> }
+pub struct ExternDecl {
+    pub name: String,
+    pub params: Vec<Type>,
+    pub result: Type,
+    pub link_lib: Option<String>,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Module { pub procedures: Vec<Procedure>, pub externs: Vec<ExternDecl> }
 
 #[derive(Clone)]
 enum Aggregate { Record(HashMap<String,(usize,Type)>,bool,String), Array(Vec<(usize,Type)>,bool,Vec<usize>) }
@@ -298,7 +323,7 @@ fn visit_heap_allocation_sites(stmts:&[Stmt],tail:Option<&Expr>,visit:&mut impl 
             Expr::Repeat(value,_)|Expr::Cast(value,_)|Expr::Neg(value)|Expr::Not(value)=>expr(value,visit),
             Expr::Logical(_,a,b)|Expr::Compare(_,a,b)|Expr::Binary(_,a,b)=>{expr(a,visit);expr(b,visit)},
             Expr::If(condition,yes,no)=>{expr(condition,visit);expr(yes,visit);expr(no,visit)},
-            Expr::Borrow(..)|Expr::Deref(..)|Expr::Field(..)|Expr::Bool(..)|Expr::Integer(..)|Expr::Name(..)=>{},
+            Expr::Borrow(..)|Expr::BorrowTemp(..)|Expr::Deref(..)|Expr::Field(..)|Expr::Bool(..)|Expr::Integer(..)|Expr::Name(..)|Expr::StringLit(..)|Expr::Path(..)|Expr::Match(..)|Expr::Block(..)|Expr::MethodCall(..)|Expr::Closure{..}|Expr::Try(..)|Expr::Format(..)=>{},
         }
     }
     fn statements(stmts:&[Stmt],visit:&mut impl FnMut(&Expr)) {
@@ -310,7 +335,8 @@ fn visit_heap_allocation_sites(stmts:&[Stmt],tail:Option<&Expr>,visit:&mut impl 
                 Stmt::Return(Some(value))=>expr(value,visit),
                 Stmt::While(condition,body)=>{expr(condition,visit);statements(body,visit)},
                 Stmt::If(condition,yes,no)=>{expr(condition,visit);statements(yes,visit);statements(no,visit)},
-                Stmt::Return(None)|Stmt::Continue|Stmt::Break=>{},
+                Stmt::Print{args,..}=>{for a in args{expr(a,visit);}},
+                Stmt::Match(..)|Stmt::ForIn(..)|Stmt::LabeledWhile(..)|Stmt::BreakLabel(_)|Stmt::ContinueLabel(_)|Stmt::Return(None)|Stmt::Continue|Stmt::Break=>{},
             }
         }
     }
@@ -352,7 +378,7 @@ fn visit_call_argument_sites(stmts:&[Stmt], tail:Option<&Expr>, visit:&mut impl 
             Expr::Repeat(e,_)|Expr::Cast(e,_)|Expr::Neg(e)|Expr::Not(e)=>expression(e,visit),
             Expr::Binary(_,a,b)|Expr::Compare(_,a,b)|Expr::Logical(_,a,b)=>{expression(a,visit);expression(b,visit);},
             Expr::If(c,a,b)=>{expression(c,visit);expression(a,visit);expression(b,visit);},
-            Expr::Bool(_)|Expr::Integer(_)|Expr::Name(_)|Expr::Deref(_)|Expr::Borrow(..)|Expr::Field(..)=>{},
+            Expr::Bool(_)|Expr::Integer(_)|Expr::Name(_)|Expr::Deref(_)|Expr::Borrow(..)|Expr::BorrowTemp(..)|Expr::Field(..)|Expr::StringLit(..)|Expr::Path(..)|Expr::Match(..)|Expr::Block(..)|Expr::MethodCall(..)|Expr::Closure{..}|Expr::Try(..)|Expr::Format(..)=>{},
         }
     }
     fn statements(stmts:&[Stmt],visit:&mut impl FnMut(&str,usize,&Expr)){
@@ -364,7 +390,8 @@ fn visit_call_argument_sites(stmts:&[Stmt], tail:Option<&Expr>, visit:&mut impl 
                 Stmt::Return(Some(e))=>expression(e,visit),
                 Stmt::While(condition,body)=>{expression(condition,visit);statements(body,visit);},
                 Stmt::If(condition,yes,no)=>{expression(condition,visit);statements(yes,visit);statements(no,visit);},
-                Stmt::Return(None)|Stmt::Break|Stmt::Continue=>{},
+                Stmt::Print{args,..}=>{for a in args{expression(a,visit);}},
+                Stmt::Match(..)|Stmt::ForIn(..)|Stmt::LabeledWhile(..)|Stmt::BreakLabel(_)|Stmt::ContinueLabel(_)|Stmt::Return(None)|Stmt::Break|Stmt::Continue=>{},
             }
         }
     }
@@ -586,7 +613,7 @@ fn loan_expr(e:&Expr,live:&mut HashSet<String>){match e{
     Expr::Repeat(e,_)|Expr::Cast(e,_)|Expr::Neg(e)|Expr::Not(e)=>loan_expr(e,live),
     Expr::Binary(_,a,b)|Expr::Compare(_,a,b)|Expr::Logical(_,a,b)=>{loan_expr(a,live);loan_expr(b,live);},
     Expr::If(c,a,b)=>{loan_expr(c,live);loan_expr(a,live);loan_expr(b,live);},
-    Expr::Integer(_)|Expr::Bool(_)=>{},
+    Expr::Integer(_)|Expr::Bool(_)|Expr::StringLit(_)|Expr::Path(..)|Expr::Match(..)|Expr::Block(..)|Expr::MethodCall(..)|Expr::BorrowTemp(..)|Expr::Closure{..}|Expr::Try(..)|Expr::Format(..)=>{},
 }}
 // Record the bindings read on each reachable branch, and whether any path
 // reaches the enclosing continuation. Reads in terminating branches must not
@@ -848,7 +875,8 @@ fn loan_stmt(s:&Stmt,live:&mut HashSet<String>){match s{
     },
     Stmt::While(c,b)=>{loan_expr(c,live);live.extend(loan_loop_backedge_reads(b));},
     Stmt::Return(Some(e))|Stmt::Expr(e)=>loan_expr(e,live),
-    Stmt::Return(None)|Stmt::Break|Stmt::Continue=>{},
+    Stmt::Print{args,..}=>{for a in args{loan_expr(a,live);}},
+    Stmt::Match(..)|Stmt::ForIn(..)|Stmt::LabeledWhile(..)|Stmt::BreakLabel(_)|Stmt::ContinueLabel(_)|Stmt::Return(None)|Stmt::Break|Stmt::Continue=>{},
 }}
 // Synthetic reference keys are owned by a source-level reference binding.
 // They must not act as independent liveness roots across a conditional join.
@@ -1125,41 +1153,77 @@ fn write_loan_alternative(
 #[derive(Clone, Default)]
 struct JoinLoanIdentities(
     std::rc::Rc<std::cell::RefCell<std::collections::BTreeMap<LoanFact,usize>>>,
-    std::rc::Rc<std::cell::RefCell<Option<LoopProvenanceUniverse>>>,
+    std::rc::Rc<std::cell::RefCell<Vec<LoopProvenanceUniverse>>>,
 );
+struct LoopUniverseGuard(JoinLoanIdentities);
+impl Drop for LoopUniverseGuard {
+    fn drop(&mut self) { self.0.end_loop_universe(); }
+}
 impl JoinLoanIdentities {
-    fn begin_loop_universe(&self) {
+    fn begin_loop_universe(&self) -> LoopUniverseGuard {
         let facts=self.0.borrow().keys().cloned().collect();
-        *self.1.borrow_mut()=Some(LoopProvenanceUniverse{facts,frozen:false,violation:false,convergence_bound:None});
+        self.1.borrow_mut().push(LoopProvenanceUniverse{facts,frozen:false,violation:false,convergence_bound:None});
+        LoopUniverseGuard(self.clone())
     }
+    fn end_loop_universe(&self) {
+        self.1.borrow_mut().pop();
+    }
+    #[cfg(test)]
     fn freeze_loop_universe(&self) {
-        if let Some(universe)=self.1.borrow_mut().as_mut() {
+        self.freeze_loop_universe_for(1,0);
+    }
+    fn freeze_loop_universe_for(&self, ref_count:usize, box_count:usize) {
+        if let Some(universe)=self.1.borrow_mut().last_mut() {
             universe.frozen=true;
-            // Once discovery has completed, the canonical fact set is finite.
-            // The extra pass accounts for the initial discovery pass itself.
-            universe.convergence_bound=Some(universe.facts.len().saturating_add(1));
+            // Once pass-0 discovery has completed, the combined
+            // (ProvenanceFacts x OwnershipState) lattice has finite height:
+            // at most |U| additions per carried mutable reference plus at most
+            // 3 status transitions per Box owner, plus 1 confirming pass.
+            let provenance_steps=universe.facts.len().saturating_mul(ref_count.max(1));
+            let ownership_steps=box_count.saturating_mul(3);
+            universe.convergence_bound=Some(provenance_steps.saturating_add(ownership_steps).saturating_add(1));
         }
     }
     fn loop_convergence_bound(&self)->Option<usize> {
-        self.1.borrow().as_ref().and_then(|u|u.convergence_bound)
+        self.1.borrow().last().and_then(|u|u.convergence_bound)
     }
     fn loop_universe_violation(&self)->bool {
-        self.1.borrow().as_ref().is_some_and(|u|u.violation)
+        self.1.borrow().iter().any(|u|u.violation)
     }
-    fn identity(&self, fact:LoanFact)->usize {
-        if let Some(universe)=self.1.borrow_mut().as_mut() {
-            if universe.frozen && !universe.facts.contains(&fact) { universe.violation=true; }
-            universe.facts.insert(fact.clone());
+    fn identity_checked(&self, fact:LoanFact)->Result<usize,String> {
+        {
+            let mut universes=self.1.borrow_mut();
+            for universe in universes.iter_mut() {
+                if universe.frozen && !universe.facts.contains(&fact) {
+                    universe.violation=true;
+                    return Err(format!("loop provenance fact {fact:?} escaped frozen universe of size {}",universe.facts.len()));
+                }
+            }
+            for universe in universes.iter_mut() {
+                if !universe.frozen {
+                    universe.facts.insert(fact.clone());
+                }
+            }
         }
         let mut facts=self.0.borrow_mut();
         let next=facts.len();
-        *facts.entry(fact).or_insert(next)
+        Ok(*facts.entry(fact).or_insert(next))
+    }
+    #[cfg(test)]
+    fn identity(&self, fact:LoanFact)->usize {
+        match self.identity_checked(fact.clone()) {
+            Ok(id)=>id,
+            Err(_)=>{
+                let mut facts=self.0.borrow_mut();
+                let next=facts.len();
+                *facts.entry(fact).or_insert(next)
+            }
+        }
     }
 }
 
-/// Loop-local guard for replay-created provenance identities. The first pass
-/// is the bounded discovery pass; later passes are not allowed to enlarge its
-/// domain. This is an intermediate gate, not yet the final `|U| + 1` proof.
+/// Loop-local guard for replay-created provenance identities. Stacked for nested
+/// loops so an inner loop cannot clear or escape an enclosing frozen universe.
 #[derive(Clone, Default)]
 struct LoopProvenanceUniverse {
     facts:BTreeSet<LoanFact>,
@@ -1196,7 +1260,7 @@ fn retain_join_alternatives(
     offsets.retain(|key,_|!key.starts_with(&aggregate_prefix)
         && !key.starts_with(&region_prefix));
     for (origin,parent,offset) in origins.into_iter().collect::<BTreeSet<_>>() {
-        let identity=identities.identity((origin,parent.clone(),offset));
+        let identity=identities.identity_checked((origin,parent.clone(),offset))?;
         let alternative=format!("{aggregate_prefix}{identity}");
         let region=format!("{region_prefix}{identity}");
         write_loan_alternative(alternative,region,slot,ty,writable,origin,parent,offset,refs,parents,offsets);
@@ -1828,7 +1892,23 @@ impl Lowerer<'_> {
     }
     fn deref_binding(&self,n:&str)->Option<&(usize,Type,bool,usize)>{if let Some(n)=n.strip_prefix("$unsafe$"){self.references.get(&format!("$raw${n}")).or_else(||self.references.get(n))}else{self.references.get(n)}}
     fn check_borrow_access(&self,slot:usize,write:bool)->Result<(),String>{if self.references.values().any(|r|r.3==slot&&(write||r.2)){Err("conflicting access to borrowed storage".into())}else{Ok(())}}
-    fn is_record(&self,e:&Expr)->bool {match e {Expr::Record(..)=>true,Expr::Name(n)=>matches!(self.aggregates.get(n),Some(Aggregate::Record(..))),Expr::Call(n,_)=>self.record_returns.contains_key(n),_=>false}}
+    fn is_record(&self,e:&Expr)->bool {match e {
+        Expr::Record(..)=>true,
+        Expr::Name(n)=>matches!(self.aggregates.get(n),Some(Aggregate::Record(..))),
+        Expr::Call(n,_)=>self.record_returns.contains_key(n),
+        Expr::If(_,a,b)=>self.is_record(a)&&self.is_record(b),
+        Expr::Field(n,path)=>{
+            let Some(Aggregate::Record(_,_,root))=self.aggregates.get(n).or_else(||self.aggregate_refs.get(n)) else { return false; };
+            let mut cur=root.as_str();
+            for comp in path.split('.') {
+                let Some(next)=self.record_declarations.get(cur).and_then(|f|f.get(comp)) else { return false; };
+                if !self.record_declarations.contains_key(next) { return false; }
+                cur=next.as_str();
+            }
+            true
+        }
+        _=>false
+    }}
     // Expand nested record literals to the scalar-leaf representation used by the IR.
     // The parent record's declared nested type is checked before copying any slots;
     // sharing a leaf shape alone does not make two record types interchangeable.
@@ -1845,7 +1925,7 @@ impl Lowerer<'_> {
                     Expr::Record(actual,values) if actual==annotation => {
                         self.record_literal_leaves(actual,values,&format!("{path}."),declared,out)?;
                     }
-                    Expr::Name(_) | Expr::Call(..) => {
+                    Expr::Name(_) | Expr::Call(..) | Expr::Field(..) => {
                         let (actual,values)=self.record_snapshot(expr)?;
                         if &actual!=annotation{return Err("nested struct field type mismatch".into());}
                         for (leaf,value) in values {if out.insert(format!("{path}.{leaf}"),value).is_some(){return Err("duplicate nested leaf".into());}}
@@ -1866,19 +1946,56 @@ impl Lowerer<'_> {
         let (record,values)=match e {
             Expr::Name(n)=>match self.aggregates.get(n){Some(Aggregate::Record(v,_,r))=>(r.clone(),v.clone()),_=>return Err("expected struct value".into())},
             Expr::Field(n,path)=>{
-                let Aggregate::Record(fields,_,root)=self.aggregates.get(n).ok_or("expected record projection")? else{return Err("expected record projection".into())};
-                let mut record=root.clone();
+                let (fields,root,is_ref)=if let Some(Aggregate::Record(f,_,r))=self.aggregates.get(n) {
+                    (f.clone(),r.clone(),false)
+                } else if let Some(Aggregate::Record(f,_,r))=self.aggregate_refs.get(n) {
+                    self.check_reference_access(n,false)?;
+                    (f.clone(),r.clone(),true)
+                } else {
+                    return Err("expected record projection".into());
+                };
+                let mut record=root;
                 for component in path.split('.') {
                     let next=self.record_declarations.get(&record).and_then(|fields|fields.get(component)).ok_or("unknown record projection")?;
                     if !self.record_declarations.contains_key(next){return Err("expected nested record projection".into());}
                     record=next.clone();
                 }
                 let prefix=format!("{path}.");
-                let values=fields.iter().filter_map(|(name,value)|name.strip_prefix(&prefix).map(|leaf|(leaf.to_owned(),*value))).collect::<HashMap<_,_>>();
+                let mut values=HashMap::new();
+                let mut keys:Vec<_>=fields.keys().filter(|k|k.starts_with(&prefix)).cloned().collect();
+                keys.sort();
+                for name in keys {
+                    let leaf=name.strip_prefix(&prefix).unwrap().to_owned();
+                    let (slot,ty)=fields[&name];
+                    if is_ref {
+                        let id=self.assign();
+                        self.operations.push(Op::IndirectLoad{id,pointer:slot,ty});
+                        values.insert(leaf,(id,ty));
+                    } else {
+                        values.insert(leaf,(slot,ty));
+                    }
+                }
                 if values.len()!=self.records[&record].len(){return Err("incomplete nested record projection".into());}
                 (record,values)
             },
             Expr::Record(r,fields)=>{let mut values=HashMap::new();self.record_literal_leaves(r,fields,"",self.record_declarations,&mut values)?;if values.len()!=self.records.get(r).ok_or("unknown struct")?.len(){return Err("invalid nested struct layout".into());}(r.clone(),values)},
+            Expr::If(cond,yes,no)=>{
+                let (cv,ct)=self.expression(cond)?;
+                if ct!=Type::Bool{return Err("if condition must be bool".into());}
+                let otherwise=self.next_label;let end=otherwise+1;self.next_label+=2;
+                self.operations.push(Op::BranchFalse{value:cv,label:otherwise});
+                let (r_yes,v_yes)=self.record_snapshot(yes)?;
+                let mut keys:Vec<_>=v_yes.keys().cloned().collect();keys.sort();
+                let mut merged=HashMap::new();
+                for k in &keys{let (src,t)=v_yes[k];let dest=self.assign();self.operations.push(Op::Copy{id:dest,value:src});merged.insert(k.clone(),(dest,t));}
+                self.operations.push(Op::Jump{label:end});
+                self.operations.push(Op::Label{label:otherwise});
+                let (r_no,v_no)=self.record_snapshot(no)?;
+                if r_yes!=r_no{return Err("if branches must have matching struct types".into());}
+                for k in &keys{let (src,t)=v_no[k];let (dest,dt)=merged[k];if t!=dt{return Err("if branch struct leaf mismatch".into());}self.operations.push(Op::Copy{id:dest,value:src});}
+                self.operations.push(Op::Label{label:end});
+                return Ok((r_yes,merged));
+            }
             Expr::Call(n,args)=>{let r=self.record_returns.get(n).ok_or("expected struct return")?.clone();let mut keys:Vec<_>=self.records[&r].keys().cloned().collect();keys.sort();let mut inputs=self.call_inputs(n,args)?;let mut slots=vec![];for _ in &keys{let id=self.assign();self.operations.push(Op::UnsignedConstant{id,value:0,ty:Type::Usize});slots.push(id);}slots.reverse();let pointer=self.assign();self.operations.push(Op::Address{id:pointer,base:slots[0]});inputs.push(pointer);self.operations.push(Op::Call{id:None,name:n.clone(),args:inputs});let mut values=HashMap::new();for (k,slot) in keys.into_iter().zip(slots){let t=self.records[&r][&k];let id=self.assign();self.operations.push(Op::Cast{id,value:slot,from:Type::Usize,to:t,raw:true});values.insert(k,(id,t));}(r,values)},
             _=>return Err("expected struct value".into())
         };let mut out=HashMap::new();let mut keys:Vec<_>=values.keys().collect();keys.sort();for k in keys{let (value,t)=values[k];self.check_borrow_access(value,false)?;let id=self.assign();self.operations.push(Op::Copy{id,value});out.insert(k.clone(),(id,t));}Ok((record,out))
@@ -1964,6 +2081,18 @@ impl Lowerer<'_> {
             Expr::Name(n) => self.variables.get(n).map(|v|v.1),
             Expr::Field(n,f) => match self.aggregates.get(n).or_else(||self.aggregate_refs.get(n)).or_else(||self.box_layouts.get(n))? { Aggregate::Record(fields,_,_)=>fields.get(f).map(|v|v.1), _=>None },
             Expr::Index(n,_) => match self.aggregates.get(n).or_else(||self.aggregate_refs.get(n)).or_else(||self.box_layouts.get(n))? { Aggregate::Array(v,_,_)=>v.first().map(|v|v.1), _=>None },
+            Expr::Call(n,_) if n=="$static_bytes" || n=="$addr_of" => Some(Type::Usize),
+            Expr::Call(n,_) if n=="$blitz_exit" => Some(Type::Unit),
+            Expr::Call(n,_) if n=="$os_file_write" => Some(Type::Bool),
+            Expr::Call(n,_) if n=="$os_file_read" => Some(Type::Isize),
+            Expr::Call(n,_) if n=="$os_get_cmdline" => Some(Type::Usize),
+            Expr::Call(n,_) if n=="$os_clock_ns" => Some(Type::U64),
+            Expr::Call(n,_) if n=="$os_get_env" => Some(Type::Isize),
+            Expr::Call(n,_) if n=="$os_stdin_read" => Some(Type::Isize),
+            Expr::Call(n,_) if n=="$os_fs_remove" || n=="$os_fs_mkdir" => Some(Type::Bool),
+            Expr::Call(n,_) if n=="$os_exec_cmd" => Some(Type::I32),
+            Expr::Call(n,_) if n=="$os_sys_op" => Some(Type::I64),
+            Expr::Call(n,_) if n=="$os_fn_addr" => Some(Type::Usize),
             Expr::Call(n,_) if n.starts_with("$deref_call$") => {let callee=n.trim_start_matches("$deref_call$");self.static_returns.get(callee).copied().or_else(||self.reference_returns.get(callee).map(|r|r.0))},
             Expr::Call(n,_) => heap_signature(n).map(|s|s.1).or_else(||self.signatures.get(n).map(|v|v.1)),
             Expr::Cast(_,t) => Type::parse(t).ok(),
@@ -2029,6 +2158,8 @@ impl Lowerer<'_> {
             Expr::Field(n,f)=>{let (slot,ty,mutable)=match self.aggregates.get(n){Some(Aggregate::Record(fields,m,_))=>{let (slot,ty)=fields.get(f).copied().ok_or_else(||err(format!("unknown field '{f}'")))?;(slot,ty,*m)},_=>return Err(err(format!("'{n}' is not a record")))};self.check_borrow_access(slot,false)?;if mutable{let id=self.assign();self.operations.push(Op::Copy{id,value:slot});Ok((id,ty))}else{Ok((slot,ty))}},
             Expr::Index(n,i)=>{let (slot,ty,indexed)=self.array_place(n,i,false)?;if indexed.is_some(){Ok((slot,ty))}else{let id=self.assign();self.operations.push(Op::Copy{id,value:slot});Ok((id,ty))}},
             Expr::Record(..)|Expr::Array(..)|Expr::Repeat(..)=>Err(err("aggregate literals require an immutable local binding".into())),
+            Expr::StringLit(_)=>Err(err("string literal is only supported inside print!/println!/eprint!/eprintln!".into())),
+            Expr::Path(..)|Expr::Match(..)|Expr::Block(..)|Expr::MethodCall(..)|Expr::BorrowTemp(..)|Expr::Closure{..}|Expr::Try(..)|Expr::Format(..)=>Err(err("unresolved high-level expression after desugaring".into())),
             Expr::Bool(v) => {let id=self.assign();self.operations.push(Op::Constant{id,value:i32::from(*v)});Ok((id,Type::Bool))}
             Expr::Not(v) => {let (lhs,ty)=self.contextual(v,expected)?;let rhs=self.assign();self.operations.push(match ty {Type::Bool=>Op::Constant{id:rhs,value:0},Type::I32=>Op::Constant{id:rhs,value:-1},Type::I64=>Op::Constant64{id:rhs,value:-1},Type::I8|Type::I16=>Op::UnsignedConstant{id:rhs,value:u32::MAX as u64,ty},Type::U8=>Op::UnsignedConstant{id:rhs,value:255,ty},Type::U16=>Op::UnsignedConstant{id:rhs,value:65535,ty},Type::Isize=>Op::UnsignedConstant{id:rhs,value:u64::MAX,ty},Type::U32=>Op::UnsignedConstant{id:rhs,value:u32::MAX as u64,ty},Type::U64|Type::Usize=>Op::UnsignedConstant{id:rhs,value:u64::MAX,ty},_=>return Err(err("not requires bool or integer".into()))});let id=self.assign();self.operations.push(if ty==Type::Bool {Op::Compare{id,operator:"==".into(),lhs,rhs}}else{Op::Binary{id,operator:'^',lhs,rhs}});Ok((id,ty))}
             Expr::Logical(op,a,b) => {
@@ -2061,7 +2192,7 @@ impl Lowerer<'_> {
                 let n=integer_magnitude(v).and_then(|n|i32::try_from(n).map_err(|_|"out of range".into())).map_err(|_|err(format!("integer literal '{v}' exceeds i32 range")))?;
                 let id=self.assign(); self.operations.push(Op::Constant{id,value:n}); Ok((id,Type::I32))
             }
-            Expr::Name(name) => {if let Some(t)=self.static_type(name){let pointer=self.static_address(name);let id=self.assign();self.operations.push(Op::IndirectLoad{id,pointer,ty:t});return Ok((id,t));}if self.references.contains_key(name)||self.references.contains_key(&format!("$raw${name}")){return Err("reference values cannot escape or be copied".into());}let (slot,ty,mutable)=self.variables.get(name).copied().ok_or_else(||err(format!("unresolved variable '{name}'")))?;if self.references.values().any(|r|r.3==slot && r.2){return Err("cannot read exclusively borrowed local".into());}if mutable{let id=self.assign();self.operations.push(Op::Copy{id,value:slot});Ok((id,ty))}else{Ok((slot,ty))}} ,
+            Expr::Name(name) => {if let Some(t)=self.static_type(name){let pointer=self.static_address(name);let id=self.assign();self.operations.push(Op::IndirectLoad{id,pointer,ty:t});return Ok((id,t));}if self.references.contains_key(name)||self.references.contains_key(&format!("$raw${name}")){return Err("reference values cannot escape or be copied".into());}let (slot,ty,mutable)=self.variables.get(name).copied().ok_or_else(||{let hint=crate::frontend::suggest_similar(name,self.variables.keys().map(String::as_str)).unwrap_or_default();err(format!("unresolved variable '{name}'{hint}"))})?;if self.references.values().any(|r|r.3==slot && r.2){return Err("cannot read exclusively borrowed local".into());}if mutable{let id=self.assign();self.operations.push(Op::Copy{id,value:slot});Ok((id,ty))}else{Ok((slot,ty))}} ,
             Expr::Neg(value) => {
                 if let Expr::Integer(v)=value.as_ref(){for (suffix,ty,n) in [("i8",Type::I8,128),("i16",Type::I16,32768)]{if v.strip_suffix(suffix).is_some_and(|d|integer_magnitude(d)==Ok(n)){let id=self.assign();self.operations.push(Op::UnsignedConstant{id,value:n,ty});return Ok((id,ty));}}}
                 if let Expr::Integer(v)=value.as_ref(){if v.strip_suffix("isize").is_some_and(|d|integer_magnitude(d)==Ok(1u64<<63)){let id=self.assign();self.operations.push(Op::UnsignedConstant{id,value:1u64<<63,ty:Type::Isize});return Ok((id,Type::Isize));}}
@@ -2078,6 +2209,121 @@ impl Lowerer<'_> {
                 let (rhs,r_ty)=self.contextual(right,Some(l_ty))?;
                 if l_ty!=r_ty || !matches!(l_ty,Type::I8|Type::U8|Type::I16|Type::U16|Type::I32|Type::I64|Type::Isize|Type::U32|Type::U64|Type::Usize|Type::F32|Type::F64) {return Err(err("arithmetic operands must have matching integer types".into()));}
                 if matches!(l_ty,Type::F32|Type::F64)&&!matches!(operator,'+'|'-'|'*'|'/'|'%'){return Err("unsupported runtime float operator".into());}let id=self.assign();self.operations.push(arithmetic_op(id,*operator,lhs,rhs,l_ty)?);Ok((id,l_ty))
+            }
+            Expr::Call(name,args) if name=="$static_bytes"=>{
+                let [Expr::StringLit(text)]=args.as_slice() else {return Err("internal $static_bytes requires string literal".into());};
+                let id=self.assign();
+                self.operations.push(Op::StaticBytes{id,bytes:text.as_bytes().to_vec()});
+                Ok((id,Type::Usize))
+            }
+            Expr::Call(name,args) if name=="$blitz_exit"=>{
+                let [code_expr]=args.as_slice() else {return Err("internal $blitz_exit expects 1 i32 argument".into());};
+                let (code,ty)=self.contextual(code_expr,Some(Type::I32))?;
+                if ty!=Type::I32 { return Err("internal $blitz_exit expects i32 exit code".into()); }
+                self.operations.push(Op::Exit{code});
+                Ok((usize::MAX,Type::Unit))
+            }
+            Expr::Call(name,args) if name=="$addr_of"=>{
+                let [Expr::Name(var)] = args.as_slice() else { return Err("internal $addr_of expects a local variable name".into()); };
+                let (base, _, _) = self.variables.get(var).copied().ok_or_else(|| format!("$addr_of: unknown scalar local '{var}'"))?;
+                let id = self.assign();
+                self.operations.push(Op::Address { id, base });
+                Ok((id, Type::Usize))
+            }
+            Expr::Call(name,args) if name=="$os_file_write"=>{
+                let [pp,pl,dp,dl]=args.as_slice() else {return Err("internal $os_file_write expects 4 usize arguments".into());};
+                let (path_ptr,t0)=self.contextual(pp,Some(Type::Usize))?;
+                let (path_len,t1)=self.contextual(pl,Some(Type::Usize))?;
+                let (data_ptr,t2)=self.contextual(dp,Some(Type::Usize))?;
+                let (data_len,t3)=self.contextual(dl,Some(Type::Usize))?;
+                if [t0,t1,t2,t3].iter().any(|t|*t!=Type::Usize) { return Err("$os_file_write expects usize arguments".into()); }
+                let id=self.assign();
+                self.operations.push(Op::FileWrite{id,path_ptr,path_len,data_ptr,data_len});
+                Ok((id,Type::Bool))
+            }
+            Expr::Call(name,args) if name=="$os_file_read"=>{
+                let [pp,pl,bp,bc]=args.as_slice() else {return Err("internal $os_file_read expects 4 usize arguments".into());};
+                let (path_ptr,t0)=self.contextual(pp,Some(Type::Usize))?;
+                let (path_len,t1)=self.contextual(pl,Some(Type::Usize))?;
+                let (buf_ptr,t2)=self.contextual(bp,Some(Type::Usize))?;
+                let (buf_cap,t3)=self.contextual(bc,Some(Type::Usize))?;
+                if [t0,t1,t2,t3].iter().any(|t|*t!=Type::Usize) { return Err("$os_file_read expects usize arguments".into()); }
+                let id=self.assign();
+                self.operations.push(Op::FileRead{id,path_ptr,path_len,buf_ptr,buf_cap});
+                Ok((id,Type::Isize))
+            }
+            Expr::Call(name,args) if name=="$os_get_cmdline"=>{
+                let [bp,bc]=args.as_slice() else {return Err("internal $os_get_cmdline expects 2 usize arguments".into());};
+                let (buf_ptr,t0)=self.contextual(bp,Some(Type::Usize))?;
+                let (buf_cap,t1)=self.contextual(bc,Some(Type::Usize))?;
+                if t0!=Type::Usize || t1!=Type::Usize { return Err("$os_get_cmdline expects usize arguments".into()); }
+                let id=self.assign();
+                self.operations.push(Op::GetCmdLine{id,buf_ptr,buf_cap});
+                Ok((id,Type::Usize))
+            }
+            Expr::Call(name,args) if name=="$os_clock_ns"=>{
+                if !args.is_empty() { return Err("$os_clock_ns expects 0 arguments".into()); }
+                let id=self.assign();
+                self.operations.push(Op::ClockNs{id});
+                Ok((id,Type::U64))
+            }
+            Expr::Call(name,args) if name=="$os_get_env"=>{
+                let [kp,kl,bp,bc]=args.as_slice() else {return Err("internal $os_get_env expects 4 usize arguments".into());};
+                let (key_ptr,t0)=self.contextual(kp,Some(Type::Usize))?;
+                let (key_len,t1)=self.contextual(kl,Some(Type::Usize))?;
+                let (buf_ptr,t2)=self.contextual(bp,Some(Type::Usize))?;
+                let (buf_cap,t3)=self.contextual(bc,Some(Type::Usize))?;
+                if [t0,t1,t2,t3].iter().any(|t|*t!=Type::Usize) { return Err("$os_get_env expects usize arguments".into()); }
+                let id=self.assign();
+                self.operations.push(Op::GetEnv{id,key_ptr,key_len,buf_ptr,buf_cap});
+                Ok((id,Type::Isize))
+            }
+            Expr::Call(name,args) if name=="$os_stdin_read"=>{
+                let [bp,bc]=args.as_slice() else {return Err("internal $os_stdin_read expects 2 usize arguments".into());};
+                let (buf_ptr,t0)=self.contextual(bp,Some(Type::Usize))?;
+                let (buf_cap,t1)=self.contextual(bc,Some(Type::Usize))?;
+                if t0!=Type::Usize || t1!=Type::Usize { return Err("$os_stdin_read expects usize arguments".into()); }
+                let id=self.assign();
+                self.operations.push(Op::StdinRead{id,buf_ptr,buf_cap});
+                Ok((id,Type::Isize))
+            }
+            Expr::Call(name,args) if name=="$os_fs_remove" || name=="$os_fs_mkdir"=>{
+                let [pp,pl]=args.as_slice() else {return Err(format!("internal {name} expects 2 usize arguments"));};
+                let (path_ptr,t0)=self.contextual(pp,Some(Type::Usize))?;
+                let (path_len,t1)=self.contextual(pl,Some(Type::Usize))?;
+                if t0!=Type::Usize || t1!=Type::Usize { return Err(format!("{name} expects usize arguments")); }
+                let id=self.assign();
+                self.operations.push(if name=="$os_fs_remove" { Op::FsRemove{id,path_ptr,path_len} } else { Op::FsMkdir{id,path_ptr,path_len} });
+                Ok((id,Type::Bool))
+            }
+            Expr::Call(name,args) if name=="$os_exec_cmd"=>{
+                let [cp,cl]=args.as_slice() else {return Err("internal $os_exec_cmd expects 2 usize arguments".into());};
+                let (cmd_ptr,t0)=self.contextual(cp,Some(Type::Usize))?;
+                let (cmd_len,t1)=self.contextual(cl,Some(Type::Usize))?;
+                if t0!=Type::Usize || t1!=Type::Usize { return Err("$os_exec_cmd expects usize arguments".into()); }
+                let id=self.assign();
+                self.operations.push(Op::ExecCmd{id,cmd_ptr,cmd_len});
+                Ok((id,Type::I32))
+            }
+            Expr::Call(name,args) if name=="$os_sys_op"=>{
+                let [k_expr,a_expr,b_expr,c_expr,d_expr]=args.as_slice() else {return Err("internal $os_sys_op expects 5 arguments (kind, a, b, c, d)".into());};
+                let Expr::Integer(ks)=k_expr else {return Err("$os_sys_op kind must be an integer literal".into());};
+                let kind=u8::try_from(integer_magnitude(ks)?).map_err(|_|"$os_sys_op kind out of u8 range")?;
+                let (a,t0)=self.contextual(a_expr,Some(Type::Usize))?;
+                let (b,t1)=self.contextual(b_expr,Some(Type::Usize))?;
+                let (c,t2)=self.contextual(c_expr,Some(Type::Usize))?;
+                let (d,t3)=self.contextual(d_expr,Some(Type::Usize))?;
+                if [t0,t1,t2,t3].iter().any(|t|*t!=Type::Usize) { return Err("$os_sys_op operands must be usize".into()); }
+                let id=self.assign();
+                self.operations.push(Op::SysCallOp{id,kind,a,b,c,d});
+                Ok((id,Type::I64))
+            }
+            Expr::Call(name,args) if name=="$os_fn_addr"=>{
+                let [Expr::Name(fn_name)]=args.as_slice() else {return Err("internal $os_fn_addr expects a function name".into());};
+                if !self.signatures.contains_key(fn_name) { return Err(format!("$os_fn_addr: unknown function '{fn_name}'")); }
+                let id=self.assign();
+                self.operations.push(Op::FnAddr{id,name:fn_name.clone()});
+                Ok((id,Type::Usize))
             }
             Expr::Call(name,args) if name.starts_with("$heap$")=>self.heap_intrinsic(name,args),
             Expr::Call(name,args) => {if self.box_returns.contains_key(name){return Err("owned result requires owned context".into());}if self.aggregate_returns.contains_key(name)||self.reference_returns.contains_key(name){return Err("reference return requires reference binding".into());}if self.record_returns.contains_key(name)||self.return_shapes.get(name).is_some_and(|s|!s.is_empty()){return Err(err("aggregate result requires aggregate context".into()));}let inputs=self.call_inputs(name,args)?;let result=self.signatures[name].1;let id=if result!=Type::Unit{Some(self.assign())}else{None};self.operations.push(Op::Call{id,name:name.clone(),args:inputs});Ok((id.unwrap_or(usize::MAX),result))}
@@ -2978,7 +3224,7 @@ impl Lowerer<'_> {
                         let old_offset=self.heap_field_loans.get(name).copied();
                         if origin!=old_origin || old_offset!=offset
                             || old_parent!=parent {
-                            let identity=self.join_loan_identities.identity((old_origin,old_parent.clone(),old_offset));
+                            let identity=self.join_loan_identities.identity_checked((old_origin,old_parent.clone(),old_offset))?;
                             let suffix=format!("previous{transfer_id}_{identity}");
                             let alternative=format!("$aggregate${name}${suffix}");
                             let region=format!("$region${name}${suffix}");
@@ -2995,7 +3241,7 @@ impl Lowerer<'_> {
                         }
                         {
                             for (o,inherited,projected_offset) in deref_alternatives {
-                                let identity=self.join_loan_identities.identity((o,inherited.clone(),projected_offset));
+                                let identity=self.join_loan_identities.identity_checked((o,inherited.clone(),projected_offset))?;
                                 let new_suffix=format!("source{transfer_id}_{identity}");
                                 let alternative=format!("$aggregate${name}${new_suffix}");
                                 let region=format!("$region${name}${new_suffix}");
@@ -3024,7 +3270,7 @@ impl Lowerer<'_> {
                     self.boxes.insert(name.clone(),Some((slot,t,mutable)));
                     self.conditional_box_owners.remove(name);
                     self.set_box_initialized(name,true);continue;
-                }if let Some(Aggregate::Record(dest,mutable,record))=self.aggregates.get(name).cloned(){if !mutable{return Err("assignment requires mutable struct".into());}let (source,values)=self.record_snapshot(expr)?;if source!=record{return Err("struct assignment type mismatch".into());}let mut keys:Vec<_>=dest.keys().collect();keys.sort();for k in keys{self.check_borrow_access(dest[k].0,true)?;self.operations.push(Op::Copy{id:dest[k].0,value:values[k].0});}continue;}if matches!(self.aggregates.get(name),Some(Aggregate::Array(..))){self.array_write(name,&[],expr)?;continue;}let (id,ty,mutable)=self.variables.get(name).copied().ok_or_else(||format!("unresolved variable '{name}'"))?;if self.references.values().any(|r|r.3==id){return Err("cannot assign borrowed local".into());}if !mutable{return Err(format!("cannot assign to immutable binding '{name}'"));}let (value,actual)=self.contextual(expr,Some(ty))?;if ty!=actual{return Err(format!("type mismatch in assignment to '{name}'"));}self.operations.push(Op::Copy{id,value});}
+                }if let Some(Aggregate::Record(dest,mutable,record))=self.aggregates.get(name).cloned(){if !mutable{return Err("assignment requires mutable struct".into());}let (source,values)=self.record_snapshot(expr)?;if source!=record{return Err("struct assignment type mismatch".into());}let mut keys:Vec<_>=dest.keys().collect();keys.sort();for k in keys{self.check_borrow_access(dest[k].0,true)?;self.operations.push(Op::Copy{id:dest[k].0,value:values[k].0});}continue;}if matches!(self.aggregates.get(name),Some(Aggregate::Array(..))){self.array_write(name,&[],expr)?;continue;}let (id,ty,mutable)=self.variables.get(name).copied().ok_or_else(||{let hint=crate::frontend::suggest_similar(name,self.variables.keys().map(String::as_str)).unwrap_or_default();format!("unresolved variable '{name}'{hint}")})?;if self.references.values().any(|r|r.3==id){return Err("cannot assign borrowed local".into());}if !mutable{return Err(format!("cannot assign to immutable binding '{name}'"));}let (value,actual)=self.contextual(expr,Some(ty))?;if ty!=actual{return Err(format!("type mismatch in assignment to '{name}'"));}self.operations.push(Op::Copy{id,value});}
                 Stmt::If(cond,yes,no)=>{
                     let (value,ty)=self.expression(cond)?;if ty!=Type::Bool{return Err("if condition must be bool".into());}
                     let otherwise=self.next_label;let end=otherwise+1;self.next_label+=2;
@@ -3117,7 +3363,7 @@ impl Lowerer<'_> {
                         (false,&baseline.boxes,&baseline.conditional_box_owners),
                     ])?;
                     let mut converged=false;
-                    self.join_loan_identities.begin_loop_universe();
+                    let _loop_universe_guard=self.join_loan_identities.begin_loop_universe();
                     // Optional, bounded diagnostics of the semantic state.
                     // Instrumentation never affects the join or convergence test.
                     let trace_provenance=self.diagnostics_enabled;
@@ -3317,9 +3563,15 @@ impl Lowerer<'_> {
                     if self.join_loan_identities.loop_universe_violation() {
                         return Err("loop provenance fact escaped the pre-replay universe".into());
                     }
-                    if replay_pass==0 { self.join_loan_identities.freeze_loop_universe(); }
+                    if replay_pass==0 {
+                        self.join_loan_identities.freeze_loop_universe_for(
+                            self.mutable_reference_bindings.len(),
+                            owner_header.len(),
+                        );
+                    }
                     header=next_header;
                     }
+                    drop(_loop_universe_guard);
                     if trace_provenance {
                         if let Some(converged_count)=converged_join_identity_count {
                             let current=self.join_loan_identities.0.borrow().len();
@@ -3358,6 +3610,92 @@ impl Lowerer<'_> {
                         .push((matches!(stmt,Stmt::Break),state));
                     self.free_boxes_except(&keep);self.operations.push(Op::Jump{label:if matches!(stmt,Stmt::Break){end}else{start}});terminated=true;}
                 Stmt::Return(expr)=>{self.emit_return(expr.as_ref())?;terminated=true;}
+                Stmt::Print{stderr,newline,format,args}=>{
+                    let fd=if *stderr {2u8} else {1u8};
+                    let mut segments:Vec<Vec<u8>>=vec![Vec::new()];
+                    let bytes=format.as_bytes();
+                    let mut k=0;
+                    while k<bytes.len() {
+                        if bytes[k]==b'{' {
+                            if bytes.get(k+1)==Some(&b'{') { segments.last_mut().unwrap().push(b'{'); k+=2; }
+                            else if bytes.get(k+1)==Some(&b'}') { segments.push(Vec::new()); k+=2; }
+                            else { return Err("unsupported format specifier in print macro (use '{}' or '{{')".into()); }
+                        } else if bytes[k]==b'}' {
+                            if bytes.get(k+1)==Some(&b'}') { segments.last_mut().unwrap().push(b'}'); k+=2; }
+                            else { return Err("unmatched '}' in print macro format string".into()); }
+                        } else {
+                            segments.last_mut().unwrap().push(bytes[k]);
+                            k+=1;
+                        }
+                    }
+                    let expected_args=segments.len()-1;
+                    if expected_args!=args.len() {
+                        return Err(format!("print macro format expects {expected_args} argument(s), got {}",args.len()));
+                    }
+                    if *newline { segments.last_mut().unwrap().push(b'\n'); }
+                    for (idx,seg) in segments.into_iter().enumerate() {
+                        if !seg.is_empty() {
+                            self.operations.push(Op::WriteBytes{fd,bytes:seg});
+                        }
+                        if let Some(arg)=args.get(idx) {
+                            if let Expr::StringLit(s)=arg {
+                                if !s.is_empty() { self.operations.push(Op::WriteBytes{fd,bytes:s.as_bytes().to_vec()}); }
+                            } else if let Expr::Call(name,sargs)=arg {
+                                if name=="$str_slice" && sargs.len()==2 {
+                                    let (ptr,pty)=self.expression(&sargs[0])?;
+                                    let (len,lty)=self.expression(&sargs[1])?;
+                                    if pty!=Type::Usize || lty!=Type::Usize { return Err("internal $str_slice expects usize ptr and len".into()); }
+                                    self.operations.push(Op::WriteSlice{fd,ptr,len});
+                                } else {
+                                    let (val,ty)=self.expression(arg)?;
+                                    match ty {
+                                        Type::Bool=>{
+                                            let fl=self.next_label; let el=fl+1; self.next_label+=2;
+                                            self.operations.push(Op::BranchFalse{value:val,label:fl});
+                                            self.operations.push(Op::WriteBytes{fd,bytes:b"true".to_vec()});
+                                            self.operations.push(Op::Jump{label:el});
+                                            self.operations.push(Op::Label{label:fl});
+                                            self.operations.push(Op::WriteBytes{fd,bytes:b"false".to_vec()});
+                                            self.operations.push(Op::Label{label:el});
+                                        }
+                                        Type::I8|Type::I16|Type::I32|Type::I64|Type::Isize=>{
+                                            let wide_val=if matches!(ty,Type::I64|Type::Isize){val}else{let id=self.assign();self.operations.push(Op::Cast{id,value:val,from:ty,to:Type::I64,raw:false});id};
+                                            self.operations.push(Op::WriteInt{fd,value:wide_val,signed:true});
+                                        }
+                                        Type::U8|Type::U16|Type::U32|Type::U64|Type::Usize=>{
+                                            let wide_val=if matches!(ty,Type::U64|Type::Usize){val}else{let id=self.assign();self.operations.push(Op::Cast{id,value:val,from:ty,to:Type::U64,raw:false});id};
+                                            self.operations.push(Op::WriteInt{fd,value:wide_val,signed:false});
+                                        }
+                                        _=>return Err("print macro currently supports integer, bool, and string arguments".into()),
+                                    }
+                                }
+                            } else {
+                                let (val,ty)=self.expression(arg)?;
+                                match ty {
+                                    Type::Bool=>{
+                                        let fl=self.next_label; let el=fl+1; self.next_label+=2;
+                                        self.operations.push(Op::BranchFalse{value:val,label:fl});
+                                        self.operations.push(Op::WriteBytes{fd,bytes:b"true".to_vec()});
+                                        self.operations.push(Op::Jump{label:el});
+                                        self.operations.push(Op::Label{label:fl});
+                                        self.operations.push(Op::WriteBytes{fd,bytes:b"false".to_vec()});
+                                        self.operations.push(Op::Label{label:el});
+                                    }
+                                    Type::I8|Type::I16|Type::I32|Type::I64|Type::Isize=>{
+                                        let wide_val=if matches!(ty,Type::I64|Type::Isize){val}else{let id=self.assign();self.operations.push(Op::Cast{id,value:val,from:ty,to:Type::I64,raw:false});id};
+                                        self.operations.push(Op::WriteInt{fd,value:wide_val,signed:true});
+                                    }
+                                    Type::U8|Type::U16|Type::U32|Type::U64|Type::Usize=>{
+                                        let wide_val=if matches!(ty,Type::U64|Type::Usize){val}else{let id=self.assign();self.operations.push(Op::Cast{id,value:val,from:ty,to:Type::U64,raw:false});id};
+                                        self.operations.push(Op::WriteInt{fd,value:wide_val,signed:false});
+                                    }
+                                    _=>return Err("print macro currently supports integer, bool, and string literal arguments".into()),
+                                }
+                            }
+                        }
+                    }
+                }
+                Stmt::Match(..)|Stmt::ForIn(..)|Stmt::LabeledWhile(..)|Stmt::BreakLabel(_)|Stmt::ContinueLabel(_)=>return Err("unresolved high-level statement after desugaring".into()),
                 Stmt::Expr(Expr::Call(n,args)) if n=="drop" && !self.signatures.contains_key(n) && args.len()==1=>{
                     let pointer=if let Expr::Name(owner)=&args[0] {
                         if self.boxes.contains_key(owner){
@@ -3514,14 +3852,14 @@ impl Lowerer<'_> {
     }
 }
 
-pub fn lower(functions: &[Function]) -> Result<Module,String> { lower_records(functions,&HashMap::new(),&HashMap::new(),&HashMap::new(),&HashMap::new()) }
+pub fn lower(functions: &[Function]) -> Result<Module,String> { lower_records(functions,&[],&HashMap::new(),&HashMap::new(),&HashMap::new(),&HashMap::new()) }
 fn arithmetic_op(id:usize,operator:char,lhs:usize,rhs:usize,ty:Type)->Result<Op,String>{
     if matches!(ty,Type::F32|Type::F64){if operator=='%'{return Ok(Op::Call{id:Some(id),name:if ty==Type::F32{"$blitz_frem32"}else{"$blitz_frem64"}.into(),args:vec![lhs,rhs]});}if !matches!(operator,'+'|'-'|'*'|'/'){return Err("invalid floating-point operator".into());}}
     Ok(Op::Binary{id,operator,lhs,rhs})
 }
 const STATIC_ORIGIN: usize = usize::MAX - 1;
 
-fn lower_records(functions:&[Function],records:&HashMap<String,HashMap<String,Type>>,record_declarations:&HashMap<String,HashMap<String,String>>,statics:&HashMap<String,crate::module_constants::StaticData>,record_bytes:&HashMap<String,RecordByteLayout>)->Result<Module,String>{
+fn lower_records(functions:&[Function],externs:&[frontend::ExternFn],records:&HashMap<String,HashMap<String,Type>>,record_declarations:&HashMap<String,HashMap<String,String>>,statics:&HashMap<String,crate::module_constants::StaticData>,record_bytes:&HashMap<String,RecordByteLayout>)->Result<Module,String>{
     let mut static_aggregate_returns=HashMap::new();
     let mut static_returns=HashMap::new();let mut static_params=HashSet::new();for f in functions{for (i,l) in f.param_lifetimes.iter().enumerate(){if l.as_deref()==Some("static"){if let Some((_,m))=aggregate_reference(&f.params[i].1,records)?{
                     if m{return Err("only shared static aggregate parameters supported".into());}
@@ -3585,6 +3923,41 @@ fn lower_records(functions:&[Function],records:&HashMap<String,HashMap<String,Ty
         }
         let (result,shape)=match &f.result {Some(_) if box_returns.contains_key(&f.name)=>(box_returns[&f.name],vec![]),Some(_) if aggregate_returns.contains_key(&f.name)=>(if aggregate_returns[&f.name].0.starts_with('['){array_annotation(&aggregate_returns[&f.name].0)?.0}else{Type::Unit},vec![]),Some(ty) if ty.starts_with('[')=>array_annotation(ty)?,Some(ty) if records.contains_key(ty)=>(Type::Unit,vec![]),Some(ty)=>(if let Some((t,_))=pointer_parameter(ty)?{t}else{Type::parse(ty)?},vec![]),None=>(Type::Unit,vec![])};if !shape.is_empty()&&(f.name=="main"||shape.contains(&0)||shape.iter().try_fold(1usize,|a,b|a.checked_mul(*b)).unwrap_or(usize::MAX)>256){return Err("invalid array return shape".into());}return_shapes.insert(f.name.clone(),shape);
         if signatures.insert(f.name.clone(),(params,result)).is_some(){return Err(format!("duplicate function '{}'",f.name));}
+    }
+    let mut extern_decls=Vec::with_capacity(externs.len());
+    for ext in externs {
+        let mut params=Vec::with_capacity(ext.params.len());
+        let mut ext_ref_params=Vec::with_capacity(ext.params.len());
+        for (i,(_,ty)) in ext.params.iter().enumerate() {
+            if let Some((pt,m))=raw_pointer_type(ty)? {
+                raw_params.insert((ext.name.clone(),i));
+                ext_ref_params.push(Some((pt,m)));
+                params.push(pt);
+            } else {
+                let t=Type::parse(ty)?;
+                if t==Type::Unit { return Err(format!("unsupported extern \"C\" parameter type '{ty}' in '{}'",ext.name)); }
+                ext_ref_params.push(None);
+                params.push(t);
+            }
+        }
+        let result=match &ext.result {
+            None => Type::Unit,
+            Some(ty) => {
+                if raw_pointer_type(ty)?.is_some() { Type::Usize }
+                else { Type::parse(ty)? }
+            }
+        };
+        let decl_params:Vec<Type>=ext.params.iter().enumerate().map(|(i,_)|if ext_ref_params[i].is_some(){Type::Usize}else{params[i]}).collect();
+        if signatures.insert(ext.name.clone(),(params,result)).is_some() {
+            return Err(format!("duplicate function or extern '{}'",ext.name));
+        }
+        box_params.insert(ext.name.clone(),vec![None;ext.params.len()]);
+        aggregate_params.insert(ext.name.clone(),vec![None;ext.params.len()]);
+        reference_params.insert(ext.name.clone(),ext_ref_params);
+        record_params.insert(ext.name.clone(),vec![None;ext.params.len()]);
+        parameter_shapes.insert(ext.name.clone(),vec![vec![];ext.params.len()]);
+        return_shapes.insert(ext.name.clone(),vec![]);
+        extern_decls.push(ExternDecl{name:ext.name.clone(),params:decl_params,result,link_lib:ext.link_lib.clone()});
     }
     let mut inference_records=record_returns.clone();let mut inference_shapes=return_shapes.clone();let mut inference_signatures=signatures.clone();
     for ((name,i),inner) in &box_param_layouts{if inner.starts_with('['){inference_signatures.get_mut(name).unwrap().0[*i]=array_annotation(inner)?.0;}}
@@ -3691,17 +4064,17 @@ fn lower_records(functions:&[Function],records:&HashMap<String,HashMap<String,Ty
         } else {
             l.emit_return(f.tail.as_ref())?;
         }
-        procedures.push(Procedure{name:f.name.clone(),params:physical,result:if return_pointer.is_some(){Type::Unit}else if reference_returns.contains_key(&f.name)||box_returns.contains_key(&f.name){Type::Usize}else{result},operations:l.operations});
+        procedures.push(Procedure{name:f.name.clone(),source_line:f.source_line,params:physical,result:if return_pointer.is_some(){Type::Unit}else if reference_returns.contains_key(&f.name)||box_returns.contains_key(&f.name){Type::Usize}else{result},operations:l.operations,is_extern_c:f.is_extern_c});
     }
     for (ty,name) in [("f32","$blitz_frem32"),("f64","$blitz_frem64")] {
         if procedures.iter().any(|p|p.operations.iter().any(|op|matches!(op,Op::Call{name:n,..} if n==name))) {
             // Internal helper uses exact power-of-two scaling and subtraction; no libm dependency.
             let source=format!("fn frem(a:{ty},b:{ty})->{ty}{{let z=0.0{ty};if a-a!=z || b!=b || b==z {{return z/z;}} let mut x=if a<z{{-a}}else{{a}};let y=if b<z{{-b}}else{{b}};if x<y || x==z{{return a;}}let mut d=y;while d<=x-d{{d=d+d;}}while d>y{{if x>=d{{x=x-d;}}d=d/2.0{ty};}}if x>=y{{x=x-y;}}if a<z{{-x}}else{{x}}}}");
-            let parsed=frontend::parse_program(&source)?;let mut helper=lower_records(&parsed.functions,&HashMap::new(),&HashMap::new(),&HashMap::new(),&HashMap::new())?.procedures.remove(0);helper.name=name.into();procedures.push(helper);
+            let parsed=frontend::parse_program(&source)?;let mut helper=lower_records(&parsed.functions,&[],&HashMap::new(),&HashMap::new(),&HashMap::new(),&HashMap::new())?.procedures.remove(0);helper.name=name.into();procedures.push(helper);
         }
     }
-    let mut names:Vec<_>=statics.keys().collect();names.sort();for n in names{procedures.push(Procedure{name:format!("$static${n}"),params:vec![],result:Type::Usize,operations:vec![Op::StaticAddress{id:0,words:statics[n].words.clone(),align:statics[n].align},Op::Return{value:Some(0)}]});}
-    Ok(Module{procedures})
+    let mut names:Vec<_>=statics.keys().collect();names.sort();for n in names{procedures.push(Procedure{name:format!("$static${n}"),source_line:0,params:vec![],result:Type::Usize,operations:vec![Op::StaticAddress{id:0,words:statics[n].words.clone(),align:statics[n].align},Op::Return{value:Some(0)}],is_extern_c:false});}
+    Ok(Module{procedures,externs:extern_decls})
 }
 
 // Private heap intrinsics: zero-filled mappings and explicitly typed scalar access.
@@ -3736,7 +4109,24 @@ fn heap_signature(name:&str)->Option<(&'static [Type],Type)>{Some(match name{
     "$heap$blitz_store_f64"=>(&[Type::Usize,Type::F64],Type::Unit),
     _=>return None,
 })}
-pub fn compile_source(source:&str)->Result<Module,String>{{let mut program=frontend::parse_program(source)?;let statics=crate::module_constants::expand(&mut program)?;crate::float_constants::fold(&mut program)?;crate::wide_constants::fold(&mut program)?;crate::wide_runtime::lower(&mut program)?;let mut raw=HashMap::new();let mut reprs=HashMap::new();for r in program.records{if r.fields.is_empty()||raw.contains_key(&r.name){return Err("empty or duplicate struct".into());}reprs.insert(r.name.clone(),r.repr);raw.insert(r.name,r.fields);}
+pub fn compile_source(source:&str)->Result<Module,String>{
+    compile_program(frontend::parse_program(source)?)
+}
+pub fn compile_file(path:&std::path::Path)->Result<Module,String>{
+    compile_program(frontend::parse_file(path)?)
+}
+pub fn compile_file_with_deps(path:&std::path::Path,deps:&[(String,std::path::PathBuf)])->Result<Module,String>{
+    compile_program(frontend::parse_file_with_deps(path,deps)?)
+}
+pub fn compile_file_with_config(
+    path:&std::path::Path,
+    deps:&[(String,std::path::PathBuf)],
+    config:&frontend::CompileConfig,
+)->Result<(Module,Vec<std::path::PathBuf>),String>{
+    let (prog,files)=frontend::parse_file_with_config(path,deps,config)?;
+    Ok((compile_program(prog)?,files))
+}
+pub fn compile_program(mut program:frontend::Program)->Result<Module,String>{{crate::mono::monomorphize(&mut program)?;crate::desugar::desugar(&mut program)?;let statics=crate::module_constants::expand(&mut program)?;crate::float_constants::fold(&mut program)?;crate::wide_constants::fold(&mut program)?;crate::wide_runtime::lower(&mut program)?;let mut raw=HashMap::new();let mut reprs=HashMap::new();for r in program.records{if r.fields.is_empty()||raw.contains_key(&r.name){return Err("empty or duplicate struct".into());}reprs.insert(r.name.clone(),r.repr);raw.insert(r.name,r.fields);}
     fn flatten(name:&str,raw:&HashMap<String,Vec<(String,String)>>,active:&mut HashSet<String>)->Result<HashMap<String,Type>,String>{
         if !active.insert(name.to_owned()){return Err("recursive record definition".into());}
         let fields=raw.get(name).ok_or("unknown record")?;
@@ -3752,7 +4142,7 @@ pub fn compile_source(source:&str)->Result<Module,String>{{let mut program=front
     }
     let declarations:HashMap<String,HashMap<String,String>>=raw.iter().map(|(name,fields)|(name.clone(),fields.iter().cloned().collect())).collect();
     let mut records=HashMap::new();let mut record_bytes=HashMap::new();for name in raw.keys(){let flattened=flatten(name,&raw,&mut HashSet::new())?;let mut declared=declared_record_byte_layout(name,&raw)?;declared.repr=reprs[name].clone();if declared.leaves.len()!=flattened.len()||declared.size>256*8{return Err("declared record byte layout mismatch".into());}if declared.repr==frontend::RecordRepr::C {record_bytes.insert(name.clone(),declared);}records.insert(name.clone(),flattened);}
-    lower_records(&program.functions,&records,&declarations,&statics,&record_bytes)}}
+    lower_records(&program.functions,&program.externs,&records,&declarations,&statics,&record_bytes)}}
 
 #[cfg(test)] mod tests {
     use super::*;
@@ -3831,7 +4221,7 @@ impl Module {
     }
     /// Detect signed wide values.
     pub fn has_wide_values(&self) -> bool {
-        self.procedures.iter().any(|p| matches!(p.result,Type::I64|Type::Isize|Type::F32|Type::F64) || p.params.iter().any(|t|matches!(t,Type::I64|Type::Isize|Type::F32|Type::F64)) || p.operations.iter().any(|op| matches!(op,Op::StaticAddress{..}|Op::HeapAlloc{..}|Op::HeapFree{..}|Op::HeapStore{..}|Op::Address{..}|Op::IndirectLoad{..}|Op::Constant64{..}|Op::Cast{..}|Op::UnsignedConstant{ty:Type::Isize,..})))
+        !self.externs.is_empty() || self.procedures.iter().any(|p| matches!(p.result,Type::I64|Type::Isize|Type::F32|Type::F64) || p.params.iter().any(|t|matches!(t,Type::I64|Type::Isize|Type::F32|Type::F64)) || p.operations.iter().any(|op| matches!(op,Op::WriteBytes{..}|Op::WriteSlice{..}|Op::WriteInt{..}|Op::FileWrite{..}|Op::FileRead{..}|Op::GetCmdLine{..}|Op::ClockNs{..}|Op::GetEnv{..}|Op::StdinRead{..}|Op::FsRemove{..}|Op::FsMkdir{..}|Op::ExecCmd{..}|Op::SysCallOp{..}|Op::FnAddr{..}|Op::Exit{..}|Op::StaticAddress{..}|Op::StaticBytes{..}|Op::HeapAlloc{..}|Op::HeapFree{..}|Op::HeapStore{..}|Op::Address{..}|Op::IndirectLoad{..}|Op::Constant64{..}|Op::Cast{..}|Op::UnsignedConstant{ty:Type::Isize,..})))
     }
 
 }
@@ -4240,9 +4630,9 @@ mod loop_loan_edge_tests {
         let mut refs=HashMap::new();let mut parents=HashMap::new();let mut offsets=HashMap::new();
         let a=(13,Some(("parent".into(),true)),Some(8));
         let b=(17,Some(("other".into(),false)),None);
-        retain_loop_join_alternatives(&identities,"r",42,5,Type::I32,false,vec![a.clone(),b.clone()],&mut refs,&mut parents,&mut offsets);
+        retain_loop_join_alternatives(&identities,"r",42,5,Type::I32,false,vec![a.clone(),b.clone()],&mut refs,&mut parents,&mut offsets).unwrap();
         let old=(refs.clone(),parents.clone(),offsets.clone());
-        retain_loop_join_alternatives(&identities,"r",42,5,Type::I32,false,vec![(11,None,None),b,a],&mut refs,&mut parents,&mut offsets);
+        retain_loop_join_alternatives(&identities,"r",42,5,Type::I32,false,vec![(11,None,None),b,a],&mut refs,&mut parents,&mut offsets).unwrap();
         for (key,value) in old.0 {assert_eq!(refs.get(&key),Some(&value),"changed loan {key}");}
         for (key,value) in old.1 {assert_eq!(parents.get(&key),Some(&value),"changed parent {key}");}
         for (key,value) in old.2 {assert_eq!(offsets.get(&key),Some(&value),"changed offset {key}");}
@@ -4259,15 +4649,15 @@ mod loop_loan_edge_tests {
             (13,Some(("other".into(),true)),Some(8)),
             (13,Some(("parent".into(),true)),Some(16))];
         for site in ["join42_","conditional43_"] {
-            retain_join_alternatives(&identities,"r",site,5,Type::I32,false,facts.clone(),&mut refs,&mut parents,&mut offsets);
+            retain_join_alternatives(&identities,"r",site,5,Type::I32,false,facts.clone(),&mut refs,&mut parents,&mut offsets).unwrap();
             let original=(refs.clone(),parents.clone(),offsets.clone());
             let mut reversed=facts.clone();reversed.reverse();reversed.push(facts[0].clone());
             let replay=identities.clone();
-            retain_join_alternatives(&replay,"r",site,5,Type::I32,false,reversed,&mut refs,&mut parents,&mut offsets);
+            retain_join_alternatives(&replay,"r",site,5,Type::I32,false,reversed,&mut refs,&mut parents,&mut offsets).unwrap();
             assert_eq!(original,(refs.clone(),parents.clone(),offsets.clone()));
             assert_eq!(refs.keys().filter(|k|k.starts_with(&format!("$aggregate$r${site}"))).count(),5);
-            retain_join_alternatives(&replay,"r",site,5,Type::I32,false,vec![(11,None,None)],&mut refs,&mut parents,&mut offsets);
-            retain_join_alternatives(&replay,"r",site,5,Type::I32,false,facts.clone(),&mut refs,&mut parents,&mut offsets);
+            retain_join_alternatives(&replay,"r",site,5,Type::I32,false,vec![(11,None,None)],&mut refs,&mut parents,&mut offsets).unwrap();
+            retain_join_alternatives(&replay,"r",site,5,Type::I32,false,facts.clone(),&mut refs,&mut parents,&mut offsets).unwrap();
             assert_eq!(original,(refs.clone(),parents.clone(),offsets.clone()));
         }
         // A synthetic parent is an opaque interned fact component, not a
@@ -4294,7 +4684,7 @@ mod loop_loan_edge_tests {
         retain_loop_join_alternatives(
             &identities,"carried",42,5,Type::I32,false,alternatives,
             &mut refs,&mut parents,&mut offsets,
-        );
+        ).unwrap();
         assert_eq!(offsets.get("$aggregate$carried$loop42_1"),Some(&8));
         assert_eq!(offsets.get("$region$carried$loop42_1"),Some(&8));
         assert!(!offsets.contains_key("$aggregate$carried$loop42_2"));
@@ -4307,7 +4697,7 @@ mod loop_loan_edge_tests {
         let mut outer_parents=HashMap::new();
         let mut outer_offsets=HashMap::new();
         retain_loop_join_alternatives(&identities,"carried",43,5,Type::I32,false,next,
-            &mut outer_refs,&mut outer_parents,&mut outer_offsets);
+            &mut outer_refs,&mut outer_parents,&mut outer_offsets).unwrap();
         let nested=loop_predecessor_origins("carried",5,Type::I32,false,
             &outer_refs,&outer_parents,&outer_offsets).unwrap();
         assert!(nested.contains(&(13,Some(("parent".into(),false)),Some(8))));
@@ -4326,12 +4716,12 @@ mod loop_loan_edge_tests {
         retain_loop_join_alternatives(&identities,"carried",42,5,Type::I32,false,vec![
             (13,Some(("old_parent".into(),false)),Some(8)),
             (17,Some(("other_parent".into(),false)),Some(16)),
-        ],&mut refs,&mut parents,&mut offsets);
+        ],&mut refs,&mut parents,&mut offsets).unwrap();
         // A new fixed-point pass replaces the former two alternatives with
         // just one. Neither its deleted parent nor its offset may remain.
         retain_loop_join_alternatives(&identities,"carried",42,5,Type::I32,false,vec![
             (19,Some(("new_parent".into(),false)),Some(4)),
-        ],&mut refs,&mut parents,&mut offsets);
+        ],&mut refs,&mut parents,&mut offsets).unwrap();
         assert!(!refs.contains_key("$aggregate$carried$loop42_1"));
         assert!(!parents.contains_key("$region$carried$loop42_1"));
         assert!(!offsets.contains_key("$aggregate$carried$loop42_1"));
@@ -4656,7 +5046,7 @@ mod loop_loan_edge_tests {
             let selections=facts.iter().enumerate().filter_map(|(i,f)|
                 (mask&(1<<i)!=0).then(||f.clone())).collect();
             retain_loop_join_alternatives(&identities,"carried",22,5,Type::I32,false,
-                selections,&mut refs,&mut parents,&mut offsets);
+                selections,&mut refs,&mut parents,&mut offsets).unwrap();
             let received=loop_predecessor_origins("carried",5,Type::I32,false,
                 &refs,&parents,&offsets).unwrap();
             let mut output=ProvenanceFacts::default();
@@ -5397,13 +5787,37 @@ mod finite_replay_bound_tests {
     fn frozen_universe_exposes_explicit_cardinality_bound() {
         let ids=JoinLoanIdentities::default();
         ids.identity((3,None,None));
-        ids.begin_loop_universe();
+        let _guard=ids.begin_loop_universe();
         ids.identity((7,Some(("parent".into(),true)),Some(8)));
         ids.freeze_loop_universe();
         assert_eq!(ids.loop_convergence_bound(),Some(3));
         assert!(!ids.loop_universe_violation());
         ids.identity((11,None,None));
         assert!(ids.loop_universe_violation());
+    }
+
+    #[test]
+    fn nested_loop_universe_stack_and_fail_closed_check() {
+        let ids=JoinLoanIdentities::default();
+        ids.identity((3,None,None));
+        let outer=ids.begin_loop_universe();
+        ids.identity((7,Some(("parent".into(),true)),Some(8)));
+        ids.freeze_loop_universe_for(1,1);
+        assert_eq!(ids.loop_convergence_bound(),Some(6));
+        {
+            let _inner=ids.begin_loop_universe();
+            assert!(ids.identity_checked((7,Some(("parent".into(),true)),Some(8))).is_ok());
+            // An inner loop cannot introduce a fact outside the frozen outer universe
+            // and must fail closed before mutating the canonical table.
+            let len_before=ids.0.borrow().len();
+            assert!(ids.identity_checked((99,None,None)).is_err());
+            assert_eq!(ids.0.borrow().len(),len_before);
+            assert!(ids.loop_universe_violation());
+        }
+        // Outer universe bound remains intact after inner guard drops.
+        assert_eq!(ids.loop_convergence_bound(),Some(6));
+        drop(outer);
+        assert_eq!(ids.loop_convergence_bound(),None);
     }
 }
 
@@ -5458,7 +5872,7 @@ mod heap_parent_transfer_domain_tests {
             let mut incoming=facts.clone();
             if replay%2==1 {incoming.reverse();}
             retain_loop_join_alternatives(&identities,"carried",42,5,Type::I32,true,
-                incoming,&mut references,&mut parents,&mut offsets);
+                incoming,&mut references,&mut parents,&mut offsets).unwrap();
             let observed=loop_predecessor_origins("carried",5,Type::I32,true,
                 &references,&parents,&offsets).expect("valid independently owned mutable ancestry");
             assert_eq!(observed.into_iter().collect::<BTreeSet<_>>(),expected);

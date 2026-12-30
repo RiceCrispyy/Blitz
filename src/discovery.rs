@@ -3,18 +3,36 @@ use std::{ffi::OsString, fs, io, path::{Path, PathBuf}};
 
 fn invalid() -> io::Error { io::Error::other("unsupported rustc dep-info format; use uncached compilation") }
 
-// rustc escapes spaces with a backslash. Reject other ambiguous Make syntax
-// rather than guessing at a filename. The target is our own fixed filename.
+// rustc escapes spaces with a backslash. On Windows, backslashes are also
+// path separators and drive letters carry a leading `X:\` colon. Reject other
+// ambiguous Make syntax rather than guessing at a filename.
 pub(crate) fn parse(text: &str) -> io::Result<Vec<PathBuf>> {
     let first = text.lines().next().ok_or_else(invalid)?;
     let (_, rhs) = first.split_once(": ").ok_or_else(invalid)?;
     let mut paths = Vec::new();
     let mut word = String::new();
-    let mut chars = rhs.chars();
+    let mut chars = rhs.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
-            '\\' => { if chars.next() != Some(' ') { return Err(invalid()); } word.push(' '); }
+            '\\' => {
+                if chars.peek() == Some(&' ') {
+                    chars.next();
+                    word.push(' ');
+                } else if cfg!(windows) {
+                    if chars.peek().is_none() { return Err(invalid()); }
+                    word.push('\\');
+                } else {
+                    return Err(invalid());
+                }
+            }
             ' ' => { if !word.is_empty() { paths.push(PathBuf::from(std::mem::take(&mut word))); } }
+            ':' if cfg!(windows)
+                && ((word.len() == 1 && word.as_bytes()[0].is_ascii_alphabetic())
+                    || (word.len() == 5 && word.starts_with(r"\\?\") && word.as_bytes()[4].is_ascii_alphabetic()))
+                && matches!(chars.peek(), Some('\\' | '/')) =>
+            {
+                word.push(':');
+            }
             '#' | '$' | ':' | '\t' | '\r' => return Err(invalid()),
             _ => word.push(c),
         }

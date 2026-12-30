@@ -1,22 +1,63 @@
 # Blitz
 
-Blitz is an independent Rust-compatible compiler under active development, targeting Linux x86-64 first. It includes its own frontend, intermediate representation, ownership analysis, optimizer and native code generation.
+Blitz is a zero-dependency Rust compiler and build tool targeting instant zero-linker native compilation on **Linux x86-64 (ELF + DWARF v4)**, **Windows x86-64 (PE64 / COFF)**, **macOS (`x86_64` & `aarch64` Mach-O 64-bit)**, **Linux ARM64 (ELF + built-in ARM64 VM)**, and **WebAssembly / WASI (`wasm32` & `wasm32-wasip1` + built-in Wasm/WASI VM)**, alongside a native `Cargo.toml`/`Blitz.toml` build & sparse-registry layer with built-in SHA-256 caching, parallel crate graphs, project scaffolding, and onefile/onedir packaging.
 
-Blitz currently supports a restricted subset of Rust and is not ready for production use.
+## Highlights (v1.2.0)
+
+- **Zero-linker native & portable backends**:
+  - Standalone executables in milliseconds: static ELF64 on Linux x86-64, PE32+ (`.exe` with least-privilege multi-DLL dynamic IAT imports: `KERNEL32.dll`, `WS2_32.dll`, `ucrtbase.dll`) on Windows x86-64, ELF64 + virtual CPU execution on ARM64, and **WebAssembly 1.0 (`wasm32`) & WASI (`wasm32-wasip1`)** modules with real stdout/stderr/`proc_exit` (`blitz wasm [--wasi]`, `blitz vm-wasm`, `--emit wasm|wasi`).
+  - Relocatable objects, debug symbols & static libraries: Linux **ELF64 `.o`** with **DWARF v4** (`.debug_info`, `.debug_abbrev`, `.debug_str`, `.debug_line`, `--emit elf-debug` / `-g`), Windows **PE/COFF `.obj`** (`--emit coff`), **macOS Mach-O 64-bit `.o`** (`--emit macho` for `x86_64-apple-darwin`, `--emit macho-arm64` for `aarch64-apple-darwin`), and standard `ar` static archives **`.a` / `.lib`** (`--emit archive`, `--emit lib`) with `/` symbol index.
+  - **Linear-scan x86-64 register allocation** (loop-weighted callee-saved `r12..r15` allocation) and an optimizing CFG pipeline (**leaf function inlining, basic-block copy propagation, constant/comparison/branch folding, fallthrough jump elimination, intra-block CSE, loop-invariant code motion (LICM), and fixed-point DCE**).
+- **Independent Rust-subset compiler**: Custom declarative `macro_rules!` expander (`src/macros.rs`), lexer/parser with `line:col` caret diagnostics, demand-driven monomorphizer (`src/mono.rs`), desugaring & RAII pass (`src/desugar.rs`), constraint type inference, SSA IR, CFG-aware optimizer, and ownership/borrow/provenance checker supporting:
+  - Declarative **`macro_rules!`** with multi-arm matching, `$x:expr|ident|ty|lit|stmt|block|tt`, `$( ... ),*` / `$( ... ),+` repetitions, and recursive expansion
+  - Full integer widths (`i8`–`i128`, `u8`–`u128`, `isize`, `usize`), `f32`/`f64`, `bool`, `char`/byte literals (`'A'`, `b'A'`), `type` aliases, and first-class `&str` / `&'static str` slices (`.len()`, `.is_empty()`, `.as_ptr()`, `==`/`!=`, `match` on strings, runtime string I/O)
+  - Automatic **`Drop` / RAII** scope-exit, early-return, and loop cleanup (LIFO order) for user `impl Drop` types as well as built-in heap collections
+  - Dynamic heap collections, slices, iterators, rich `String` stdlib & formatting: built-in generic `Vec<T>` for **both scalars AND arbitrary structs/tuples/unit & tagged data enums** (`v[i]`, `v[i] = x`, `for x in &v`, `vec![...]` / `vec![v; n]`), first-class **`&[T]` slices** (`v.as_slice()`, `&v[a..b]`, `s[i]`, `for x in s`, `.len()`, `.get()`, `.first()`, `.last()`), functional **`Iterator` pipelines** (`v.iter().filter(|x| ...).map(|x| ...).for_each(...) / .fold(...) / .sum() / .collect() / .any() / .all() / .count()` with inferred closure parameters & function items as values), `HashMap<K, V>` & `HashSet<T>` (integer, `bool`, and FNV-1a `&str` keys), owned `String` (`.trim()`, `.starts_with()`, `.ends_with()`, `.contains()`, `.find()`, `.substr()`, `.replace()`, `.to_uppercase()`, `.to_lowercase()`, `.parse_i64()`, `.parse_i32()`, `.split_count()`, `.split_nth()`, `.clone()`, `.eq()`, `.byte_at()`), and `format!("...", args...)` with `{}` and `{:?}`
+  - `struct` (including field shorthand `Point { x, y }`, **struct destructuring in `let` and `match`** `Point { x, y: b, .. }`, chained `.field` access `pts[0].x`, nested, generic & `#[repr(C)]`), `#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Debug)]`, **operator overloading via traits (`Add`/`Sub`/`Mul`/`Div`) and `PartialOrd` (`<`/`<=`/`>`/`>=`)**, fixed multidimensional arrays (`for x in arr`), tuples with destructuring, unit & tagged data `enum`s, exhaustive destructuring `match` with **range patterns (`0..=9`, `10..20`)**, **match guards (`n if cond => ...`) & bindings**, `if let`, `while let`, and **labeled loops** (`'outer: loop/while/for`, `break 'outer`, `continue 'outer`)
+  - **`const fn` compile-time evaluation** (`const fn fact(n: i32) -> i32`, recursive & loop `const fn` evaluated at compile time in `const` initializers)
+  - Built-in `Option<T>` and `Result<T, E>` prelude with `?` error propagation, generic structs/enums/impls/functions with type inference & turbofish (`foo::<T>(...)`)
+  - `trait` declarations, default methods, `impl Trait for Type`, `impl Trait` parameters (`&impl Area`), bounded generic static dispatch (`T: TraitA + TraitB`), and dynamic dispatch **trait objects (`&dyn Trait`)** across x86-64, ARM64, and WebAssembly
+  - Capturing closures (`[move] |x: T| ...`), **`FnMut` mutable-capture closures** (`move` `&mut self` + non-`move` scalar stack references), **function items passed as values** (`nums.iter().map(double)` / `apply(double, 21)`), and higher-order generic functions
+  - `impl` blocks, inherent methods (`&self`, `&mut self`, `self`, `Self`), associated functions, and `Box<T>` auto-deref
+  - **Native OS systems stdlib, hardware atomics, OS threads & zero-linker TCP networking** (zero libc / zero pthreads / zero linker on Linux & Windows):
+    - `io::read_line`, `io::read_stdin`, `fs::write`, `fs::read_to_string`, `fs::exists`, `fs::remove_file`, `fs::remove_dir`, `fs::rename`, `fs::create_dir`, `fs::create_dir_all`, `env::arg_count`, `env::arg`, `env::var`, `env::current_dir`, `Instant::now()` / `.elapsed_ns()` / `.elapsed_ms()`, `thread::sleep_ms`
+    - Subprocess execution & live stdout capture: `process::exec`, `Command::new(...).arg(...).status()`, and **`Command::new(...).arg(...).output() -> Output { status, stdout }`** (native pipes via `pipe2`/`fork`/`dup2` on Linux and `CreatePipe`/`CreateProcessA` on Windows)
+    - **Hardware x86-64 atomics & native OS threads**: `AtomicI64` (`new`, `load`, `store`, `fetch_add`, `compare_exchange`, `as_ptr`, `load_ptr`, `fetch_add_ptr` emitting `lfence`/`xchg`/`lock xadd`/`lock cmpxchg`) and **`thread::spawn(worker, arg) -> JoinHandle` / `handle.join() -> i64`** (Linux `mmap` + `SYS_clone` + `SYS_futex` + `munmap`; Windows `CreateThread` + `WaitForSingleObject`)
+    - **Zero-linker TCP networking**: `TcpListener::bind_local`, `.accept`, `TcpStream::connect_local`, `.write_str`, `.read_to_string`, `.close` with RAII `Drop` (raw Linux socket syscalls / on-demand Windows `WS2_32.dll`)
+  - Conditional compilation & compile-time macros: `#[cfg(...)]` (on items & statements, supporting `feature`, `target_os`, `target_arch`, `test`, `not`, `all`, `any`), `cfg!(...)`, `env!("...")`, and `include_str!("...")` (including `$OUT_DIR/...`)
+  - Safe references, reborrows, lifetime bounds, `static`/`const`, `Box<T>` heap ownership with drop flags, and `unsafe` raw pointers
+  - Standard macros & native testing: `assert!`, `assert_eq!`, `assert_ne!`, `panic!`, `todo!`, `unreachable!`, `print!`/`println!`/`eprint!`/`eprintln!` (with `{}` and `{:?}`), plus `#[test]` native unit-test execution via `blitz test [FILE.rs | filter]`
+  - Full C ABI / FFI interop (integers, pointers, `f32`/`f64` floats, and **`#[repr(C)]` struct-by-value** up to 8 bytes): `extern "C" { fn ...; }` with mandatory `unsafe`, `#[no_mangle] pub extern "C" fn ...` exports, ELF64 `SHN_UNDEF` & COFF `.obj`/`.a`/`.lib` relocations for `gcc`/`ld` linking (SysV AMD64 & Win64 ABI), and zero-linker Windows PE64 multi-DLL FFI (`KERNEL32.dll`, `ucrtbase.dll`)
+  - Multi-file `mod`/`use` resolution, **native `Cargo.toml` & `Blitz.toml` parsing**, `[workspace]` multi-member topological orchestration (`-p <pkg>`) with **`[workspace.dependencies]` inheritance (`dep = { workspace = true }`)**, **`blitz add` / `blitz remove`**, **native `tests/*.rs` integration test auto-discovery** in `blitz test`, `[features]` (`--features`, `--no-default-features`, `--all-features`), native-first `build.rs` scripts (`cargo:rustc-cfg`, `cargo:rustc-env`, `cargo:rerun-if-changed`, `OUT_DIR`), SemVer dependency resolver + official **crates.io Sparse Registry Index** client (`index.crates.io` NDJSON + `BLITZ_SPARSE_INDEX` mirror + transitive resolution + tarball SHA-256 `cksum` verification) + **`Blitz.lock`** (`--locked`, `--offline`, `blitz tree`, `blitz lock`), and a **native incremental SHA-256 build cache** (`target/blitz/cache/`)
+- **Cargo-compatible project & build tooling**:
+  - `blitz new <name>` / `blitz init` (`Blitz.toml` + `Cargo.toml` dual scaffolding or `--blitz-only`)
+  - `blitz add <crate[@ver]> [--path <p>] [--git <url>] [--features f1,f2] [--workspace]` & `blitz remove <crate>`
+  - `blitz --fast <file.rs>` / `blitz --fast build|run` — compiles natively in milliseconds and falls back seamlessly to cached `rustc` for full `std`/external-crate programs
+  - `blitz bench <file.rs>` — compares Blitz zero-linker native compile time against uncached and cached `rustc`
+  - `blitz cached`, `blitz graph`, `blitz release --onefile|--onedir`, `blitz doctor`, and Cargo pass-through (`build`, `run`, `test`, `check`, `clean`, `fmt`, `clippy`, `doc`)
 
 ## Build and test
-
-Requires Rust 1.85.1 and Cargo.
 
 ```sh
 cargo build --release --offline
 cargo test --offline
 ```
 
-## Usage
+## Quick start
 
 ```sh
-./target/release/blitz native examples/native/arithmetic.rs -o arithmetic
+# Check toolchain and run built-in native & ARM64 self-tests
+blitz doctor
+
+# Compile and run instantly with the zero-linker native backend
+blitz --fast examples/native/showcase.rs
+
+# Benchmark Blitz independent native vs rustc
+blitz bench examples/native/showcase.rs
+
+# Scaffold and run a Blitz-native project
+blitz new hello_blitz --blitz-only
+cd hello_blitz && blitz run
 ```
 
-See [development status](IMPLEMENTATION_STATUS.md) and [implementation plan](IMPLEMENTATION_PLAN.md) for progress and limitations.
+See [development status](IMPLEMENTATION_STATUS.md) and [implementation plan](IMPLEMENTATION_PLAN.md) for detailed milestones and verification notes.

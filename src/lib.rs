@@ -30,11 +30,18 @@ pub mod graph;
 
 pub mod backend;
 
+pub mod macros;
 pub mod frontend;
+pub mod mono;
+pub mod desugar;
 
 pub mod ir;
 
 pub mod native;
+pub mod pe;
+pub mod coff;
+pub mod macho;
+pub mod wasm;
 pub mod optimizer;
 
 pub mod arm64;
@@ -43,5 +50,8 @@ pub mod arm_codegen;
 
 pub mod friendly;
 pub mod package;
+pub mod registry;
+pub mod project;
+pub mod devtools;
 
 pub mod doctor;

@@ -53,6 +53,12 @@ pub fn object(module: &Module) -> Result<Vec<u8>, String> {
     crate::native::arm_object(text,symbols,calls)
 }
 
+/// Emit a macOS `aarch64-apple-darwin` Mach-O 64-bit relocatable object file.
+pub fn macho_object(module: &Module) -> Result<Vec<u8>, String> {
+    let (text, symbols, calls) = generate(module, true)?;
+    crate::macho::emit_macho64(&text, &symbols, &[], &calls, true)
+}
+
 fn generate(module: &Module, object:bool) -> Result<(Vec<u8>,Vec<(String,u64,u64)>,Vec<(u64,String)>), String> {
     let wide = module.has_wide_values() || module.has_unsigned_values();
     if !wide && !object && module.procedures.len()==1 { if let Ok(code)=leaf(module) {return Ok((code,vec![],vec![]));} }
@@ -64,7 +70,7 @@ fn generate(module: &Module, object:bool) -> Result<(Vec<u8>,Vec<(String,u64,u64
     for p in main.into_iter().chain(module.procedures.iter().filter(|p|p.name!="main")) {
         let start=words.len(); addresses.insert(p.name.clone(),start);
         let mut slots=0usize;
-        for op in &p.operations {let id=match op {Op::StaticAddress{id,..}|Op::HeapAlloc{id,..}|Op::IndirectLoad{id,..}|Op::Address{id,..}|Op::Cast{id,..}|Op::UnsignedConstant{id,..}|Op::Constant64{id,..}|Op::Constant{id,..}|Op::UnaryNeg{id,..}|Op::Binary{id,..}|Op::Copy{id,..}|Op::Parameter{id,..}|Op::Compare{id,..}|Op::IndexedLoad{id,..}=>Some(*id),Op::Call{id,..}=>*id,Op::HeapFree{..}|Op::HeapStore{..}|Op::ReturnStore{..}|Op::IndexedStore{..}|Op::Return{..}|Op::BranchFalse{..}|Op::Jump{..}|Op::Label{..}=>None};if let Some(id)=id {slots=slots.max(id+1);}}
+        for op in &p.operations {let id=match op {Op::StaticAddress{id,..}|Op::StaticBytes{id,..}|Op::FileWrite{id,..}|Op::FileRead{id,..}|Op::GetCmdLine{id,..}|Op::ClockNs{id}|Op::GetEnv{id,..}|Op::StdinRead{id,..}|Op::FsRemove{id,..}|Op::FsMkdir{id,..}|Op::ExecCmd{id,..}|Op::SysCallOp{id,..}|Op::FnAddr{id,..}|Op::HeapAlloc{id,..}|Op::IndirectLoad{id,..}|Op::Address{id,..}|Op::Cast{id,..}|Op::UnsignedConstant{id,..}|Op::Constant64{id,..}|Op::Constant{id,..}|Op::UnaryNeg{id,..}|Op::Binary{id,..}|Op::Copy{id,..}|Op::Parameter{id,..}|Op::Compare{id,..}|Op::IndexedLoad{id,..}=>Some(*id),Op::Call{id,..}=>*id,Op::WriteBytes{..}|Op::WriteSlice{..}|Op::WriteInt{..}|Op::Exit{..}|Op::HeapFree{..}|Op::HeapStore{..}|Op::ReturnStore{..}|Op::IndexedStore{..}|Op::Return{..}|Op::BranchFalse{..}|Op::Jump{..}|Op::Label{..}=>None};if let Some(id)=id {slots=slots.max(id+1);}}
         let frame=(slots*if wide {8}else{4}+8+15)&!15; if frame>4080 {return Err("ARM64 frame too large".into());}
         let lr=((frame-8)/8) as u32;
         words.push(0xd10003ff|((frame as u32)<<10)); words.push(0xf90003fe|(lr<<10));
@@ -76,7 +82,7 @@ fn generate(module: &Module, object:bool) -> Result<(Vec<u8>,Vec<(String,u64,u64
         let mut types=std::collections::HashMap::new();
         for op in &p.operations {
             let ty=|id:&usize| types.get(id).copied().unwrap_or(Type::I32);
-            let result=match op {Op::StaticAddress{id,..}=>Some((*id,Type::Usize)),Op::HeapAlloc{id,..}=>Some((*id,Type::Usize)),Op::IndirectLoad{id,ty,..}=>Some((*id,*ty)),Op::Address{id,..}=>Some((*id,Type::Usize)),Op::Cast{id,to,..}=>Some((*id,*to)),Op::Parameter{id,index}=>Some((*id,p.params[*index])),Op::UnsignedConstant{id,ty,..}=>Some((*id,*ty)),Op::Constant64{id,..}=>Some((*id,Type::I64)),Op::Constant{id,..}=>Some((*id,Type::I32)),Op::Copy{id,value}|Op::UnaryNeg{id,value}=>Some((*id,ty(value))),Op::Binary{id,lhs,..}=>Some((*id,ty(lhs))),Op::Compare{id,..}=>Some((*id,Type::Bool)),Op::IndexedLoad{id,base,..}=>Some((*id,ty(base))),Op::Call{id:Some(id),name,..}=>Some((*id,module.procedures.iter().find(|p|p.name==*name).ok_or("unknown callee")?.result)),_=>None};
+            let result=match op {Op::StaticAddress{id,..}|Op::StaticBytes{id,..}|Op::GetCmdLine{id,..}=>Some((*id,Type::Usize)),Op::FileWrite{id,..}|Op::FsRemove{id,..}|Op::FsMkdir{id,..}=>Some((*id,Type::Bool)),Op::FileRead{id,..}|Op::GetEnv{id,..}|Op::StdinRead{id,..}=>Some((*id,Type::Isize)),Op::ExecCmd{id,..}=>Some((*id,Type::I32)),Op::SysCallOp{id,..}=>Some((*id,Type::I64)),Op::FnAddr{id,..}=>Some((*id,Type::Usize)),Op::ClockNs{id}=>Some((*id,Type::U64)),Op::HeapAlloc{id,..}=>Some((*id,Type::Usize)),Op::IndirectLoad{id,ty,..}=>Some((*id,*ty)),Op::Address{id,..}=>Some((*id,Type::Usize)),Op::Cast{id,to,..}=>Some((*id,*to)),Op::Parameter{id,index}=>Some((*id,p.params[*index])),Op::UnsignedConstant{id,ty,..}=>Some((*id,*ty)),Op::Constant64{id,..}=>Some((*id,Type::I64)),Op::Constant{id,..}=>Some((*id,Type::I32)),Op::Copy{id,value}|Op::UnaryNeg{id,value}=>Some((*id,ty(value))),Op::Binary{id,lhs,..}=>Some((*id,ty(lhs))),Op::Compare{id,..}=>Some((*id,Type::Bool)),Op::IndexedLoad{id,base,..}=>Some((*id,ty(base))),Op::Call{id:Some(id),name,..}=>Some((*id,module.procedures.iter().find(|p|p.name==*name).ok_or("unknown callee")?.result)),_=>None};
             let sf=match op {Op::UnaryNeg{value,..}=>ty(value),Op::Binary{lhs,..}|Op::Compare{lhs,..}=>ty(lhs),_=>Type::I32};
             let bits=match sf{Type::I8|Type::U8=>8,Type::I16|Type::U16=>16,Type::I64|Type::Isize|Type::U64|Type::Usize|Type::F64=>64,_=>32};
             let unsigned=matches!(sf,Type::U8|Type::U16|Type::U32|Type::U64|Type::Usize);
@@ -112,9 +118,100 @@ fn generate(module: &Module, object:bool) -> Result<(Vec<u8>,Vec<(String,u64,u64
             Op::IndirectLoad{id,pointer,ty}=>{words.push(load(*pointer,11));words.push(if matches!(ty,Type::I64|Type::Isize|Type::U64|Type::Usize|Type::F64){0xf9400169}else if matches!(ty,Type::I8|Type::U8|Type::Bool){0x39400169}else if matches!(ty,Type::I16|Type::U16){0x79400169}else{0xb9400169});normalize_narrow(&mut words,*ty);words.push(store(*id,9));},
             Op::HeapStore{pointer,value,ty}=>{words.push(load(*pointer,11));words.push(load(*value,9));words.push(match ty{Type::I8|Type::U8|Type::Bool=>0x39000169,Type::I16|Type::U16=>0x79000169,Type::I64|Type::U64|Type::Isize|Type::Usize|Type::F64=>0xf9000169,_=>0xb9000169});},
             Op::StaticAddress{id,words:data,align}=>{while (words.len()*4+8)%align!=0{words.push(0xd503201f);}words.push(0x10000049);words.push(0x14000000|(1+2*data.len()) as u32);for value in data{words.push(*value as u32);words.push((*value>>32) as u32);}words.push(store(*id,9));},
+            Op::StaticBytes{id,bytes}=>{
+                if bytes.is_empty() {
+                    words.push(0xd2800009); // MOVZ X9, #0
+                } else {
+                    let word_count=(bytes.len()+3)/4;
+                    words.push(0x10000049); // ADR X9, +8
+                    words.push(0x14000000 | (1+word_count) as u32);
+                    for chunk in bytes.chunks(4) {
+                        let mut b=[0u8;4];
+                        b[..chunk.len()].copy_from_slice(chunk);
+                        words.push(u32::from_le_bytes(b));
+                    }
+                }
+                words.push(store(*id,9));
+            },
             Op::Address{id,base}=>{words.push(0x910003e9|((slot_index(*base) as u32*8)<<10));words.push(store(*id,9));},
             Op::ReturnStore{pointer,offset,value}=>{words.push(load(*pointer,11));words.push(load(*value,9));words.push(0x9100016b|((*offset as u32*8)<<10));words.push(0xf9000169);},
             Op::Call{id,name,args}=>{let extra=(args.len().saturating_sub(8)*8+15)&!15;if extra>4080{return Err("ARM64 outgoing argument area too large".into());}if extra>0{words.push(0xd10003ff|((extra as u32)<<10));}let scale=if wide{8}else{4};for (i,a) in args.iter().enumerate().skip(8){let slot=slot_index(*a)+extra/scale;if slot>4095{return Err("ARM64 outgoing argument offset too large".into());}words.push(load_offset(slot,9));words.push(0xf90003e9|(((i-8) as u32)<<10));}for (i,a) in args.iter().take(8).enumerate(){let slot=slot_index(*a)+extra/scale;if slot>4095{return Err("ARM64 outgoing argument offset too large".into());}words.push(load_offset(slot,i as u32));}calls.push((words.len(),name.clone()));words.push(0x94000000);if extra>0{words.push(0x910003ff|((extra as u32)<<10));}if let Some(id)=id{if wide && result.is_some_and(|(_,t)|!matches!(t,Type::I64|Type::Isize|Type::U64|Type::Usize|Type::F64)){words.push(0x0b0003e0);}words.push(store(*id,0));}},
+            Op::WriteBytes{fd,bytes}=>{
+                if !bytes.is_empty() {
+                    let word_count=(bytes.len()+3)/4;
+                    words.push(0x10000041); // ADR X1, +8
+                    words.push(0x14000000 | (1+word_count) as u32); // B +(4 + word_count*4)
+                    for chunk in bytes.chunks(4) {
+                        let mut b=[0u8;4];
+                        b[..chunk.len()].copy_from_slice(chunk);
+                        words.push(u32::from_le_bytes(b));
+                    }
+                    words.push(0xd2800000 | (u32::from(*fd)<<5)); // MOVZ X0, #fd
+                    let len=bytes.len() as u64;
+                    words.push(0xd2800002 | (((len & 0xffff) as u32)<<5)); // MOVZ X2, len_lo
+                    if len>>16 != 0 { words.push(0xf2a00002 | ((((len>>16) & 0xffff) as u32)<<5)); }
+                    words.extend([0xd2800808,0xd4000001]); // MOVZ X8, #64; SVC #0
+                }
+            },
+            Op::WriteSlice{fd,ptr,len}=>{
+                words.push(load(*ptr,1));
+                words.push(load(*len,2));
+                words.push(0xb4000082); // CBZ X2, +16
+                words.push(0xd2800000 | (u32::from(*fd)<<5));
+                words.extend([0xd2800808,0xd4000001]);
+            },
+            Op::WriteInt{fd,value,signed}=>{
+                words.push(load(*value,9));
+                words.extend([0xd10083ff,0x910083e1,0x910083ed,0xd280000e]);
+                if *signed {
+                    words.extend([0xeb1f013f,0x5400006a,0xd280002e,0xcb0903e9]);
+                }
+                words.extend([
+                    0xd280014a,
+                    0x9aca092b,
+                    0x9b0aa56c,
+                    0x9100c18c,
+                    0xd1000421,
+                    0x3900002c,
+                    0x91000169,
+                    0xeb1f013f,
+                    0x54ffff21,
+                ]);
+                if *signed {
+                    words.extend([0xeb1f01df,0x54000080,0xd1000421,0xd28005ac,0x3900002c]);
+                }
+                words.push(0xcb0101a2); // SUB X2, X13, X1
+                words.push(0xd2800000 | (u32::from(*fd)<<5));
+                words.extend([0xd2800808,0xd4000001,0x910083ff]);
+            },
+            Op::Exit{code}=>{
+                words.push(load(*code,0));
+                words.extend([0xd2800ba8,0xd4000001,0xd4200000]); // MOVZ X8, #93; SVC #0; BRK #0
+            },
+            Op::FileWrite{id,..}=>{
+                words.push(0xd2800009); // sandboxed VM: return false
+                words.push(store(*id,9));
+            },
+            Op::FileRead{id,..}=>{
+                words.push(0x92800009); // MOVN X9, #0 (-1)
+                words.push(store(*id,9));
+            },
+            Op::GetCmdLine{id,..}=>{
+                words.push(0xd2800009); // MOVZ X9, #0
+                words.push(store(*id,9));
+            },
+            Op::ClockNs{id}=>{
+                words.push(0xd2800009); // MOVZ X9, #0 (sandboxed)
+                words.push(store(*id,9));
+            },
+            Op::GetEnv{id,..}|Op::StdinRead{id,..}|Op::ExecCmd{id,..}|Op::SysCallOp{id,..}=>{
+                words.push(0x92800009); // MOVN X9, #0 (-1)
+                words.push(store(*id,9));
+            },
+            Op::FsRemove{id,..}|Op::FsMkdir{id,..}|Op::FnAddr{id,..}=>{
+                words.push(0xd2800009); // MOVZ X9, #0 (false/0)
+                words.push(store(*id,9));
+            },
             Op::Return{value}=>{if let Some(v)=value {words.push(load(*v,0));}words.push(0xf94003fe|(lr<<10));words.push(0x910003ff|((frame as u32)<<10));words.push(0xd65f03c0);},
         } if let Some((id,t))=result {types.insert(id,t);} }
         for (at,label,conditional) in branches {let delta=*labels.get(&label).ok_or("missing ARM64 label")? as i64-at as i64;let bits=if conditional{19}else{26};if !(-(1i64<<(bits-1))..(1i64<<(bits-1))).contains(&delta){return Err("ARM64 branch out of range".into());}words[at]|=((delta as u32)&((1u32<<bits)-1))<<if conditional{5}else{0};}
