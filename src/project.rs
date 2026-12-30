@@ -86,6 +86,7 @@ fn parse_string_array(val: &str) -> io::Result<Vec<String>> {
         let s = p
             .strip_prefix('"')
             .and_then(|x| x.strip_suffix('"'))
+            .or_else(|| p.strip_prefix('\'').and_then(|x| x.strip_suffix('\'')))
             .ok_or_else(|| err(format!("expected quoted string in TOML array: {p}")))?;
         items.push(s.to_string());
     }
@@ -467,6 +468,9 @@ pub fn parse_manifest(path: &Path) -> io::Result<Manifest> {
             if !valid_pkg_name(key) {
                 return Err(err(format!("invalid dependency name '{key}' in {}", path.display())));
             }
+            if val.starts_with('{') && val.contains("optional") && val.contains("true") {
+                continue;
+            }
             let spec = parse_dep_spec_value(base_dir, path, key, val, true)?;
 
             if let DepSpec::Path { ref path, .. } = spec {
@@ -719,6 +723,23 @@ fn run_build_script(
     Ok((abs_out_dir, parsed))
 }
 
+fn populate_cargo_pkg_env(cfg: &mut CompileConfig, name: &str, version: &str, pkg_dir: &Path) {
+    cfg.env_vars.insert("CARGO_PKG_NAME".into(), name.to_string());
+    cfg.env_vars.insert("CARGO_PKG_VERSION".into(), version.to_string());
+    let base_ver = version.split('-').next().unwrap_or(version);
+    let pre = version.split_once('-').map(|(_, p)| p).unwrap_or("");
+    let mut parts = base_ver.split('.');
+    let major = parts.next().unwrap_or("0");
+    let minor = parts.next().unwrap_or("0");
+    let patch = parts.next().unwrap_or("0");
+    cfg.env_vars.insert("CARGO_PKG_VERSION_MAJOR".into(), major.to_string());
+    cfg.env_vars.insert("CARGO_PKG_VERSION_MINOR".into(), minor.to_string());
+    cfg.env_vars.insert("CARGO_PKG_VERSION_PATCH".into(), patch.to_string());
+    cfg.env_vars.insert("CARGO_PKG_VERSION_PRE".into(), pre.to_string());
+    let abs_dir = fs::canonicalize(pkg_dir).unwrap_or_else(|_| pkg_dir.to_path_buf());
+    cfg.env_vars.insert("CARGO_MANIFEST_DIR".into(), abs_dir.to_string_lossy().to_string());
+}
+
 /// Build a `CompileConfig` for a package (features + build.rs outputs + standard `CARGO_PKG_*` env vars).
 fn prepare_compile_config(
     pkg_dir: &Path,
@@ -738,10 +759,7 @@ fn prepare_compile_config(
     if is_test {
         cfg.cfgs.insert("test".into());
     }
-    cfg.env_vars.insert("CARGO_PKG_NAME".into(), manifest.name.clone());
-    cfg.env_vars.insert("CARGO_PKG_VERSION".into(), manifest.version.clone());
-    let abs_dir = fs::canonicalize(pkg_dir).unwrap_or_else(|_| pkg_dir.to_path_buf());
-    cfg.env_vars.insert("CARGO_MANIFEST_DIR".into(), abs_dir.to_string_lossy().to_string());
+    populate_cargo_pkg_env(&mut cfg, &manifest.name, &manifest.version, pkg_dir);
 
     let mut extra_inputs = Vec::new();
     let manifest_file = pkg_dir.join("Blitz.toml");
@@ -1354,8 +1372,18 @@ fn build_proc_macro_runner(
     crate_name: &str,
     target_root: &Path,
 ) -> io::Result<(PathBuf, Vec<crate::frontend::ProcMacroDecl>)> {
+    let mut pm_cfg = CompileConfig::host_default();
+    pm_cfg.base_dir = dep_entry.parent().map(Path::to_path_buf);
+    let pkg_dir = dep_entry.parent().and_then(|p| if p.ends_with("src") { p.parent() } else { Some(p) }).unwrap_or(Path::new("."));
+    let pm_manifest = pkg_dir.join("Cargo.toml");
+    let (pm_name, pm_ver) = if pm_manifest.is_file() {
+        parse_manifest(&pm_manifest).map(|m| (m.name, m.version)).unwrap_or_else(|_| (crate_name.to_string(), "0.0.0".to_string()))
+    } else {
+        (crate_name.to_string(), "0.0.0".to_string())
+    };
+    populate_cargo_pkg_env(&mut pm_cfg, &pm_name, &pm_ver, pkg_dir);
     let src = fs::read_to_string(dep_entry)?;
-    let prog = crate::frontend::parse_program_with_config(&src, &CompileConfig::host_default()).map_err(err)?;
+    let prog = crate::frontend::parse_program_with_config(&src, &pm_cfg).map_err(err)?;
     let pm_dir = target_root.join("blitz").join("proc_macros");
     fs::create_dir_all(&pm_dir)?;
     let runner_src = pm_dir.join(format!("{crate_name}_runner.rs"));
@@ -1382,9 +1410,7 @@ fn build_proc_macro_runner(
         "{src}\nfn main() {{\n    let kind = env::arg(1usize).unwrap();\n    let path = env::arg(2usize).unwrap();\n    let inp = fs::read_to_string(path.as_str()).unwrap();\n{dispatch}}}\n"
     );
     fs::write(&runner_src, &full_src)?;
-    let mut cfg = CompileConfig::host_default();
-    cfg.base_dir = dep_entry.parent().map(Path::to_path_buf);
-    let _ = compile_independent_native_cached(&runner_src, &[], &cfg, &[], &runner_exe, false, None).map_err(err)?;
+    let _ = compile_independent_native_cached(&runner_src, &[], &pm_cfg, &[], &runner_exe, false, None).map_err(err)?;
     Ok((runner_exe, prog.proc_macros))
 }
 

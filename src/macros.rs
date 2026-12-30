@@ -265,7 +265,7 @@ fn parse_pattern(toks: &[Tok]) -> Result<Vec<PatItem>, String> {
             let Some(Tok::Ident(kind)) = toks.get(i + 3) else {
                 return Err(format!("macro_rules: expected fragment specifier after `${var}:`"));
             };
-            if !matches!(kind.as_str(), "expr" | "ident" | "ty" | "lit" | "stmt" | "block" | "tt" | "meta" | "path" | "item" | "vis" | "lifetime") {
+            if !matches!(kind.as_str(), "expr" | "ident" | "ty" | "lit" | "literal" | "stmt" | "block" | "tt" | "meta" | "path" | "item" | "vis" | "lifetime") {
                 return Err(format!("macro_rules: unsupported fragment specifier `:{kind}`"));
             }
             out.push(PatItem::Capture(var.clone(), kind.clone()));
@@ -333,7 +333,7 @@ fn match_pat_at(
                     }
                     None
                 }
-                "lit" => {
+                "lit" | "literal" => {
                     if let Some(t) = input.get(ii) {
                         let is_lit = matches!(t, Tok::Lit(_))
                             || matches!(t, Tok::Ident(w) if w == "true" || w == "false");

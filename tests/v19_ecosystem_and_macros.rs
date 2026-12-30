@@ -130,6 +130,14 @@ fn main() {
     }).sum();
     assert_eq!(sum, 9);
     assert_eq!(inspected, 9);
+
+    let opt = Option::Some(42);
+    let Some(extracted) = opt else { return; };
+    assert_eq!(extracted, 42);
+
+    let mut uninit_u64: u64;
+    uninit_u64 = 99u64;
+    assert_eq!(uninit_u64, 99u64);
     println!("v19_stdlib_ok");
 }
 "#;
