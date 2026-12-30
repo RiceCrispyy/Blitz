@@ -691,6 +691,11 @@ impl String {
         }
         String { ptr: ptr, len: n, cap: n }
     }
+    fn from_view(s: &str) -> String {
+        String { ptr: s.as_ptr(), len: s.len(), cap: 0usize }
+    }
+    fn to_string(&self) -> String { self.clone() }
+    fn to_owned(&self) -> String { self.clone() }
     fn len(&self) -> usize { self.len }
     fn capacity(&self) -> usize { self.cap }
     fn is_empty(&self) -> bool { self.len == 0usize }
@@ -797,6 +802,100 @@ impl String {
             self.push_u64(n as u64);
         }
     }
+    fn push_u64_radix(&mut self, n: u64, base: u64, upper: bool) {
+        if n == 0u64 {
+            self.push_byte(48u8);
+            return;
+        }
+        let mut buf: [u8; 64] = [0u8; 64];
+        let mut count = 0usize;
+        let mut cur = n;
+        while cur > 0u64 {
+            let d = (cur % base) as u8;
+            if d < 10u8 {
+                buf[count] = 48u8 + d;
+            } else if upper {
+                buf[count] = 65u8 + (d - 10u8);
+            } else {
+                buf[count] = 97u8 + (d - 10u8);
+            }
+            count = count + 1usize;
+            cur = cur / base;
+        }
+        while count > 0usize {
+            count = count - 1usize;
+            self.push_byte(buf[count]);
+        }
+    }
+    fn push_f64(&mut self, x: f64, prec: i64) {
+        if x != x {
+            self.push_str("NaN");
+            return;
+        }
+        let mut v = x;
+        if v < 0.0 {
+            self.push_byte(45u8);
+            v = -v;
+        }
+        let p = if prec < 0i64 { 6i64 } else if prec > 12i64 { 12i64 } else { prec };
+        let mut scale = 1.0;
+        let mut k = 0i64;
+        while k < p {
+            scale = scale * 10.0;
+            k = k + 1i64;
+        }
+        let total = (v * scale + 0.5) as u64;
+        let iscale = scale as u64;
+        let ipart = total / iscale;
+        let fpart = total % iscale;
+        self.push_u64(ipart);
+        if p > 0i64 {
+            self.push_byte(46u8);
+            let mut div = iscale / 10u64;
+            let mut rem = fpart;
+            while div > 0u64 {
+                let d = (rem / div) as u8;
+                self.push_byte(48u8 + d);
+                rem = rem % div;
+                div = div / 10u64;
+            }
+        }
+    }
+    fn push_padded(&mut self, s: &String, width: usize, align: u8, fill: u8) {
+        if s.len >= width {
+            self.push_str(s.as_str());
+            return;
+        }
+        let pad = width - s.len;
+        if align == 60u8 {
+            self.push_str(s.as_str());
+            let mut i = 0usize;
+            while i < pad { self.push_byte(fill); i = i + 1usize; }
+        } else if align == 94u8 {
+            let lpad = pad / 2usize;
+            let rpad = pad - lpad;
+            let mut i = 0usize;
+            while i < lpad { self.push_byte(fill); i = i + 1usize; }
+            self.push_str(s.as_str());
+            i = 0usize;
+            while i < rpad { self.push_byte(fill); i = i + 1usize; }
+        } else {
+            let mut start = 0usize;
+            if fill == 48u8 && s.len > 0usize {
+                let b0 = s.byte_at(0usize);
+                if b0 == 45u8 || b0 == 43u8 {
+                    self.push_byte(b0);
+                    start = 1usize;
+                }
+            }
+            let mut i = 0usize;
+            while i < pad { self.push_byte(fill); i = i + 1usize; }
+            while start < s.len {
+                self.push_byte(s.byte_at(start));
+                start = start + 1usize;
+            }
+        }
+    }
     fn byte_at(&self, idx: usize) -> u8 {
         assert!(idx < self.len, "String byte_at out of bounds");
         unsafe { blitz_load_u8(self.ptr + idx) }
@@ -892,6 +991,113 @@ impl String {
             if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 { e = e - 1usize; } else { break; }
         }
         self.substr(s, e)
+    }
+    fn trim_start(&self) -> String {
+        let mut s = 0usize;
+        while s < self.len {
+            let b = unsafe { blitz_load_u8(self.ptr + s) };
+            if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 { s = s + 1usize; } else { break; }
+        }
+        self.substr(s, self.len)
+    }
+    fn trim_end(&self) -> String {
+        let mut e = self.len;
+        while e > 0usize {
+            let b = unsafe { blitz_load_u8(self.ptr + e - 1usize) };
+            if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 { e = e - 1usize; } else { break; }
+        }
+        self.substr(0usize, e)
+    }
+    fn strip_prefix(&self, pat: &str) -> Option<String> {
+        if !self.starts_with(pat) { return Option::<String>::None; }
+        Option::Some(self.substr(pat.len(), self.len))
+    }
+    fn strip_suffix(&self, pat: &str) -> Option<String> {
+        if !self.ends_with(pat) { return Option::<String>::None; }
+        Option::Some(self.substr(0usize, self.len - pat.len()))
+    }
+    fn parse_u64(&self) -> Result<u64, i32> {
+        let t = self.trim();
+        if t.len == 0usize { return Result::<u64, i32>::Err(-1); }
+        let mut i = 0usize;
+        if unsafe { blitz_load_u8(t.ptr) } == 43u8 { i = 1usize; }
+        if i >= t.len { return Result::<u64, i32>::Err(-1); }
+        let mut acc = 0u64;
+        while i < t.len {
+            let b = unsafe { blitz_load_u8(t.ptr + i) };
+            if b < 48u8 || b > 57u8 { return Result::<u64, i32>::Err(-2); }
+            acc = acc * 10u64 + ((b - 48u8) as u64);
+            i = i + 1usize;
+        }
+        Result::Ok(acc)
+    }
+    fn parse_usize(&self) -> Result<usize, i32> {
+        match self.parse_u64() {
+            Result::Ok(v) => Result::Ok(v as usize),
+            Result::Err(e) => Result::<usize, i32>::Err(e),
+        }
+    }
+    fn parse_f64(&self) -> Result<f64, i32> {
+        let t = self.trim();
+        if t.len == 0usize { return Result::<f64, i32>::Err(-1); }
+        let mut i = 0usize;
+        let mut neg = false;
+        let first = unsafe { blitz_load_u8(t.ptr) };
+        if first == 45u8 { neg = true; i = 1usize; }
+        else if first == 43u8 { i = 1usize; }
+        if i >= t.len { return Result::<f64, i32>::Err(-1); }
+        let mut acc = 0.0;
+        let mut has_digit = false;
+        while i < t.len {
+            let b = unsafe { blitz_load_u8(t.ptr + i) };
+            if b >= 48u8 && b <= 57u8 {
+                acc = acc * 10.0 + ((b - 48u8) as f64);
+                has_digit = true;
+                i = i + 1usize;
+            } else { break; }
+        }
+        if i < t.len && unsafe { blitz_load_u8(t.ptr + i) } == 46u8 {
+            i = i + 1usize;
+            let mut scale = 0.1;
+            while i < t.len {
+                let b = unsafe { blitz_load_u8(t.ptr + i) };
+                if b >= 48u8 && b <= 57u8 {
+                    acc = acc + ((b - 48u8) as f64) * scale;
+                    scale = scale * 0.1;
+                    has_digit = true;
+                    i = i + 1usize;
+                } else { break; }
+            }
+        }
+        if !has_digit { return Result::<f64, i32>::Err(-2); }
+        if i < t.len && (unsafe { blitz_load_u8(t.ptr + i) } == 101u8 || unsafe { blitz_load_u8(t.ptr + i) } == 69u8) {
+            i = i + 1usize;
+            let mut eneg = false;
+            if i < t.len {
+                let eb = unsafe { blitz_load_u8(t.ptr + i) };
+                if eb == 45u8 { eneg = true; i = i + 1usize; }
+                else if eb == 43u8 { i = i + 1usize; }
+            }
+            let mut exp = 0i32;
+            while i < t.len {
+                let b = unsafe { blitz_load_u8(t.ptr + i) };
+                if b >= 48u8 && b <= 57u8 { exp = exp * 10 + ((b - 48u8) as i32); i = i + 1usize; }
+                else { break; }
+            }
+            let mut k = 0i32;
+            while k < exp {
+                if eneg { acc = acc / 10.0; } else { acc = acc * 10.0; }
+                k = k + 1;
+            }
+        }
+        if i != t.len { return Result::<f64, i32>::Err(-2); }
+        Result::Ok(if neg { -acc } else { acc })
+    }
+    fn parse_bool(&self) -> Result<bool, i32> {
+        let t = self.trim();
+        if t.eq_str("true") { return Result::Ok(true); }
+        if t.eq_str("false") { return Result::Ok(false); }
+        Result::<bool, i32>::Err(-1)
     }
     fn replace(&self, from: &str, to: &str) -> String {
         let flen = from.len();
@@ -1339,6 +1545,33 @@ impl {mangled} {{
         }}
         out
     }}
+    fn nth(&mut self, n: usize) -> Option<{elem}> {{
+        let idx = self.pos + n;
+        if idx >= self.data.len() {{
+            self.pos = self.data.len();
+            return Option::<{elem}>::None;
+        }}
+        self.pos = idx + 1usize;
+        Option::Some(self.data.at(idx))
+    }}
+    fn last(self) -> Option<{elem}> {{
+        let mut src = self.data;
+        if self.pos >= src.len() {{ return Option::<{elem}>::None; }}
+        Option::Some(src.at(src.len() - 1usize))
+    }}
+    fn rev(self) -> {mangled} {{
+        let mut src = self.data;
+        let avail = if self.pos >= src.len() {{ 0usize }} else {{ src.len() - self.pos }};
+        let mut out = {vec_ty}::with_capacity(avail);
+        let mut i = src.len();
+        while i > self.pos {{
+            i = i - 1usize;
+            out.push(src.at(i));
+        }}
+        {mangled} {{ data: out, pos: 0usize }}
+    }}
+    fn cloned(self) -> {mangled} {{ self }}
+    fn copied(self) -> {mangled} {{ self }}
 {sum_method}
 {min_max_methods}
     fn drop(&mut self) {{
@@ -1688,6 +1921,483 @@ impl {mangled} {{
     }}
 }}
 "#)
+}
+
+fn generate_rc_source(
+    mangled: &str,
+    elem: &str,
+    sz: usize,
+    load_body: &str,
+    store_body: &str,
+    extra_helpers: &str,
+    atomic: bool,
+) -> String {
+    let total_sz = 8 + sz;
+    let inc = if atomic {
+        "let _prev = unsafe { blitz_sys_op(22, self.ptr, 1usize, 0usize, 0usize) };"
+    } else {
+        "let cur = unsafe { blitz_load_usize(self.ptr) }; unsafe { blitz_store_usize(self.ptr, cur + 1usize); }"
+    };
+    let dec_is_last = if atomic {
+        "let __last = unsafe { blitz_sys_op(22, self.ptr, (0usize - 1usize), 0usize, 0usize) } == 1i64;"
+    } else {
+        "let cur = unsafe { blitz_load_usize(self.ptr) }; unsafe { blitz_store_usize(self.ptr, cur - 1usize); } let __last = cur == 1usize;"
+    };
+    let count_expr = if atomic {
+        "unsafe { blitz_sys_op(20, self.ptr, 0usize, 0usize, 0usize) } as usize"
+    } else {
+        "unsafe { blitz_load_usize(self.ptr) }"
+    };
+    format!(r#"
+struct {mangled} {{
+    ptr: usize,
+}}
+impl {mangled} {{
+    {extra_helpers}
+    fn __load_elem(addr: usize) -> {elem} {{ {load_body} }}
+    fn __store_elem(addr: usize, val: {elem}) {{ {store_body} }}
+    fn new(val: {elem}) -> {mangled} {{
+        let ptr = unsafe {{ blitz_alloc_bytes({total_sz}usize) }};
+        unsafe {{ blitz_store_usize(ptr, 1usize); }}
+        {mangled}::__store_elem(ptr + 8usize, val);
+        {mangled} {{ ptr: ptr }}
+    }}
+    fn clone(&self) -> {mangled} {{
+        {inc}
+        {mangled} {{ ptr: self.ptr }}
+    }}
+    fn strong_count(&self) -> usize {{
+        if self.ptr == 0usize {{ return 0usize; }}
+        {count_expr}
+    }}
+    fn get(&self) -> {elem} {{
+        {mangled}::__load_elem(self.ptr + 8usize)
+    }}
+    fn as_ptr(&self) -> usize {{ self.ptr + 8usize }}
+    fn drop(&mut self) {{
+        if self.ptr != 0usize {{
+            {dec_is_last}
+            if __last {{
+                unsafe {{ blitz_free_bytes(self.ptr, {total_sz}usize); }}
+            }}
+            self.ptr = 0usize;
+        }}
+    }}
+}}
+"#)
+}
+
+fn generate_cell_source(
+    mangled: &str,
+    elem: &str,
+    sz: usize,
+    load_body: &str,
+    store_body: &str,
+    extra_helpers: &str,
+) -> String {
+    let total_sz = 8 + sz;
+    format!(r#"
+struct {mangled} {{
+    ptr: usize,
+}}
+impl {mangled} {{
+    {extra_helpers}
+    fn __load_elem(addr: usize) -> {elem} {{ {load_body} }}
+    fn __store_elem(addr: usize, val: {elem}) {{ {store_body} }}
+    fn new(val: {elem}) -> {mangled} {{
+        let ptr = unsafe {{ blitz_alloc_bytes({total_sz}usize) }};
+        unsafe {{ blitz_store_usize(ptr, 1usize); }}
+        {mangled}::__store_elem(ptr + 8usize, val);
+        {mangled} {{ ptr: ptr }}
+    }}
+    fn clone(&self) -> {mangled} {{
+        let cur = unsafe {{ blitz_load_usize(self.ptr) }};
+        unsafe {{ blitz_store_usize(self.ptr, cur + 1usize); }}
+        {mangled} {{ ptr: self.ptr }}
+    }}
+    fn get(&self) -> {elem} {{
+        {mangled}::__load_elem(self.ptr + 8usize)
+    }}
+    fn set(&self, val: {elem}) {{
+        {mangled}::__store_elem(self.ptr + 8usize, val);
+    }}
+    fn replace(&self, val: {elem}) -> {elem} {{
+        let old = {mangled}::__load_elem(self.ptr + 8usize);
+        {mangled}::__store_elem(self.ptr + 8usize, val);
+        old
+    }}
+    fn drop(&mut self) {{
+        if self.ptr != 0usize {{
+            let cur = unsafe {{ blitz_load_usize(self.ptr) }};
+            if cur <= 1usize {{
+                unsafe {{ blitz_free_bytes(self.ptr, {total_sz}usize); }}
+            }} else {{
+                unsafe {{ blitz_store_usize(self.ptr, cur - 1usize); }}
+            }}
+            self.ptr = 0usize;
+        }}
+    }}
+}}
+"#)
+}
+
+fn generate_refcell_source(
+    mangled: &str,
+    ref_mangled: &str,
+    refmut_mangled: &str,
+    elem: &str,
+    sz: usize,
+    load_body: &str,
+    store_body: &str,
+    extra_helpers: &str,
+) -> String {
+    let total_sz = 16 + sz;
+    format!(r#"
+struct {ref_mangled} {{
+    ptr: usize,
+}}
+impl {ref_mangled} {{
+    {extra_helpers}
+    fn __load_elem(addr: usize) -> {elem} {{ {load_body} }}
+    fn get(&self) -> {elem} {{
+        {ref_mangled}::__load_elem(self.ptr + 16usize)
+    }}
+    fn drop(&mut self) {{
+        if self.ptr != 0usize {{
+            let st = unsafe {{ blitz_load_i64(self.ptr + 8usize) }};
+            unsafe {{ blitz_store_i64(self.ptr + 8usize, st - 1i64); }}
+            self.ptr = 0usize;
+        }}
+    }}
+}}
+struct {refmut_mangled} {{
+    ptr: usize,
+}}
+impl {refmut_mangled} {{
+    {extra_helpers}
+    fn __load_elem(addr: usize) -> {elem} {{ {load_body} }}
+    fn __store_elem(addr: usize, val: {elem}) {{ {store_body} }}
+    fn get(&self) -> {elem} {{
+        {refmut_mangled}::__load_elem(self.ptr + 16usize)
+    }}
+    fn set(&mut self, val: {elem}) {{
+        {refmut_mangled}::__store_elem(self.ptr + 16usize, val);
+    }}
+    fn drop(&mut self) {{
+        if self.ptr != 0usize {{
+            unsafe {{ blitz_store_i64(self.ptr + 8usize, 0i64); }}
+            self.ptr = 0usize;
+        }}
+    }}
+}}
+struct {mangled} {{
+    ptr: usize,
+}}
+impl {mangled} {{
+    {extra_helpers}
+    fn __load_elem(addr: usize) -> {elem} {{ {load_body} }}
+    fn __store_elem(addr: usize, val: {elem}) {{ {store_body} }}
+    fn new(val: {elem}) -> {mangled} {{
+        let ptr = unsafe {{ blitz_alloc_bytes({total_sz}usize) }};
+        unsafe {{ blitz_store_usize(ptr, 1usize); }}
+        unsafe {{ blitz_store_i64(ptr + 8usize, 0i64); }}
+        {mangled}::__store_elem(ptr + 16usize, val);
+        {mangled} {{ ptr: ptr }}
+    }}
+    fn clone(&self) -> {mangled} {{
+        let cur = unsafe {{ blitz_load_usize(self.ptr) }};
+        unsafe {{ blitz_store_usize(self.ptr, cur + 1usize); }}
+        {mangled} {{ ptr: self.ptr }}
+    }}
+    fn borrow(&self) -> {ref_mangled} {{
+        let st = unsafe {{ blitz_load_i64(self.ptr + 8usize) }};
+        assert!(st >= 0i64, "RefCell already mutably borrowed");
+        unsafe {{ blitz_store_i64(self.ptr + 8usize, st + 1i64); }}
+        {ref_mangled} {{ ptr: self.ptr }}
+    }}
+    fn borrow_mut(&self) -> {refmut_mangled} {{
+        let st = unsafe {{ blitz_load_i64(self.ptr + 8usize) }};
+        assert!(st == 0i64, "RefCell already borrowed");
+        unsafe {{ blitz_store_i64(self.ptr + 8usize, -1i64); }}
+        {refmut_mangled} {{ ptr: self.ptr }}
+    }}
+    fn get(&self) -> {elem} {{
+        {mangled}::__load_elem(self.ptr + 16usize)
+    }}
+    fn replace(&self, val: {elem}) -> {elem} {{
+        let st = unsafe {{ blitz_load_i64(self.ptr + 8usize) }};
+        assert!(st == 0i64, "RefCell already borrowed");
+        let old = {mangled}::__load_elem(self.ptr + 16usize);
+        {mangled}::__store_elem(self.ptr + 16usize, val);
+        old
+    }}
+    fn drop(&mut self) {{
+        if self.ptr != 0usize {{
+            let cur = unsafe {{ blitz_load_usize(self.ptr) }};
+            if cur <= 1usize {{
+                unsafe {{ blitz_free_bytes(self.ptr, {total_sz}usize); }}
+            }} else {{
+                unsafe {{ blitz_store_usize(self.ptr, cur - 1usize); }}
+            }}
+            self.ptr = 0usize;
+        }}
+    }}
+}}
+"#)
+}
+
+fn generate_btreemap_source(mangled: &str, key_ty: &str, val_ty: &str) -> Result<String, String> {
+    if matches!(key_ty, "f32" | "f64") {
+        return Err(format!("BTreeMap key type '{key_ty}' does not implement Ord"));
+    }
+    let key_is_str = matches!(key_ty, "String" | "&str" | "&'static str");
+    let (vsz, vload, vstore, vis_bool) = vec_elem_spec(val_ty)
+        .ok_or_else(|| format!("BTreeMap value type '{val_ty}' currently supports scalar types"))?;
+    let val_load_expr = |addr: &str| if vis_bool { format!("unsafe {{ {vload}({addr}) != 0u8 }}") } else { format!("unsafe {{ {vload}({addr}) }}") };
+    let val_store_stmt = |addr: &str, v: &str| if vis_bool { format!("unsafe {{ {vstore}({addr}, if {v} {{ 1u8 }} else {{ 0u8 }}); }}") } else { format!("unsafe {{ {vstore}({addr}, {v}); }}") };
+    let vl_idx = val_load_expr(&format!("self.vals_ptr + idx * {vsz}usize"));
+    let vl_mid = val_load_expr(&format!("self.vals_ptr + mid * {vsz}usize"));
+    let vl_nxt = val_load_expr(&format!("self.vals_ptr + (i + 1usize) * {vsz}usize"));
+    let vs_shift_r = val_store_stmt(&format!("self.vals_ptr + i * {vsz}usize"), &val_load_expr(&format!("self.vals_ptr + (i - 1usize) * {vsz}usize")));
+    let vs_shift_l = val_store_stmt(&format!("self.vals_ptr + i * {vsz}usize"), &vl_nxt);
+    let vs_copy = val_store_stmt(&format!("nv + i * {vsz}usize"), &val_load_expr(&format!("self.vals_ptr + i * {vsz}usize")));
+
+    let (k_fields, k_init, k_cmp, k_store_new, k_shift_r, k_shift_l, k_grow, k_drop_all, k_param_ty, k_eq_ret) = if key_is_str {
+        (
+            "keys_ptr: usize, keys_len: usize,".to_string(),
+            "keys_ptr: 0usize, keys_len: 0usize,".to_string(),
+            // Compare key at index `mid` against `&k` (String view): returns -1, 0, 1.
+            r#"
+    fn __cmp_at(&self, idx: usize, kp: usize, kl: usize) -> i32 {
+        let ep = unsafe { blitz_load_usize(self.keys_ptr + idx * 8usize) };
+        let el = unsafe { blitz_load_usize(self.keys_len + idx * 8usize) };
+        let min_l = if el < kl { el } else { kl };
+        let mut i = 0usize;
+        while i < min_l {
+            let a = unsafe { blitz_load_u8(ep + i) };
+            let b = unsafe { blitz_load_u8(kp + i) };
+            if a < b { return -1i32; }
+            if a > b { return 1i32; }
+            i = i + 1usize;
+        }
+        if el < kl { -1i32 } else if el > kl { 1i32 } else { 0i32 }
+    }
+"# .to_string(),
+            r#"
+        let klen = key.len();
+        let kbuf = unsafe { blitz_alloc_bytes(if klen == 0usize { 1usize } else { klen }) };
+        let ksrc = key.as_ptr();
+        let mut ci = 0usize;
+        while ci < klen { unsafe { blitz_store_u8(kbuf + ci, blitz_load_u8(ksrc + ci)); } ci = ci + 1usize; }
+        unsafe { blitz_store_usize(self.keys_ptr + idx * 8usize, kbuf); }
+        unsafe { blitz_store_usize(self.keys_len + idx * 8usize, klen); }
+"#.to_string(),
+            r#"
+        let ep = unsafe { blitz_load_usize(self.keys_ptr + (i - 1usize) * 8usize) };
+        let el = unsafe { blitz_load_usize(self.keys_len + (i - 1usize) * 8usize) };
+        unsafe { blitz_store_usize(self.keys_ptr + i * 8usize, ep); }
+        unsafe { blitz_store_usize(self.keys_len + i * 8usize, el); }
+"#.to_string(),
+            r#"
+        let ep = unsafe { blitz_load_usize(self.keys_ptr + (i + 1usize) * 8usize) };
+        let el = unsafe { blitz_load_usize(self.keys_len + (i + 1usize) * 8usize) };
+        unsafe { blitz_store_usize(self.keys_ptr + i * 8usize, ep); }
+        unsafe { blitz_store_usize(self.keys_len + i * 8usize, el); }
+"#.to_string(),
+            format!(r#"
+            let nk = unsafe {{ blitz_alloc_bytes(new_cap * 8usize) }};
+            let nkl = unsafe {{ blitz_alloc_bytes(new_cap * 8usize) }};
+            let nv = unsafe {{ blitz_alloc_bytes(new_cap * {vsz}usize) }};
+            let mut i = 0usize;
+            while i < self.len {{
+                unsafe {{ blitz_store_usize(nk + i * 8usize, blitz_load_usize(self.keys_ptr + i * 8usize)); }}
+                unsafe {{ blitz_store_usize(nkl + i * 8usize, blitz_load_usize(self.keys_len + i * 8usize)); }}
+                {vs_copy}
+                i = i + 1usize;
+            }}
+            if self.cap > 0usize {{
+                unsafe {{ blitz_free_bytes(self.keys_ptr, self.cap * 8usize); }}
+                unsafe {{ blitz_free_bytes(self.keys_len, self.cap * 8usize); }}
+                unsafe {{ blitz_free_bytes(self.vals_ptr, self.cap * {vsz}usize); }}
+            }}
+            self.keys_ptr = nk;
+            self.keys_len = nkl;
+            self.vals_ptr = nv;
+            self.cap = new_cap;
+"#),
+            format!(r#"
+        let mut i = 0usize;
+        while i < self.len {{
+            let ep = unsafe {{ blitz_load_usize(self.keys_ptr + i * 8usize) }};
+            let el = unsafe {{ blitz_load_usize(self.keys_len + i * 8usize) }};
+            unsafe {{ blitz_free_bytes(ep, if el == 0usize {{ 1usize }} else {{ el }}); }}
+            i = i + 1usize;
+        }}
+        if self.cap > 0usize {{
+            unsafe {{ blitz_free_bytes(self.keys_ptr, self.cap * 8usize); }}
+            unsafe {{ blitz_free_bytes(self.keys_len, self.cap * 8usize); }}
+            unsafe {{ blitz_free_bytes(self.vals_ptr, self.cap * {vsz}usize); }}
+            self.keys_ptr = 0usize; self.keys_len = 0usize; self.vals_ptr = 0usize; self.len = 0usize; self.cap = 0usize;
+        }}
+"#),
+            "&str".to_string(),
+            "key.as_ptr(), key.len()".to_string(),
+        )
+    } else {
+        let (ksz, kload, kstore, kis_bool) = vec_elem_spec(key_ty)
+            .ok_or_else(|| format!("BTreeMap key type '{key_ty}' currently supports scalar or String/&str keys"))?;
+        let kl_expr = |addr: &str| if kis_bool { format!("unsafe {{ {kload}({addr}) != 0u8 }}") } else { format!("unsafe {{ {kload}({addr}) }}") };
+        let ks_stmt = |addr: &str, v: &str| if kis_bool { format!("unsafe {{ {kstore}({addr}, if {v} {{ 1u8 }} else {{ 0u8 }}); }}") } else { format!("unsafe {{ {kstore}({addr}, {v}); }}") };
+        let kl_mid = kl_expr(&format!("self.keys_ptr + idx * {ksz}usize"));
+        let ks_new = ks_stmt(&format!("self.keys_ptr + idx * {ksz}usize"), "key");
+        let ks_r = ks_stmt(&format!("self.keys_ptr + i * {ksz}usize"), &kl_expr(&format!("self.keys_ptr + (i - 1usize) * {ksz}usize")));
+        let ks_l = ks_stmt(&format!("self.keys_ptr + i * {ksz}usize"), &kl_expr(&format!("self.keys_ptr + (i + 1usize) * {ksz}usize")));
+        let ks_copy = ks_stmt(&format!("nk + i * {ksz}usize"), &kl_expr(&format!("self.keys_ptr + i * {ksz}usize")));
+        (
+            "keys_ptr: usize,".to_string(),
+            "keys_ptr: 0usize,".to_string(),
+            format!(r#"
+    fn __cmp_at(&self, idx: usize, key: {key_ty}) -> i32 {{
+        let ek = {kl_mid};
+        if ek < key {{ -1i32 }} else if ek > key {{ 1i32 }} else {{ 0i32 }}
+    }}
+"#),
+            ks_new,
+            ks_r,
+            ks_l,
+            format!(r#"
+            let nk = unsafe {{ blitz_alloc_bytes(new_cap * {ksz}usize) }};
+            let nv = unsafe {{ blitz_alloc_bytes(new_cap * {vsz}usize) }};
+            let mut i = 0usize;
+            while i < self.len {{
+                {ks_copy}
+                {vs_copy}
+                i = i + 1usize;
+            }}
+            if self.cap > 0usize {{
+                unsafe {{ blitz_free_bytes(self.keys_ptr, self.cap * {ksz}usize); }}
+                unsafe {{ blitz_free_bytes(self.vals_ptr, self.cap * {vsz}usize); }}
+            }}
+            self.keys_ptr = nk;
+            self.vals_ptr = nv;
+            self.cap = new_cap;
+"#),
+            format!(r#"
+        if self.cap > 0usize {{
+            unsafe {{ blitz_free_bytes(self.keys_ptr, self.cap * {ksz}usize); }}
+            unsafe {{ blitz_free_bytes(self.vals_ptr, self.cap * {vsz}usize); }}
+            self.keys_ptr = 0usize; self.vals_ptr = 0usize; self.len = 0usize; self.cap = 0usize;
+        }}
+"#),
+            key_ty.to_string(),
+            "key".to_string(),
+        )
+    };
+    let rem_key_free = if key_is_str {
+        "let ep = unsafe { blitz_load_usize(self.keys_ptr + idx * 8usize) }; let el = unsafe { blitz_load_usize(self.keys_len + idx * 8usize) }; unsafe { blitz_free_bytes(ep, if el == 0usize { 1usize } else { el }); }"
+    } else { "" };
+    let search_args = if key_is_str { "kp: usize, kl: usize" } else { &format!("key: {key_ty}") };
+    let search_call_cmp = if key_is_str { "self.__cmp_at(mid, kp, kl)" } else { "self.__cmp_at(mid, key)" };
+    let vs_at_idx = val_store_stmt(&format!("self.vals_ptr + idx * {vsz}usize"), "val");
+    let vs_at_mid = val_store_stmt(&format!("self.vals_ptr + mid * {vsz}usize"), "val");
+    let insert_key_arg = if key_is_str { "key: &str" } else { &format!("key: {key_ty}") };
+    Ok(format!(r#"
+struct {mangled} {{
+    {k_fields}
+    vals_ptr: usize,
+    len: usize,
+    cap: usize,
+}}
+impl {mangled} {{
+    fn new() -> {mangled} {{
+        {mangled} {{ {k_init} vals_ptr: 0usize, len: 0usize, cap: 0usize }}
+    }}
+    fn len(&self) -> usize {{ self.len }}
+    fn is_empty(&self) -> bool {{ self.len == 0usize }}
+    fn clear(&mut self) {{ self.len = 0usize; }}
+    {k_cmp}
+    fn __grow(&mut self) {{
+        if self.len == self.cap {{
+            let new_cap = if self.cap == 0usize {{ 8usize }} else {{ self.cap * 2usize }};
+            {k_grow}
+        }}
+    }}
+    fn __find(&self, {search_args}) -> usize {{
+        let mut lo = 0usize;
+        let mut hi = self.len;
+        while lo < hi {{
+            let mid = lo + (hi - lo) / 2usize;
+            let c = {search_call_cmp};
+            if c < 0i32 {{ lo = mid + 1usize; }}
+            else {{ hi = mid; }}
+        }}
+        lo
+    }}
+    fn insert(&mut self, {insert_key_arg}, val: {val_ty}) -> Option<{val_ty}> {{
+        let mid = self.__find({k_eq_ret});
+        if mid < self.len && self.__cmp_at(mid, {k_eq_ret}) == 0i32 {{
+            let old = {vl_mid};
+            {vs_at_mid}
+            return Option::Some(old);
+        }}
+        self.__grow();
+        let mut i = self.len;
+        while i > mid {{
+            {k_shift_r}
+            {vs_shift_r}
+            i = i - 1usize;
+        }}
+        let idx = mid;
+        {k_store_new}
+        {vs_at_idx}
+        self.len = self.len + 1usize;
+        Option::<{val_ty}>::None
+    }}
+    fn get(&self, key: {k_param_ty}) -> Option<{val_ty}> {{
+        let idx = self.__find({k_eq_ret});
+        if idx < self.len && self.__cmp_at(idx, {k_eq_ret}) == 0i32 {{
+            return Option::Some({vl_idx});
+        }}
+        Option::<{val_ty}>::None
+    }}
+    fn contains_key(&self, key: {k_param_ty}) -> bool {{
+        let idx = self.__find({k_eq_ret});
+        idx < self.len && self.__cmp_at(idx, {k_eq_ret}) == 0i32
+    }}
+    fn remove(&mut self, key: {k_param_ty}) -> Option<{val_ty}> {{
+        let idx = self.__find({k_eq_ret});
+        if idx >= self.len || self.__cmp_at(idx, {k_eq_ret}) != 0i32 {{
+            return Option::<{val_ty}>::None;
+        }}
+        let old = {vl_idx};
+        {rem_key_free}
+        let mut i = idx;
+        while i + 1usize < self.len {{
+            {k_shift_l}
+            {vs_shift_l}
+            i = i + 1usize;
+        }}
+        self.len = self.len - 1usize;
+        Option::Some(old)
+    }}
+    fn drop(&mut self) {{
+        {k_drop_all}
+    }}
+}}
+"#))
+}
+
+fn generate_btreeset_source(mangled: &str, key_ty: &str) -> Result<String, String> {
+    let k_param = if matches!(key_ty, "String" | "&str" | "&'static str") { "&str" } else { key_ty };
+    let base = generate_btreemap_source(mangled, key_ty, "u8")?;
+    let mut src = base
+        .replace("fn insert(&mut self,", "fn insert_kv(&mut self,")
+        .replace("fn remove(&mut self,", "fn remove_kv(&mut self,")
+        .replace("self.insert(", "self.insert_kv(");
+    src.push_str(&format!(
+        "\nimpl {mangled} {{\n    fn contains(&self, key: {k_param}) -> bool {{ self.contains_key(key) }}\n    fn insert(&mut self, key: {k_param}) -> bool {{\n        self.insert_kv(key, 1u8).is_none()\n    }}\n    fn remove(&mut self, key: {k_param}) -> bool {{\n        self.remove_kv(key).is_some()\n    }}\n}}\n"
+    ));
+    Ok(src)
 }
 
 fn generate_hashset_source(mangled: &str, key_ty: &str) -> Result<String, String> {
@@ -2375,20 +3085,43 @@ fn subst_stmt(s: &mut Stmt, map: &HashMap<String, String>) {
     }
 }
 
-/// Unify a template type pattern (e.g. `&Pair<T, U>` or `T`) with a concrete type (`&Pair__i32__i64`).
+/// Unify a template type pattern (e.g. `&Pair<T, U>`, `&[T]`, or `T`) with a concrete type (`&Pair__i32__i64`, `&Vec__i32`, `Slice__i32`).
 fn unify_type(
     pattern: &str,
     concrete: &str,
     type_params: &HashSet<String>,
     subst: &mut HashMap<String, String>,
+    record_instances: &HashMap<String, (String, Vec<String>)>,
+    enum_instances: &HashMap<String, (String, Vec<String>)>,
 ) {
     if type_params.contains(pattern) {
         subst.entry(pattern.to_string()).or_insert_with(|| concrete.to_string());
         return;
     }
+    if let Some(p_elem) = extract_slice_elem(pattern) {
+        let stripped = strip_ref_box(concrete);
+        if let Some((kind, cargs)) = record_instances.get(stripped) {
+            if kind == "Slice" && cargs.len() == 1 {
+                unify_type(p_elem, &cargs[0], type_params, subst, record_instances, enum_instances);
+                return;
+            }
+            if kind == "Vec" && cargs.len() == 1 && concrete.starts_with('&') {
+                unify_type(p_elem, &cargs[0], type_params, subst, record_instances, enum_instances);
+                return;
+            }
+        }
+        if let Some(arr) = stripped.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            if let Some((c_elem, _)) = arr.rsplit_once(';') {
+                if concrete.starts_with('&') {
+                    unify_type(p_elem, c_elem.trim(), type_params, subst, record_instances, enum_instances);
+                    return;
+                }
+            }
+        }
+    }
     for prefix in ["&'static ", "&mut ", "&", "*mut ", "*const "] {
         if let (Some(p), Some(c)) = (pattern.strip_prefix(prefix), concrete.strip_prefix(prefix)) {
-            unify_type(p, c, type_params, subst);
+            unify_type(p, c, type_params, subst, record_instances, enum_instances);
             return;
         }
     }
@@ -2396,13 +3129,21 @@ fn unify_type(
         pattern.strip_prefix("Box<").and_then(|s| s.strip_suffix('>')),
         concrete.strip_prefix("Box<").and_then(|s| s.strip_suffix('>')),
     ) {
-        unify_type(p, c, type_params, subst);
+        unify_type(p, c, type_params, subst, record_instances, enum_instances);
         return;
     }
-    if let (Some((pb, pargs)), Some((cb, cargs))) = (split_generic_type(pattern), split_generic_type(concrete)) {
-        if pb == cb && pargs.len() == cargs.len() {
-            for (pa, ca) in pargs.iter().zip(cargs.iter()) {
-                unify_type(pa, ca, type_params, subst);
+    if let Some((pb, pargs)) = split_generic_type(pattern) {
+        if let Some((cb, cargs)) = split_generic_type(concrete) {
+            if pb == cb && pargs.len() == cargs.len() {
+                for (pa, ca) in pargs.iter().zip(cargs.iter()) {
+                    unify_type(pa, ca, type_params, subst, record_instances, enum_instances);
+                }
+            }
+        } else if let Some((cb, cargs)) = record_instances.get(concrete).or_else(|| enum_instances.get(concrete)) {
+            if cb == pb && pargs.len() == cargs.len() {
+                for (pa, ca) in pargs.iter().zip(cargs.iter()) {
+                    unify_type(pa, ca, type_params, subst, record_instances, enum_instances);
+                }
             }
         }
     }
@@ -2688,6 +3429,9 @@ impl MonoCtx {
 
     /// Ensure any `Name<Args>` inside `ty` is instantiated as a concrete Record/Enum (plus its generic impl methods).
     fn ensure_type(&mut self, ty: &str) -> Result<String, String> {
+        if ty.starts_with("impl ") {
+            return Ok(ty.to_string());
+        }
         if let Some(elem) = extract_slice_elem(ty) {
             return self.ensure_type(&format!("Slice<{elem}>"));
         }
@@ -2737,7 +3481,7 @@ impl MonoCtx {
                         let (sz, load_body, store_body, helpers) = self.elem_stride_and_codec(&mangled, &concrete_args[0])?;
                         generate_vec_source_with_codec(&mangled, &concrete_args[0], sz, &load_body, &store_body, &helpers)
                     };
-                    let parsed = frontend::parse_program(&src)?;
+                    let parsed = frontend::parse_internal_program(&src)?;
                     for r in parsed.records {
                         self.concrete_record_fields.insert(r.name.clone(), r.fields.clone());
                         self.record_instances.insert(r.name.clone(), ("Vec".into(), concrete_args.clone()));
@@ -2761,7 +3505,7 @@ impl MonoCtx {
                     self.bump_instantiations()?;
                     let (sz, load_body, _, helpers) = self.elem_stride_and_codec(&mangled, &concrete_args[0])?;
                     let src = generate_slice_source_with_codec(&mangled, &concrete_args[0], sz, &load_body, &helpers);
-                    let parsed = frontend::parse_program(&src)?;
+                    let parsed = frontend::parse_internal_program(&src)?;
                     for r in parsed.records {
                         self.concrete_record_fields.insert(r.name.clone(), r.fields.clone());
                         self.record_instances.insert(r.name.clone(), ("Slice".into(), concrete_args.clone()));
@@ -2785,7 +3529,7 @@ impl MonoCtx {
                 if self.concrete_record_names.insert(mangled.clone()) {
                     self.bump_instantiations()?;
                     let src = generate_vec_iter_source(&mangled, &vec_ty, &concrete_args[0]);
-                    let parsed = frontend::parse_program(&src)?;
+                    let parsed = frontend::parse_internal_program(&src)?;
                     for r in parsed.records {
                         self.concrete_record_fields.insert(r.name.clone(), r.fields.clone());
                         self.record_instances.insert(r.name.clone(), ("VecIter".into(), concrete_args.clone()));
@@ -2796,6 +3540,133 @@ impl MonoCtx {
                         if self.instantiated_fns.insert(f.name.clone()) {
                             self.fn_queue.push_back(f);
                         }
+                    }
+                }
+                return Ok(mangled);
+            }
+
+            if base == "$tuple" && !self.generic_records.contains_key("$tuple") {
+                if self.concrete_record_names.insert(mangled.clone()) {
+                    self.bump_instantiations()?;
+                    let fields: Vec<(String, String)> = concrete_args
+                        .iter()
+                        .enumerate()
+                        .map(|(i, t)| (i.to_string(), t.clone()))
+                        .collect();
+                    let rec = Record {
+                        name: mangled.clone(),
+                        type_params: vec![],
+                        fields: fields.clone(),
+                        repr: RecordRepr::Rust,
+                        derives: vec![],
+                    };
+                    self.concrete_record_fields.insert(mangled.clone(), fields.clone());
+                    self.record_instances.insert(mangled.clone(), ("$tuple".into(), concrete_args.clone()));
+                    self.concrete_records.push(rec);
+                    let all_scalar = concrete_args.iter().all(|t| matches!(t.as_str(), "i8"|"i16"|"i32"|"i64"|"isize"|"u8"|"u16"|"u32"|"u64"|"usize"|"f32"|"f64"|"bool"));
+                    if all_scalar {
+                        let _ = self.emit_record_derives(&mangled, &fields, &["PartialEq".into(), "Debug".into(), "Clone".into()]);
+                    }
+                }
+                return Ok(mangled);
+            }
+
+            if (base == "Rc" || base == "Arc") && !self.generic_records.contains_key(base) {
+                if concrete_args.len() != 1 { return Err(format!("{base} expects 1 type argument")); }
+                if self.concrete_record_names.insert(mangled.clone()) {
+                    self.bump_instantiations()?;
+                    let (sz, load_body, store_body, helpers) = self.elem_stride_and_codec(&mangled, &concrete_args[0])?;
+                    let src = generate_rc_source(&mangled, &concrete_args[0], sz, &load_body, &store_body, &helpers, base == "Arc");
+                    let parsed = frontend::parse_program(&src)?;
+                    for r in parsed.records {
+                        self.concrete_record_fields.insert(r.name.clone(), r.fields.clone());
+                        self.record_instances.insert(r.name.clone(), (base.into(), concrete_args.clone()));
+                        self.concrete_records.push(r);
+                    }
+                    for f in parsed.functions {
+                        self.fn_returns.insert(f.name.clone(), f.result.as_ref().map(|r| mangle_type(r)));
+                        if self.instantiated_fns.insert(f.name.clone()) { self.fn_queue.push_back(f); }
+                    }
+                }
+                return Ok(mangled);
+            }
+
+            if base == "Cell" && !self.generic_records.contains_key("Cell") {
+                if concrete_args.len() != 1 { return Err("Cell expects 1 type argument".into()); }
+                if self.concrete_record_names.insert(mangled.clone()) {
+                    self.bump_instantiations()?;
+                    let (sz, load_body, store_body, helpers) = self.elem_stride_and_codec(&mangled, &concrete_args[0])?;
+                    let src = generate_cell_source(&mangled, &concrete_args[0], sz, &load_body, &store_body, &helpers);
+                    let parsed = frontend::parse_program(&src)?;
+                    for r in parsed.records {
+                        self.concrete_record_fields.insert(r.name.clone(), r.fields.clone());
+                        self.record_instances.insert(r.name.clone(), ("Cell".into(), concrete_args.clone()));
+                        self.concrete_records.push(r);
+                    }
+                    for f in parsed.functions {
+                        self.fn_returns.insert(f.name.clone(), f.result.as_ref().map(|r| mangle_type(r)));
+                        if self.instantiated_fns.insert(f.name.clone()) { self.fn_queue.push_back(f); }
+                    }
+                }
+                return Ok(mangled);
+            }
+
+            if base == "RefCell" && !self.generic_records.contains_key("RefCell") {
+                if concrete_args.len() != 1 { return Err("RefCell expects 1 type argument".into()); }
+                if self.concrete_record_names.insert(mangled.clone()) {
+                    self.bump_instantiations()?;
+                    let ref_m = format!("{mangled}__Ref");
+                    let refmut_m = format!("{mangled}__RefMut");
+                    let (sz, load_body, store_body, helpers) = self.elem_stride_and_codec(&mangled, &concrete_args[0])?;
+                    let src = generate_refcell_source(&mangled, &ref_m, &refmut_m, &concrete_args[0], sz, &load_body, &store_body, &helpers);
+                    let parsed = frontend::parse_program(&src)?;
+                    for r in parsed.records {
+                        self.concrete_record_fields.insert(r.name.clone(), r.fields.clone());
+                        let kind = if r.name == ref_m { "Ref" } else if r.name == refmut_m { "RefMut" } else { "RefCell" };
+                        self.record_instances.insert(r.name.clone(), (kind.into(), concrete_args.clone()));
+                        self.concrete_records.push(r);
+                    }
+                    for f in parsed.functions {
+                        self.fn_returns.insert(f.name.clone(), f.result.as_ref().map(|r| mangle_type(r)));
+                        if self.instantiated_fns.insert(f.name.clone()) { self.fn_queue.push_back(f); }
+                    }
+                }
+                return Ok(mangled);
+            }
+
+            if base == "BTreeMap" && !self.generic_records.contains_key("BTreeMap") {
+                if concrete_args.len() != 2 { return Err(format!("BTreeMap expects 2 type arguments, got {}", concrete_args.len())); }
+                if self.concrete_record_names.insert(mangled.clone()) {
+                    self.bump_instantiations()?;
+                    let src = generate_btreemap_source(&mangled, &concrete_args[0], &concrete_args[1])?;
+                    let parsed = frontend::parse_program(&src)?;
+                    for r in parsed.records {
+                        self.concrete_record_fields.insert(r.name.clone(), r.fields.clone());
+                        self.record_instances.insert(r.name.clone(), ("BTreeMap".into(), concrete_args.clone()));
+                        self.concrete_records.push(r);
+                    }
+                    for f in parsed.functions {
+                        self.fn_returns.insert(f.name.clone(), f.result.as_ref().map(|r| mangle_type(r)));
+                        if self.instantiated_fns.insert(f.name.clone()) { self.fn_queue.push_back(f); }
+                    }
+                }
+                return Ok(mangled);
+            }
+
+            if base == "BTreeSet" && !self.generic_records.contains_key("BTreeSet") {
+                if concrete_args.len() != 1 { return Err(format!("BTreeSet expects 1 type argument, got {}", concrete_args.len())); }
+                if self.concrete_record_names.insert(mangled.clone()) {
+                    self.bump_instantiations()?;
+                    let src = generate_btreeset_source(&mangled, &concrete_args[0])?;
+                    let parsed = frontend::parse_program(&src)?;
+                    for r in parsed.records {
+                        self.concrete_record_fields.insert(r.name.clone(), r.fields.clone());
+                        self.record_instances.insert(r.name.clone(), ("BTreeSet".into(), concrete_args.clone()));
+                        self.concrete_records.push(r);
+                    }
+                    for f in parsed.functions {
+                        self.fn_returns.insert(f.name.clone(), f.result.as_ref().map(|r| mangle_type(r)));
+                        if self.instantiated_fns.insert(f.name.clone()) { self.fn_queue.push_back(f); }
                     }
                 }
                 return Ok(mangled);
@@ -3390,7 +4261,8 @@ impl MonoCtx {
                 for t in ["f32", "f64", "i128", "u128", "usize", "isize", "i64", "u64", "u32", "i32", "i16", "u16", "i8", "u8"] {
                     if s.ends_with(t) { return Some(t.to_string()); }
                 }
-                if s.contains('.') { Some("f64".into()) } else { Some("i32".into()) }
+                let is_float = !s.starts_with("0x") && !s.starts_with("0X") && !s.starts_with("0b") && !s.starts_with("0B") && !s.starts_with("0o") && !s.starts_with("0O") && !s.ends_with("usize") && !s.ends_with("isize") && (s.contains('.') || s.contains('e') || s.contains('E'));
+                if is_float { Some("f64".into()) } else { Some("i32".into()) }
             }
             Expr::Name(n) => env.get(n).or_else(|| self.const_types.get(n)).cloned(),
             Expr::Path(head, _) => Some(mangle_type(head)),
@@ -3450,7 +4322,7 @@ impl MonoCtx {
                                 let mut subst = HashMap::new();
                                 for ((_, fty), a) in vdef.fields.iter().zip(args.iter()) {
                                     if let Some(at) = self.infer_expr_type(a, env) {
-                                        unify_type(fty, &at, &tps, &mut subst);
+                                        unify_type(fty, &at, &tps, &mut subst, &self.record_instances, &self.enum_instances);
                                     }
                                 }
                                 if etpl.type_params.iter().all(|tp| subst.contains_key(tp)) {
@@ -3595,6 +4467,8 @@ impl MonoCtx {
             name: call_name.clone(),
             source_line: 0,
             is_test: false,
+            test_ignore: false,
+            test_should_panic: false,
             is_extern_c: false,
             type_params: vec![],
             lifetime_bounds: vec![],
@@ -3630,7 +4504,87 @@ impl MonoCtx {
             }
         }
 
-        // 1b. Built-in `vec![...]` and `vec![val; count]` macros.
+        // 1b. Built-in polymorphic tuples and `vec![...]` / `vec![val; count]` macros.
+        if name == "$tuple_lit" {
+            let exp_elems: Option<Vec<String>> = expected.and_then(|exp| {
+                let inner = strip_ref_box(exp);
+                self.record_instances.get(inner)
+                    .filter(|(b, _)| b == "$tuple")
+                    .map(|(_, a)| a.clone())
+                    .or_else(|| split_generic_type(inner).filter(|(b, _)| *b == "$tuple").map(|(_, a)| a))
+            });
+            let mut pargs = Vec::with_capacity(args.len());
+            let mut elem_tys = Vec::with_capacity(args.len());
+            for (i, a) in args.into_iter().enumerate() {
+                let et = exp_elems.as_ref().and_then(|v| v.get(i)).map(String::as_str);
+                let pa = self.process_expr(a, et, env)?;
+                let it = self.infer_expr_type(&pa, env).or_else(|| et.map(str::to_string))
+                    .ok_or_else(|| "cannot infer tuple element type".to_string())?;
+                elem_tys.push(self.ensure_type(&it)?);
+                pargs.push(pa);
+            }
+            let mangled = self.ensure_type(&format!("$tuple<{}>", elem_tys.join(",")))?;
+            let fields = pargs.into_iter().enumerate().map(|(i, e)| (i.to_string(), e)).collect();
+            return Ok(Expr::Record(mangled, fields));
+        }
+        if (name == "$std_cmp_min" || name == "$std_cmp_max" || name == "std::cmp::min" || name == "std::cmp::max") && args.len() == 2 {
+            let is_min = name.ends_with("min");
+            let mut it = args.into_iter();
+            let a = self.process_expr(it.next().unwrap(), expected, env)?;
+            let aty = self.infer_expr_type(&a, env).unwrap_or_else(|| "i32".into());
+            let b = self.process_expr(it.next().unwrap(), Some(&aty), env)?;
+            let op = if is_min { "<=" } else { ">=" };
+            self.closure_counter += 1;
+            let cid = self.closure_counter;
+            let ca = format!("$cmp_a_{cid}");
+            let cb = format!("$cmp_b_{cid}");
+            return Ok(Expr::Block(
+                vec![
+                    Stmt::Let(ca.clone(), None, a),
+                    Stmt::Let(cb.clone(), None, b),
+                ],
+                Some(Box::new(Expr::If(
+                    Box::new(Expr::Compare(op.into(), Box::new(Expr::Name(ca.clone())), Box::new(Expr::Name(cb.clone())))),
+                    Box::new(Expr::Name(ca)),
+                    Box::new(Expr::Name(cb)),
+                ))),
+            ));
+        }
+        if (name == "$std_mem_swap" || name == "std::mem::swap") && args.len() == 2 {
+            let mut it = args.into_iter();
+            let a_arg = self.process_expr(it.next().unwrap(), None, env)?;
+            let b_arg = self.process_expr(it.next().unwrap(), None, env)?;
+            if let (Expr::Borrow(va, true), Expr::Borrow(vb, true)) = (a_arg, b_arg) {
+                self.closure_counter += 1;
+                let tmp = format!("$sw_t_{}", self.closure_counter);
+                return Ok(Expr::Block(
+                    vec![
+                        Stmt::Let(tmp.clone(), None, Expr::Name(va.clone())),
+                        Stmt::Assign(va, Expr::Name(vb.clone())),
+                        Stmt::Assign(vb, Expr::Name(tmp)),
+                    ],
+                    None,
+                ));
+            }
+            return Err("std::mem::swap expects two &mut local variable references".into());
+        }
+        if (name == "$std_mem_replace" || name == "std::mem::replace") && args.len() == 2 {
+            let mut it = args.into_iter();
+            let a_arg = self.process_expr(it.next().unwrap(), None, env)?;
+            let v_arg = self.process_expr(it.next().unwrap(), None, env)?;
+            if let Expr::Borrow(va, true) = a_arg {
+                self.closure_counter += 1;
+                let tmp = format!("$rp_t_{}", self.closure_counter);
+                return Ok(Expr::Block(
+                    vec![
+                        Stmt::Let(tmp.clone(), None, Expr::Name(va.clone())),
+                        Stmt::Assign(va, v_arg),
+                    ],
+                    Some(Box::new(Expr::Name(tmp))),
+                ));
+            }
+            return Err("std::mem::replace expects a &mut local variable reference".into());
+        }
         if name == "$vec_lit" {
             let mut pargs = Vec::with_capacity(args.len());
             for a in args { pargs.push(self.process_expr(a, None, env)?); }
@@ -3700,6 +4654,37 @@ impl MonoCtx {
             }
             if head == "String" && !self.concrete_record_names.contains("String") {
                 self.ensure_string()?;
+            }
+            if (head == "Rc" || head == "Arc" || head == "Cell" || head == "RefCell" || head == "BTreeMap" || head == "BTreeSet") && !self.generic_records.contains_key(head) {
+                let mut pargs = Vec::with_capacity(args.len());
+                for a in args { pargs.push(self.process_expr(a, None, env)?); }
+                if (head == "Rc" || head == "Arc") && member == "clone" && pargs.len() == 1 {
+                    let rty = self.infer_expr_type(&pargs[0], env).unwrap_or_default();
+                    let rb = strip_ref_box(&rty).to_string();
+                    if self.record_instances.get(&rb).is_some_and(|(k, _)| k == head) {
+                        return Ok(Expr::Call(format!("{rb}::clone"), pargs));
+                    }
+                }
+                if (head == "Rc" || head == "Arc") && member == "strong_count" && pargs.len() == 1 {
+                    let rty = self.infer_expr_type(&pargs[0], env).unwrap_or_default();
+                    let rb = strip_ref_box(&rty).to_string();
+                    if self.record_instances.get(&rb).is_some_and(|(k, _)| k == head) {
+                        return Ok(Expr::Call(format!("{rb}::strong_count"), pargs));
+                    }
+                }
+                let gargs: Vec<String> = expected.and_then(|exp| {
+                    let inner = strip_ref_box(exp);
+                    self.record_instances.get(inner)
+                        .filter(|(b, _)| b == head)
+                        .map(|(_, a)| a.clone())
+                        .or_else(|| split_generic_type(inner).filter(|(b, _)| *b == head).map(|(_, a)| a))
+                }).or_else(|| {
+                    if member == "new" && pargs.len() == 1 && matches!(head, "Rc" | "Arc" | "Cell" | "RefCell") {
+                        self.infer_expr_type(&pargs[0], env).map(|t| vec![t])
+                    } else { None }
+                }).ok_or_else(|| format!("cannot infer type argument(s) for '{head}::{member}'; add a type annotation or use '{head}::<T>::{member}(...)'"))?;
+                let mangled = self.ensure_type(&format!("{head}<{}>", gargs.join(",")))?;
+                return Ok(Expr::Call(format!("{mangled}::{member}"), pargs));
             }
             if head == "HashSet" && !self.generic_records.contains_key("HashSet") {
                 let mut pargs = Vec::with_capacity(args.len());
@@ -3809,7 +4794,7 @@ impl MonoCtx {
                     }
                     for ((_, pty), arg) in mtpl.params.iter().zip(pargs.iter()) {
                         if let Some(aty) = self.infer_expr_type(arg, env) {
-                            unify_type(pty, &aty, &tps, &mut subst);
+                            unify_type(pty, &aty, &tps, &mut subst, &self.record_instances, &self.enum_instances);
                         }
                     }
                     let mut gargs = Vec::with_capacity(target_params.len());
@@ -3844,7 +4829,7 @@ impl MonoCtx {
                     }
                     for ((_, fty), arg) in vdef.fields.iter().zip(pargs.iter()) {
                         if let Some(aty) = self.infer_expr_type(arg, env) {
-                            unify_type(fty, &aty, &tps, &mut subst);
+                            unify_type(fty, &aty, &tps, &mut subst, &self.record_instances, &self.enum_instances);
                         }
                     }
                     let mut gargs = Vec::with_capacity(etpl.type_params.len());
@@ -3868,11 +4853,11 @@ impl MonoCtx {
             let mut subst = HashMap::new();
             for ((_, pty), arg) in tpl.params.iter().zip(pargs.iter()) {
                 if let Some(aty) = self.infer_expr_type(arg, env) {
-                    unify_type(pty, &aty, &tps, &mut subst);
+                    unify_type(pty, &aty, &tps, &mut subst, &self.record_instances, &self.enum_instances);
                 }
             }
             if let (Some(ret_tpl), Some(exp)) = (&tpl.result, expected) {
-                unify_type(ret_tpl, exp, &tps, &mut subst);
+                unify_type(ret_tpl, exp, &tps, &mut subst, &self.record_instances, &self.enum_instances);
             }
             let mut gargs = Vec::with_capacity(tpl.type_params.len());
             for (tp, _) in &tpl.type_params {
@@ -3882,13 +4867,54 @@ impl MonoCtx {
                 gargs.push(ca);
             }
             let mangled = self.instantiate_generic_fn(&name, &gargs)?;
-            return Ok(Expr::Call(mangled, pargs));
+            let mut coerced = Vec::with_capacity(pargs.len());
+            for ((_, pty), pa) in tpl.params.iter().zip(pargs.into_iter()) {
+                let sub_p = subst_type(pty, &subst);
+                let exp_p = if extract_slice_elem(&sub_p).is_some() {
+                    self.ensure_type(&sub_p)?
+                } else {
+                    mangle_type(&sub_p)
+                };
+                coerced.push(self.coerce_deref_expr(pa, &exp_p, env)?);
+            }
+            return Ok(Expr::Call(mangled, coerced));
         }
 
-        // 5. Ordinary function call.
+        // 5. Ordinary function call (with deref coercions `&Vec<T> -> &[T]`, `&String -> &str`).
+        let sig_params = self.fn_sigs.get(&name).map(|(ps, _)| ps.clone());
         let mut pargs = Vec::with_capacity(args.len());
-        for a in args { pargs.push(self.process_expr(a, None, env)?); }
+        for (i, a) in args.into_iter().enumerate() {
+            let pexp = sig_params.as_ref().and_then(|ps| ps.get(i)).map(String::as_str);
+            let mut pa = self.process_expr(a, pexp, env)?;
+            if let Some(exp) = pexp {
+                pa = self.coerce_deref_expr(pa, exp, env)?;
+            }
+            pargs.push(pa);
+        }
         Ok(Expr::Call(name, pargs))
+    }
+
+    fn coerce_deref_expr(
+        &mut self,
+        expr: Expr,
+        expected: &str,
+        env: &HashMap<String, String>,
+    ) -> Result<Expr, String> {
+        let Some(aty) = self.infer_expr_type(&expr, env) else { return Ok(expr); };
+        if (expected == "&str" || expected == "&'static str") && matches!(aty.as_str(), "&String" | "&mut String") {
+            return Ok(Expr::MethodCall(Box::new(expr), "as_str".into(), vec![]));
+        }
+        if let Some((exp_kind, exp_args)) = self.record_instances.get(strip_ref_box(expected)).cloned() {
+            if exp_kind == "Slice" && exp_args.len() == 1 {
+                let abase = strip_ref_box(&aty);
+                if let Some((akind, aargs)) = self.record_instances.get(abase).cloned() {
+                    if akind == "Vec" && aargs == exp_args && aty.starts_with('&') {
+                        return self.process_method_call(expr, "as_slice".into(), vec![], env);
+                    }
+                }
+            }
+        }
+        Ok(expr)
     }
 
     #[inline(never)]
@@ -3899,9 +4925,51 @@ impl MonoCtx {
         args: Vec<Expr>,
         env: &HashMap<String, String>,
     ) -> Result<Expr, String> {
+        // Strip method turbofish if present: `parse::<i32>` -> ("parse", Some(["i32"]))
+        let (method_base, turbo_args): (String, Option<Vec<String>>) = if let Some((mb, rest)) = method.split_once("::<") {
+            if let Some(inner) = rest.strip_suffix('>') {
+                let parts: Vec<String> = inner.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+                (mb.to_string(), Some(parts))
+            } else { (method.clone(), None) }
+        } else { (method.clone(), None) };
+        let method = method_base;
+
         let pr = self.process_expr(recv, None, env)?;
         let rty = self.infer_expr_type(&pr, env);
         let rbase = rty.as_deref().map(strip_ref_box).map(str::to_owned);
+
+        // Chained postfix indexing `expr[idx]` lowered via `$index`.
+        if method == "$index" && args.len() == 1 {
+            let idx_e = self.process_expr(args.into_iter().next().unwrap(), None, env)?;
+            if let Some(ref rb) = rbase {
+                if rb == "String" || rb == "&str" || rb == "&'static str" || rb == "$str" {
+                    let srecv = if rb == "String" { pr } else {
+                        if !self.concrete_record_names.contains("String") { self.ensure_string()?; }
+                        Expr::Call("String::from_view".into(), vec![pr])
+                    };
+                    return Ok(Expr::MethodCall(Box::new(srecv), "byte_at".into(), vec![Expr::Cast(Box::new(idx_e), "usize".into())]));
+                }
+                if let Some((kind, _)) = self.record_instances.get(rb) {
+                    if kind == "Vec" || kind == "Slice" {
+                        return Ok(Expr::MethodCall(Box::new(pr), "at".into(), vec![Expr::Cast(Box::new(idx_e), "usize".into())]));
+                    }
+                    if kind == "HashMap" || kind == "BTreeMap" {
+                        return Ok(Expr::MethodCall(Box::new(Expr::MethodCall(Box::new(pr), "get".into(), vec![idx_e])), "unwrap".into(), vec![]));
+                    }
+                }
+            }
+            return Ok(Expr::MethodCall(Box::new(pr), "$index".into(), vec![idx_e]));
+        }
+
+        // String / &str and scalar (char, u8, int, float) methods extracted to keep debug stack frames small.
+        if let Some(ref rb) = rbase {
+            if let Some(res) = self.try_process_str_method(&pr, rb, &method, turbo_args.as_deref(), &args, env)? {
+                return Ok(res);
+            }
+            if let Some(res) = self.try_process_scalar_method(&pr, rb, &method, &args, env)? {
+                return Ok(res);
+            }
+        }
         // Lazily synthesize Vec/Slice view & iterator entry methods on demand.
         if let Some(ref rb) = rbase {
             if let Some((kind, rargs)) = self.record_instances.get(rb).cloned() {
@@ -3967,6 +5035,54 @@ impl MonoCtx {
                         }
                     }
                     return Ok(Expr::MethodCall(Box::new(pr), method, vec![]));
+                } else if kind == "BTreeMap" && rargs.len() == 2 && args.is_empty() && (method == "keys" || method == "values") {
+                    let key_ty = &rargs[0];
+                    let val_ty = &rargs[1];
+                    if method == "keys" {
+                        if matches!(key_ty.as_str(), "String" | "&str" | "&'static str") {
+                            if !self.concrete_record_names.contains("String") { self.ensure_string()?; }
+                            let vec_ty = self.ensure_type("Vec<String>")?;
+                            let fname = format!("{rb}::keys");
+                            if self.instantiated_fns.insert(fname.clone()) {
+                                let src = format!(
+                                    "impl {rb} {{ fn keys(&self) -> {vec_ty} {{ let mut out = {vec_ty}::with_capacity(self.len); let mut idx = 0usize; while idx < self.len {{ let ep = unsafe {{ blitz_load_usize(self.keys_ptr + idx * 8usize) }}; let el = unsafe {{ blitz_load_usize(self.keys_len + idx * 8usize) }}; let mut s = String::with_capacity(el); let mut j = 0usize; while j < el {{ s.push_byte(unsafe {{ blitz_load_u8(ep + j) }}); j = j + 1usize; }} out.push(s); idx = idx + 1usize; }} out }} }}"
+                                );
+                                for f in frontend::parse_internal_program(&src)?.functions {
+                                    self.fn_returns.insert(f.name.clone(), Some(vec_ty.clone()));
+                                    self.fn_queue.push_back(f);
+                                }
+                            }
+                            return Ok(Expr::MethodCall(Box::new(pr), method, vec![]));
+                        } else if let Some((ksz, kload, _, kis_bool)) = vec_elem_spec(key_ty) {
+                            let vec_ty = self.ensure_type(&format!("Vec<{key_ty}>"))?;
+                            let fname = format!("{rb}::keys");
+                            if self.instantiated_fns.insert(fname.clone()) {
+                                let k_load = if kis_bool { format!("{kload}(self.keys_ptr + idx * {ksz}usize) != 0u8") } else { format!("{kload}(self.keys_ptr + idx * {ksz}usize)") };
+                                let src = format!(
+                                    "impl {rb} {{ fn keys(&self) -> {vec_ty} {{ let mut out = {vec_ty}::with_capacity(self.len); let mut idx = 0usize; while idx < self.len {{ out.push(unsafe {{ {k_load} }}); idx = idx + 1usize; }} out }} }}"
+                                );
+                                for f in frontend::parse_internal_program(&src)?.functions {
+                                    self.fn_returns.insert(f.name.clone(), Some(vec_ty.clone()));
+                                    self.fn_queue.push_back(f);
+                                }
+                            }
+                            return Ok(Expr::MethodCall(Box::new(pr), method, vec![]));
+                        }
+                    } else if let Some((vsz, vload, _, vis_bool)) = vec_elem_spec(val_ty) {
+                        let vec_ty = self.ensure_type(&format!("Vec<{val_ty}>"))?;
+                        let fname = format!("{rb}::values");
+                        if self.instantiated_fns.insert(fname.clone()) {
+                            let v_load = if vis_bool { format!("{vload}(self.vals_ptr + idx * {vsz}usize) != 0u8") } else { format!("{vload}(self.vals_ptr + idx * {vsz}usize)") };
+                            let src = format!(
+                                "impl {rb} {{ fn values(&self) -> {vec_ty} {{ let mut out = {vec_ty}::with_capacity(self.len); let mut idx = 0usize; while idx < self.len {{ out.push(unsafe {{ {v_load} }}); idx = idx + 1usize; }} out }} }}"
+                            );
+                            for f in frontend::parse_internal_program(&src)?.functions {
+                                self.fn_returns.insert(f.name.clone(), Some(vec_ty.clone()));
+                                self.fn_queue.push_back(f);
+                            }
+                        }
+                        return Ok(Expr::MethodCall(Box::new(pr), method, vec![]));
+                    }
                 } else if kind == "HashMap" && rargs.len() == 2 && args.is_empty() && (method == "keys" || method == "values") {
                     let key_ty = &rargs[0];
                     let val_ty = &rargs[1];
@@ -4000,6 +5116,106 @@ impl MonoCtx {
                             }
                         }
                         return Ok(Expr::MethodCall(Box::new(pr), method, vec![]));
+                    }
+                } else if kind == "VecIter" && rargs.len() == 1
+                    && matches!(method.as_str(), "enumerate" | "zip" | "chain")
+                {
+                    let elem = rargs[0].clone();
+                    if method == "enumerate" && args.is_empty() {
+                        let pair_ty = self.ensure_type(&format!("$tuple<usize,{elem}>"))?;
+                        let vec_ty = self.ensure_type(&format!("Vec<{pair_ty}>"))?;
+                        let iter_ty = self.ensure_type(&format!("VecIter<{pair_ty}>"))?;
+                        let fname = format!("{rb}::enumerate");
+                        if self.instantiated_fns.insert(fname.clone()) {
+                            let src = format!(
+                                "impl {rb} {{ fn enumerate(self) -> {iter_ty} {{ let mut src = self.data; let avail = if self.pos >= src.len() {{ 0usize }} else {{ src.len() - self.pos }}; let mut out = {vec_ty}::with_capacity(avail); let mut i = self.pos; let mut idx = 0usize; while i < src.len() {{ out.push((idx, src.at(i))); i = i + 1usize; idx = idx + 1usize; }} {iter_ty} {{ data: out, pos: 0usize }} }} }}"
+                            );
+                            for f in frontend::parse_internal_program(&src)?.functions {
+                                self.fn_returns.insert(f.name.clone(), Some(iter_ty.clone()));
+                                self.fn_queue.push_back(f);
+                            }
+                        }
+                        return Ok(Expr::MethodCall(Box::new(pr), method, vec![]));
+                    }
+                    if method == "zip" && args.len() == 1 {
+                        let other_e = self.process_expr(args[0].clone(), None, env)?;
+                        let o_ty = self.infer_expr_type(&other_e, env).unwrap_or_default();
+                        let o_base = strip_ref_box(&o_ty).to_string();
+                        if let Some((okind, oargs)) = self.record_instances.get(&o_base).cloned() {
+                            if okind == "VecIter" && oargs.len() == 1 {
+                                let o_elem = &oargs[0];
+                                let pair_ty = self.ensure_type(&format!("$tuple<{elem},{o_elem}>"))?;
+                                let vec_ty = self.ensure_type(&format!("Vec<{pair_ty}>"))?;
+                                let iter_ty = self.ensure_type(&format!("VecIter<{pair_ty}>"))?;
+                                let mname = format!("zip__{}", mangle_atom(&o_base));
+                                let fname = format!("{rb}::{mname}");
+                                if self.instantiated_fns.insert(fname.clone()) {
+                                    let src = format!(
+                                        "impl {rb} {{ fn {mname}(self, other: {o_base}) -> {iter_ty} {{ let mut a = self.data; let mut b = other.data; let na = if self.pos >= a.len() {{ 0usize }} else {{ a.len() - self.pos }}; let nb = if other.pos >= b.len() {{ 0usize }} else {{ b.len() - other.pos }}; let n = if na < nb {{ na }} else {{ nb }}; let mut out = {vec_ty}::with_capacity(n); let mut i = 0usize; while i < n {{ out.push((a.at(self.pos + i), b.at(other.pos + i))); i = i + 1usize; }} {iter_ty} {{ data: out, pos: 0usize }} }} }}"
+                                    );
+                                    for f in frontend::parse_internal_program(&src)?.functions {
+                                        self.fn_returns.insert(f.name.clone(), Some(iter_ty.clone()));
+                                        self.fn_queue.push_back(f);
+                                    }
+                                }
+                                return Ok(Expr::MethodCall(Box::new(pr), mname, vec![other_e]));
+                            }
+                        }
+                    }
+                    if method == "chain" && args.len() == 1 {
+                        let other_e = self.process_expr(args.into_iter().next().unwrap(), None, env)?;
+                        let vec_ty = self.ensure_type(&format!("Vec<{elem}>"))?;
+                        let fname = format!("{rb}::chain");
+                        if self.instantiated_fns.insert(fname.clone()) {
+                            let src = format!(
+                                "impl {rb} {{ fn chain(self, other: {rb}) -> {rb} {{ let mut a = self.data; let mut b = other.data; let mut out = {vec_ty}::new(); let mut i = self.pos; while i < a.len() {{ out.push(a.at(i)); i = i + 1usize; }} let mut j = other.pos; while j < b.len() {{ out.push(b.at(j)); j = j + 1usize; }} {rb} {{ data: out, pos: 0usize }} }} }}"
+                            );
+                            for f in frontend::parse_internal_program(&src)?.functions {
+                                self.fn_returns.insert(f.name.clone(), Some(rb.clone()));
+                                self.fn_queue.push_back(f);
+                            }
+                        }
+                        return Ok(Expr::MethodCall(Box::new(pr), method, vec![other_e]));
+                    }
+                } else if (kind == "Rc" || kind == "Arc") && rargs.len() == 1
+                    && !matches!(method.as_str(), "clone" | "strong_count" | "get" | "as_ptr" | "drop")
+                {
+                    let inner_ty = rargs[0].clone();
+                    if let Some((ik, iargs)) = self.record_instances.get(&inner_ty).cloned() {
+                        if ik == "RefCell" && (method == "borrow" || method == "borrow_mut") && args.is_empty() {
+                            let guard_ty = if method == "borrow" { format!("{inner_ty}__Ref") } else { format!("{inner_ty}__RefMut") };
+                            let fname = format!("{rb}::{method}");
+                            if self.instantiated_fns.insert(fname.clone()) {
+                                let src = if method == "borrow" {
+                                    format!("impl {rb} {{ fn borrow(&self) -> {guard_ty} {{ let cell_ptr = unsafe {{ blitz_load_usize(self.ptr + 8usize) }}; let st = unsafe {{ blitz_load_i64(cell_ptr + 8usize) }}; assert!(st >= 0i64, \"RefCell already mutably borrowed\"); unsafe {{ blitz_store_i64(cell_ptr + 8usize, st + 1i64); }} {guard_ty} {{ ptr: cell_ptr }} }} }}")
+                                } else {
+                                    format!("impl {rb} {{ fn borrow_mut(&self) -> {guard_ty} {{ let cell_ptr = unsafe {{ blitz_load_usize(self.ptr + 8usize) }}; let st = unsafe {{ blitz_load_i64(cell_ptr + 8usize) }}; assert!(st == 0i64, \"RefCell already borrowed\"); unsafe {{ blitz_store_i64(cell_ptr + 8usize, -1i64); }} {guard_ty} {{ ptr: cell_ptr }} }} }}")
+                                };
+                                for f in frontend::parse_program(&src)?.functions {
+                                    self.fn_returns.insert(f.name.clone(), Some(guard_ty.clone()));
+                                    self.fn_queue.push_back(f);
+                                }
+                            }
+                            return Ok(Expr::MethodCall(Box::new(pr), method, vec![]));
+                        }
+                        if ik == "Mutex" && method == "lock" && args.is_empty() && iargs.len() == 1 {
+                            let guard_ty = mangle_generic_name("MutexGuard", &iargs);
+                            let fname = format!("{rb}::lock");
+                            if self.instantiated_fns.insert(fname.clone()) {
+                                let src = format!(
+                                    "impl {rb} {{ fn lock(&self) -> {guard_ty} {{ let mptr = unsafe {{ blitz_load_usize(self.ptr + 8usize) }}; let m = {inner_ty}::from_raw(mptr); m.lock() }} }}"
+                                );
+                                for f in frontend::parse_program(&src)?.functions {
+                                    self.fn_returns.insert(f.name.clone(), Some(guard_ty.clone()));
+                                    self.fn_queue.push_back(f);
+                                }
+                            }
+                            return Ok(Expr::MethodCall(Box::new(pr), method, vec![]));
+                        }
+                        if ik == "Cell" && matches!(method.as_str(), "get" | "set" | "replace") {
+                            let get_call = Expr::MethodCall(Box::new(pr), "get".into(), vec![]);
+                            return self.process_method_call(get_call, method, args, env);
+                        }
                     }
                 } else if kind == "VecIter" && rargs.len() == 1
                     && matches!(method.as_str(), "filter" | "map" | "any" | "all" | "fold" | "for_each" | "find" | "position")
@@ -4162,6 +5378,314 @@ impl MonoCtx {
         let mut pargs = Vec::with_capacity(args.len());
         for a in args { pargs.push(self.process_expr(a, None, env)?); }
         Ok(Expr::MethodCall(Box::new(pr), method, pargs))
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn try_process_str_method(
+        &mut self,
+        pr: &Expr,
+        rb: &str,
+        method: &str,
+        turbo_args: Option<&[String]>,
+        args: &[Expr],
+        env: &HashMap<String, String>,
+    ) -> Result<Option<Expr>, String> {
+        let is_str_slice = rb == "&str" || rb == "&'static str" || rb == "$str";
+        let is_string = rb == "String";
+        if !is_string && !is_str_slice {
+            return Ok(None);
+        }
+        if is_str_slice && matches!(method,
+            "trim"|"trim_start"|"trim_end"|"starts_with"|"ends_with"|"find"|"contains"|
+            "replace"|"to_uppercase"|"to_lowercase"|"repeat"|"substr"|"strip_prefix"|
+            "strip_suffix"|"byte_at"|"to_string"|"to_owned"|"parse_i32"|"parse_i64"|
+            "parse_u64"|"parse_usize"|"parse_f64"|"parse_bool"|"eq_str"|"chars"|
+            "bytes"|"as_bytes"|"lines"|"split"|"split_whitespace"|"parse"
+        ) {
+            if !self.concrete_record_names.contains("String") { self.ensure_string()?; }
+            let view = Expr::Call("String::from_view".into(), vec![pr.clone()]);
+            let mname = if let Some(ta) = turbo_args { format!("{method}::<{}>", ta.join(",")) } else { method.to_string() };
+            return Ok(Some(self.process_method_call(view, mname, args.to_vec(), env)?));
+        }
+        if !is_string {
+            return Ok(None);
+        }
+        if method == "parse" && args.is_empty() {
+            let target = turbo_args.and_then(|v| v.first()).map(String::as_str).unwrap_or("i32");
+            let pm = match target {
+                "i64"|"isize" => "parse_i64",
+                "u64" => "parse_u64",
+                "usize" => "parse_usize",
+                "f32"|"f64" => "parse_f64",
+                "bool" => "parse_bool",
+                _ => "parse_i32",
+            };
+            return Ok(Some(Expr::MethodCall(Box::new(pr.clone()), pm.into(), vec![])));
+        }
+        if method == "lines" && args.is_empty() {
+            let vec_ty = self.ensure_type("Vec<String>")?;
+            let iter_ty = self.ensure_type("VecIter<String>")?;
+            if self.instantiated_fns.insert("String::lines".into()) {
+                let src = format!(
+                    "impl String {{ fn lines(&self) -> {iter_ty} {{ let n = self.lines_count(); let mut out = {vec_ty}::with_capacity(n); let mut i = 0usize; while i < n {{ out.push(self.line_nth(i)); i = i + 1usize; }} {iter_ty} {{ data: out, pos: 0usize }} }} }}"
+                );
+                for f in frontend::parse_program(&src)?.functions {
+                    self.fn_returns.insert(f.name.clone(), Some(iter_ty.clone()));
+                    self.fn_queue.push_back(f);
+                }
+            }
+            return Ok(Some(Expr::MethodCall(Box::new(pr.clone()), method.into(), vec![])));
+        }
+        if method == "split" && args.len() == 1 {
+            let pat_e = self.process_expr(args[0].clone(), None, env)?;
+            let pat_ty = self.infer_expr_type(&pat_e, env).unwrap_or_else(|| "u32".into());
+            let vec_ty = self.ensure_type("Vec<String>")?;
+            let iter_ty = self.ensure_type("VecIter<String>")?;
+            if matches!(pat_ty.as_str(), "u32" | "u8" | "i32") {
+                if self.instantiated_fns.insert("String::split_byte".into()) {
+                    let src = format!(
+                        "impl String {{ fn split_byte(&self, delim: u8) -> {iter_ty} {{ let n = self.split_count(delim); let mut out = {vec_ty}::with_capacity(n); let mut i = 0usize; while i < n {{ out.push(self.split_nth(delim, i)); i = i + 1usize; }} {iter_ty} {{ data: out, pos: 0usize }} }} }}"
+                    );
+                    for f in frontend::parse_program(&src)?.functions {
+                        self.fn_returns.insert(f.name.clone(), Some(iter_ty.clone()));
+                        self.fn_queue.push_back(f);
+                    }
+                }
+                return Ok(Some(Expr::MethodCall(Box::new(pr.clone()), "split_byte".into(), vec![Expr::Cast(Box::new(pat_e), "u8".into())])));
+            }
+            if self.instantiated_fns.insert("String::split_str".into()) {
+                let src = format!(
+                    "impl String {{ fn split_str(&self, delim: &str) -> {iter_ty} {{ let mut out = {vec_ty}::new(); let dlen = delim.len(); let dptr = delim.as_ptr(); if dlen == 0usize {{ out.push(self.clone()); return {iter_ty} {{ data: out, pos: 0usize }}; }} let mut start = 0usize; let mut i = 0usize; while i + dlen <= self.len {{ let mut j = 0usize; let mut ok = true; while j < dlen {{ if unsafe {{ blitz_load_u8(self.ptr + i + j) }} != unsafe {{ blitz_load_u8(dptr + j) }} {{ ok = false; break; }} j = j + 1usize; }} if ok {{ out.push(self.substr(start, i)); i = i + dlen; start = i; }} else {{ i = i + 1usize; }} }} out.push(self.substr(start, self.len)); {iter_ty} {{ data: out, pos: 0usize }} }} }}"
+                );
+                for f in frontend::parse_program(&src)?.functions {
+                    self.fn_returns.insert(f.name.clone(), Some(iter_ty.clone()));
+                    self.fn_queue.push_back(f);
+                }
+            }
+            let darg = if pat_ty == "&String" || pat_ty == "&mut String" {
+                Expr::MethodCall(Box::new(pat_e), "as_str".into(), vec![])
+            } else { pat_e };
+            return Ok(Some(Expr::MethodCall(Box::new(pr.clone()), "split_str".into(), vec![darg])));
+        }
+        if method == "split_whitespace" && args.is_empty() {
+            let vec_ty = self.ensure_type("Vec<String>")?;
+            let iter_ty = self.ensure_type("VecIter<String>")?;
+            if self.instantiated_fns.insert("String::split_whitespace".into()) {
+                let src = format!(
+                    "impl String {{ fn split_whitespace(&self) -> {iter_ty} {{ let mut out = {vec_ty}::new(); let mut i = 0usize; while i < self.len {{ while i < self.len {{ let b = unsafe {{ blitz_load_u8(self.ptr + i) }}; if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 {{ i = i + 1usize; }} else {{ break; }} }} if i >= self.len {{ break; }} let start = i; while i < self.len {{ let b = unsafe {{ blitz_load_u8(self.ptr + i) }}; if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 {{ break; }} i = i + 1usize; }} out.push(self.substr(start, i)); }} {iter_ty} {{ data: out, pos: 0usize }} }} }}"
+                );
+                for f in frontend::parse_program(&src)?.functions {
+                    self.fn_returns.insert(f.name.clone(), Some(iter_ty.clone()));
+                    self.fn_queue.push_back(f);
+                }
+            }
+            return Ok(Some(Expr::MethodCall(Box::new(pr.clone()), method.into(), vec![])));
+        }
+        if method == "bytes" && args.is_empty() {
+            let vec_ty = self.ensure_type("Vec<u8>")?;
+            let iter_ty = self.ensure_type("VecIter<u8>")?;
+            if self.instantiated_fns.insert("String::bytes".into()) {
+                let src = format!(
+                    "impl String {{ fn bytes(&self) -> {iter_ty} {{ let mut out = {vec_ty}::with_capacity(self.len); let mut i = 0usize; while i < self.len {{ out.push(unsafe {{ blitz_load_u8(self.ptr + i) }}); i = i + 1usize; }} {iter_ty} {{ data: out, pos: 0usize }} }} }}"
+                );
+                for f in frontend::parse_program(&src)?.functions {
+                    self.fn_returns.insert(f.name.clone(), Some(iter_ty.clone()));
+                    self.fn_queue.push_back(f);
+                }
+            }
+            return Ok(Some(Expr::MethodCall(Box::new(pr.clone()), method.into(), vec![])));
+        }
+        if method == "as_bytes" && args.is_empty() {
+            let slice_ty = self.ensure_type("Slice<u8>")?;
+            if self.instantiated_fns.insert("String::as_bytes".into()) {
+                let src = format!(
+                    "impl String {{ fn as_bytes(&self) -> {slice_ty} {{ {slice_ty} {{ ptr: self.ptr, len: self.len }} }} }}"
+                );
+                for f in frontend::parse_program(&src)?.functions {
+                    self.fn_returns.insert(f.name.clone(), Some(slice_ty.clone()));
+                    self.fn_queue.push_back(f);
+                }
+            }
+            return Ok(Some(Expr::MethodCall(Box::new(pr.clone()), method.into(), vec![])));
+        }
+        if method == "chars" && args.is_empty() {
+            let vec_ty = self.ensure_type("Vec<u32>")?;
+            let iter_ty = self.ensure_type("VecIter<u32>")?;
+            if self.instantiated_fns.insert("String::chars".into()) {
+                let src = format!(
+                    "impl String {{ fn chars(&self) -> {iter_ty} {{ let mut out = {vec_ty}::with_capacity(self.len); let mut i = 0usize; while i < self.len {{ let b0 = unsafe {{ blitz_load_u8(self.ptr + i) }} as u32; if b0 < 128u32 {{ out.push(b0); i = i + 1usize; }} else if b0 < 224u32 && i + 1usize < self.len {{ let b1 = unsafe {{ blitz_load_u8(self.ptr + i + 1usize) }} as u32; out.push(((b0 & 31u32) << 6u32) | (b1 & 63u32)); i = i + 2usize; }} else if b0 < 240u32 && i + 2usize < self.len {{ let b1 = unsafe {{ blitz_load_u8(self.ptr + i + 1usize) }} as u32; let b2 = unsafe {{ blitz_load_u8(self.ptr + i + 2usize) }} as u32; out.push(((b0 & 15u32) << 12u32) | ((b1 & 63u32) << 6u32) | (b2 & 63u32)); i = i + 3usize; }} else if i + 3usize < self.len {{ let b1 = unsafe {{ blitz_load_u8(self.ptr + i + 1usize) }} as u32; let b2 = unsafe {{ blitz_load_u8(self.ptr + i + 2usize) }} as u32; let b3 = unsafe {{ blitz_load_u8(self.ptr + i + 3usize) }} as u32; out.push(((b0 & 7u32) << 18u32) | ((b1 & 63u32) << 12u32) | ((b2 & 63u32) << 6u32) | (b3 & 63u32)); i = i + 4usize; }} else {{ out.push(b0); i = i + 1usize; }} }} {iter_ty} {{ data: out, pos: 0usize }} }} }}"
+                );
+                for f in frontend::parse_program(&src)?.functions {
+                    self.fn_returns.insert(f.name.clone(), Some(iter_ty.clone()));
+                    self.fn_queue.push_back(f);
+                }
+            }
+            return Ok(Some(Expr::MethodCall(Box::new(pr.clone()), method.into(), vec![])));
+        }
+        Ok(None)
+    }
+
+    #[inline(never)]
+    fn try_process_scalar_method(
+        &mut self,
+        pr: &Expr,
+        rb: &str,
+        method: &str,
+        args: &[Expr],
+        env: &HashMap<String, String>,
+    ) -> Result<Option<Expr>, String> {
+        if matches!(rb, "u32" | "u8") && args.is_empty() && matches!(method,
+            "is_alphabetic"|"is_numeric"|"is_alphanumeric"|"is_whitespace"|"is_ascii"|
+            "is_ascii_digit"|"is_ascii_alphabetic"|"is_ascii_alphanumeric"|"is_ascii_whitespace"|
+            "is_ascii_lowercase"|"is_ascii_uppercase"|"is_ascii_hexdigit"|
+            "to_ascii_lowercase"|"to_ascii_uppercase"|"to_lowercase"|"to_uppercase"|"len_utf8"
+        ) {
+            let c_expr = Expr::Cast(Box::new(pr.clone()), "u32".into());
+            self.closure_counter += 1;
+            let ch = format!("$ch_{}", self.closure_counter);
+            let ch_e = || Box::new(Expr::Name(ch.clone()));
+            return Ok(Some(match method {
+                "is_ascii" => Expr::Compare("<=".into(), Box::new(c_expr), Box::new(Expr::Integer("127u32".into()))),
+                "is_ascii_digit" | "is_numeric" => Expr::Block(vec![Stmt::Let(ch.clone(), Some("u32".into()), c_expr)], Some(Box::new(Expr::Logical("&&".into(), Box::new(Expr::Compare(">=".into(), ch_e(), Box::new(Expr::Integer("48u32".into())))), Box::new(Expr::Compare("<=".into(), ch_e(), Box::new(Expr::Integer("57u32".into())))))))),
+                "is_ascii_lowercase" => Expr::Block(vec![Stmt::Let(ch.clone(), Some("u32".into()), c_expr)], Some(Box::new(Expr::Logical("&&".into(), Box::new(Expr::Compare(">=".into(), ch_e(), Box::new(Expr::Integer("97u32".into())))), Box::new(Expr::Compare("<=".into(), ch_e(), Box::new(Expr::Integer("122u32".into())))))))),
+                "is_ascii_uppercase" => Expr::Block(vec![Stmt::Let(ch.clone(), Some("u32".into()), c_expr)], Some(Box::new(Expr::Logical("&&".into(), Box::new(Expr::Compare(">=".into(), ch_e(), Box::new(Expr::Integer("65u32".into())))), Box::new(Expr::Compare("<=".into(), ch_e(), Box::new(Expr::Integer("90u32".into())))))))),
+                "is_ascii_alphabetic" | "is_alphabetic" => Expr::Block(vec![Stmt::Let(ch.clone(), Some("u32".into()), c_expr)], Some(Box::new(Expr::Logical("||".into(), Box::new(Expr::Logical("&&".into(), Box::new(Expr::Compare(">=".into(), ch_e(), Box::new(Expr::Integer("65u32".into())))), Box::new(Expr::Compare("<=".into(), ch_e(), Box::new(Expr::Integer("90u32".into())))))), Box::new(Expr::Logical("&&".into(), Box::new(Expr::Compare(">=".into(), ch_e(), Box::new(Expr::Integer("97u32".into())))), Box::new(Expr::Compare("<=".into(), ch_e(), Box::new(Expr::Integer("122u32".into())))))))))),
+                "is_ascii_alphanumeric" | "is_alphanumeric" => Expr::Block(vec![Stmt::Let(ch.clone(), Some("u32".into()), c_expr)], Some(Box::new(Expr::Logical("||".into(), Box::new(Expr::Logical("&&".into(), Box::new(Expr::Compare(">=".into(), ch_e(), Box::new(Expr::Integer("48u32".into())))), Box::new(Expr::Compare("<=".into(), ch_e(), Box::new(Expr::Integer("57u32".into())))))), Box::new(Expr::Logical("||".into(), Box::new(Expr::Logical("&&".into(), Box::new(Expr::Compare(">=".into(), ch_e(), Box::new(Expr::Integer("65u32".into())))), Box::new(Expr::Compare("<=".into(), ch_e(), Box::new(Expr::Integer("90u32".into())))))), Box::new(Expr::Logical("&&".into(), Box::new(Expr::Compare(">=".into(), ch_e(), Box::new(Expr::Integer("97u32".into())))), Box::new(Expr::Compare("<=".into(), ch_e(), Box::new(Expr::Integer("122u32".into())))))))))))),
+                "is_ascii_whitespace" | "is_whitespace" => Expr::Block(vec![Stmt::Let(ch.clone(), Some("u32".into()), c_expr)], Some(Box::new(Expr::Logical("||".into(), Box::new(Expr::Compare("==".into(), ch_e(), Box::new(Expr::Integer("32u32".into())))), Box::new(Expr::Logical("||".into(), Box::new(Expr::Compare("==".into(), ch_e(), Box::new(Expr::Integer("9u32".into())))), Box::new(Expr::Logical("||".into(), Box::new(Expr::Compare("==".into(), ch_e(), Box::new(Expr::Integer("10u32".into())))), Box::new(Expr::Compare("==".into(), ch_e(), Box::new(Expr::Integer("13u32".into())))))))))))),
+                "is_ascii_hexdigit" => Expr::Block(vec![Stmt::Let(ch.clone(), Some("u32".into()), c_expr)], Some(Box::new(Expr::Logical("||".into(), Box::new(Expr::Logical("&&".into(), Box::new(Expr::Compare(">=".into(), ch_e(), Box::new(Expr::Integer("48u32".into())))), Box::new(Expr::Compare("<=".into(), ch_e(), Box::new(Expr::Integer("57u32".into())))))), Box::new(Expr::Logical("||".into(), Box::new(Expr::Logical("&&".into(), Box::new(Expr::Compare(">=".into(), ch_e(), Box::new(Expr::Integer("65u32".into())))), Box::new(Expr::Compare("<=".into(), ch_e(), Box::new(Expr::Integer("70u32".into())))))), Box::new(Expr::Logical("&&".into(), Box::new(Expr::Compare(">=".into(), ch_e(), Box::new(Expr::Integer("97u32".into())))), Box::new(Expr::Compare("<=".into(), ch_e(), Box::new(Expr::Integer("102u32".into())))))))))))),
+                "to_ascii_lowercase" | "to_lowercase" => Expr::Block(vec![Stmt::Let(ch.clone(), Some("u32".into()), c_expr)], Some(Box::new(Expr::If(Box::new(Expr::Logical("&&".into(), Box::new(Expr::Compare(">=".into(), ch_e(), Box::new(Expr::Integer("65u32".into())))), Box::new(Expr::Compare("<=".into(), ch_e(), Box::new(Expr::Integer("90u32".into())))))), Box::new(Expr::Binary('+', ch_e(), Box::new(Expr::Integer("32u32".into())))), ch_e())))),
+                "to_ascii_uppercase" | "to_uppercase" => Expr::Block(vec![Stmt::Let(ch.clone(), Some("u32".into()), c_expr)], Some(Box::new(Expr::If(Box::new(Expr::Logical("&&".into(), Box::new(Expr::Compare(">=".into(), ch_e(), Box::new(Expr::Integer("97u32".into())))), Box::new(Expr::Compare("<=".into(), ch_e(), Box::new(Expr::Integer("122u32".into())))))), Box::new(Expr::Binary('-', ch_e(), Box::new(Expr::Integer("32u32".into())))), ch_e())))),
+                "len_utf8" => Expr::Block(vec![Stmt::Let(ch.clone(), Some("u32".into()), c_expr)], Some(Box::new(Expr::If(Box::new(Expr::Compare("<".into(), ch_e(), Box::new(Expr::Integer("128u32".into())))), Box::new(Expr::Integer("1usize".into())), Box::new(Expr::If(Box::new(Expr::Compare("<".into(), ch_e(), Box::new(Expr::Integer("2048u32".into())))), Box::new(Expr::Integer("2usize".into())), Box::new(Expr::If(Box::new(Expr::Compare("<".into(), ch_e(), Box::new(Expr::Integer("65536u32".into())))), Box::new(Expr::Integer("3usize".into())), Box::new(Expr::Integer("4usize".into())))))))))),
+                _ => unreachable!(),
+            }));
+        }
+        if matches!(rb, "u32" | "u8") && args.len() == 1 && method == "to_digit" {
+            let radix_e = self.process_expr(args[0].clone(), Some("u32"), env)?;
+            let opt_ty = self.ensure_type("Option<u32>")?;
+            let fname = "__blitz_char_to_digit".to_string();
+            if self.instantiated_fns.insert(fname.clone()) {
+                let src = format!(
+                    "fn __blitz_char_to_digit(c: u32, radix: u32) -> {opt_ty} {{ let d = if c >= 48u32 && c <= 57u32 {{ c - 48u32 }} else if c >= 97u32 && c <= 122u32 {{ c - 97u32 + 10u32 }} else if c >= 65u32 && c <= 90u32 {{ c - 65u32 + 10u32 }} else {{ return {opt_ty}::None; }}; if d < radix {{ {opt_ty}::Some(d) }} else {{ {opt_ty}::None }} }}"
+                );
+                for f in frontend::parse_program(&src)?.functions {
+                    self.fn_returns.insert(f.name.clone(), Some(opt_ty.clone()));
+                    self.fn_queue.push_back(f);
+                }
+            }
+            return Ok(Some(Expr::Call(fname, vec![Expr::Cast(Box::new(pr.clone()), "u32".into()), radix_e])));
+        }
+        if !matches!(rb, "i8"|"i16"|"i32"|"i64"|"isize"|"u8"|"u16"|"u32"|"u64"|"usize"|"f32"|"f64") {
+            return Ok(None);
+        }
+        let is_signed = matches!(rb, "i8"|"i16"|"i32"|"i64"|"isize"|"f32"|"f64");
+        let is_float = matches!(rb, "f32"|"f64");
+        let rb_s = rb.to_string();
+        self.closure_counter += 1;
+        let nid = self.closure_counter;
+        if method == "abs" && is_signed && args.is_empty() {
+            let nv = format!("$nv_{nid}");
+            let zero = if is_float { format!("0.0{rb}") } else { format!("0{rb}") };
+            return Ok(Some(Expr::Block(vec![Stmt::Let(nv.clone(), Some(rb_s), pr.clone())], Some(Box::new(Expr::If(Box::new(Expr::Compare("<".into(), Box::new(Expr::Name(nv.clone())), Box::new(Expr::Integer(zero)))), Box::new(Expr::Neg(Box::new(Expr::Name(nv.clone())))), Box::new(Expr::Name(nv))))))));
+        }
+        if (method == "min" || method == "max") && args.len() == 1 {
+            let na = format!("$na_{nid}");
+            let nb = format!("$nb_{nid}");
+            let b = self.process_expr(args[0].clone(), Some(rb), env)?;
+            let op = if method == "min" { "<=" } else { ">=" };
+            return Ok(Some(Expr::Block(vec![Stmt::Let(na.clone(), Some(rb_s.clone()), pr.clone()), Stmt::Let(nb.clone(), Some(rb_s), b)], Some(Box::new(Expr::If(Box::new(Expr::Compare(op.into(), Box::new(Expr::Name(na.clone())), Box::new(Expr::Name(nb.clone())))), Box::new(Expr::Name(na)), Box::new(Expr::Name(nb))))))));
+        }
+        if method == "clamp" && args.len() == 2 {
+            let nx = format!("$nx_{nid}");
+            let nlo = format!("$nlo_{nid}");
+            let nhi = format!("$nhi_{nid}");
+            let lo = self.process_expr(args[0].clone(), Some(rb), env)?;
+            let hi = self.process_expr(args[1].clone(), Some(rb), env)?;
+            return Ok(Some(Expr::Block(vec![Stmt::Let(nx.clone(), Some(rb_s.clone()), pr.clone()), Stmt::Let(nlo.clone(), Some(rb_s.clone()), lo), Stmt::Let(nhi.clone(), Some(rb_s), hi)], Some(Box::new(Expr::If(Box::new(Expr::Compare("<".into(), Box::new(Expr::Name(nx.clone())), Box::new(Expr::Name(nlo.clone())))), Box::new(Expr::Name(nlo)), Box::new(Expr::If(Box::new(Expr::Compare(">".into(), Box::new(Expr::Name(nx.clone())), Box::new(Expr::Name(nhi.clone())))), Box::new(Expr::Name(nhi)), Box::new(Expr::Name(nx))))))))));
+        }
+        if method == "is_nan" && is_float && args.is_empty() {
+            let nx = format!("$nnan_{nid}");
+            return Ok(Some(Expr::Block(vec![Stmt::Let(nx.clone(), Some(rb_s), pr.clone())], Some(Box::new(Expr::Compare("!=".into(), Box::new(Expr::Name(nx.clone())), Box::new(Expr::Name(nx))))))));
+        }
+        if method == "is_finite" && is_float && args.is_empty() {
+            let nx = format!("$nfin_{nid}");
+            return Ok(Some(Expr::Block(vec![Stmt::Let(nx.clone(), Some(rb_s), pr.clone())], Some(Box::new(Expr::Compare("==".into(), Box::new(Expr::Binary('-', Box::new(Expr::Name(nx.clone())), Box::new(Expr::Name(nx)))), Box::new(Expr::Integer("0.0f64".into()))))))));
+        }
+        if method == "sqrt" && is_float && args.is_empty() {
+            let fname = "__blitz_sqrt_f64".to_string();
+            if self.instantiated_fns.insert(fname.clone()) {
+                let src = "fn __blitz_sqrt_f64(x: f64) -> f64 { if x != x { return x; } if x <= 0.0f64 { return 0.0f64; } let mut g = if x > 1.0f64 { x } else { 1.0f64 }; let mut i = 0i32; while i < 16i32 { g = 0.5f64 * (g + x / g); i = i + 1i32; } g }";
+                for f in frontend::parse_program(src)?.functions {
+                    self.fn_returns.insert(f.name.clone(), Some("f64".into()));
+                    self.fn_queue.push_back(f);
+                }
+            }
+            let call = Expr::Call(fname, vec![Expr::Cast(Box::new(pr.clone()), "f64".into())]);
+            return Ok(Some(if rb == "f32" { Expr::Cast(Box::new(call), "f32".into()) } else { call }));
+        }
+        if is_float && args.is_empty() && matches!(method, "trunc" | "floor" | "ceil" | "round") {
+            let nx = format!("$nf_{nid}");
+            let nt = format!("$nt_{nid}");
+            let f64_val = Expr::Cast(Box::new(pr.clone()), "f64".into());
+            let res = match method {
+                "trunc" => Expr::Cast(Box::new(Expr::Cast(Box::new(f64_val), "i64".into())), rb_s),
+                "floor" => Expr::Block(
+                    vec![Stmt::Let(nx.clone(), Some("f64".into()), f64_val), Stmt::Let(nt.clone(), Some("f64".into()), Expr::Cast(Box::new(Expr::Cast(Box::new(Expr::Name(nx.clone())), "i64".into())), "f64".into()))],
+                    Some(Box::new(Expr::Cast(Box::new(Expr::If(Box::new(Expr::Compare("<".into(), Box::new(Expr::Name(nx)), Box::new(Expr::Name(nt.clone())))), Box::new(Expr::Binary('-', Box::new(Expr::Name(nt.clone())), Box::new(Expr::Integer("1.0f64".into())))), Box::new(Expr::Name(nt)))), rb_s))),
+                ),
+                "ceil" => Expr::Block(
+                    vec![Stmt::Let(nx.clone(), Some("f64".into()), f64_val), Stmt::Let(nt.clone(), Some("f64".into()), Expr::Cast(Box::new(Expr::Cast(Box::new(Expr::Name(nx.clone())), "i64".into())), "f64".into()))],
+                    Some(Box::new(Expr::Cast(Box::new(Expr::If(Box::new(Expr::Compare(">".into(), Box::new(Expr::Name(nx)), Box::new(Expr::Name(nt.clone())))), Box::new(Expr::Binary('+', Box::new(Expr::Name(nt.clone())), Box::new(Expr::Integer("1.0f64".into())))), Box::new(Expr::Name(nt)))), rb_s))),
+                ),
+                _ => Expr::Block(
+                    vec![Stmt::Let(nx.clone(), Some("f64".into()), f64_val)],
+                    Some(Box::new(Expr::Cast(Box::new(Expr::Cast(Box::new(Expr::If(Box::new(Expr::Compare(">=".into(), Box::new(Expr::Name(nx.clone())), Box::new(Expr::Integer("0.0f64".into())))), Box::new(Expr::Binary('+', Box::new(Expr::Name(nx.clone())), Box::new(Expr::Integer("0.5f64".into())))), Box::new(Expr::Binary('-', Box::new(Expr::Name(nx)), Box::new(Expr::Integer("0.5f64".into())))))), "i64".into())), rb_s))),
+                ),
+            };
+            return Ok(Some(res));
+        }
+        if !is_float && method == "abs_diff" && args.len() == 1 {
+            let na = format!("$ada_{nid}");
+            let nb = format!("$adb_{nid}");
+            let b = self.process_expr(args[0].clone(), Some(rb), env)?;
+            return Ok(Some(Expr::Block(vec![Stmt::Let(na.clone(), Some(rb_s.clone()), pr.clone()), Stmt::Let(nb.clone(), Some(rb_s), b)], Some(Box::new(Expr::If(Box::new(Expr::Compare(">=".into(), Box::new(Expr::Name(na.clone())), Box::new(Expr::Name(nb.clone())))), Box::new(Expr::Binary('-', Box::new(Expr::Name(na.clone())), Box::new(Expr::Name(nb.clone())))), Box::new(Expr::Binary('-', Box::new(Expr::Name(nb)), Box::new(Expr::Name(na))))))))));
+        }
+        if !is_float && !is_signed && method == "saturating_sub" && args.len() == 1 {
+            let na = format!("$ssa_{nid}");
+            let nb = format!("$ssb_{nid}");
+            let b = self.process_expr(args[0].clone(), Some(rb), env)?;
+            return Ok(Some(Expr::Block(vec![Stmt::Let(na.clone(), Some(rb_s.clone()), pr.clone()), Stmt::Let(nb.clone(), Some(rb_s), b)], Some(Box::new(Expr::If(Box::new(Expr::Compare(">".into(), Box::new(Expr::Name(na.clone())), Box::new(Expr::Name(nb.clone())))), Box::new(Expr::Binary('-', Box::new(Expr::Name(na)), Box::new(Expr::Name(nb)))), Box::new(Expr::Integer(format!("0{rb}")))))))));
+        }
+        if !is_float && (method == "wrapping_add" || method == "wrapping_sub") && args.len() == 1 {
+            let b = self.process_expr(args[0].clone(), Some(rb), env)?;
+            let op = if method == "wrapping_add" { '+' } else { '-' };
+            return Ok(Some(Expr::Binary(op, Box::new(pr.clone()), Box::new(b))));
+        }
+        if !is_float && !is_signed && method == "is_power_of_two" && args.is_empty() {
+            let nx = format!("$pot_{nid}");
+            let zero = format!("0{rb}");
+            let one = format!("1{rb}");
+            return Ok(Some(Expr::Block(vec![Stmt::Let(nx.clone(), Some(rb_s), pr.clone())], Some(Box::new(Expr::Logical("&&".into(), Box::new(Expr::Compare("!=".into(), Box::new(Expr::Name(nx.clone())), Box::new(Expr::Integer(zero.clone())))), Box::new(Expr::Compare("==".into(), Box::new(Expr::Binary('&', Box::new(Expr::Name(nx.clone())), Box::new(Expr::Binary('-', Box::new(Expr::Name(nx)), Box::new(Expr::Integer(one)))))), Box::new(Expr::Integer(zero))))))))));
+        }
+        if !is_float && method == "pow" && args.len() == 1 {
+            let exp_e = self.process_expr(args[0].clone(), Some("u32"), env)?;
+            let fname = format!("__blitz_pow_{rb}");
+            if self.instantiated_fns.insert(fname.clone()) {
+                let src = format!(
+                    "fn {fname}(base: {rb}, exp: u32) -> {rb} {{ let mut acc: {rb} = 1{rb}; let mut b: {rb} = base; let mut e: u32 = exp; while e > 0u32 {{ if (e & 1u32) != 0u32 {{ acc = acc * b; }} e = e >> 1u32; if e > 0u32 {{ b = b * b; }} }} acc }}"
+                );
+                for f in frontend::parse_program(&src)?.functions {
+                    self.fn_returns.insert(f.name.clone(), Some(rb_s.clone()));
+                    self.fn_queue.push_back(f);
+                }
+            }
+            return Ok(Some(Expr::Call(fname, vec![pr.clone(), exp_e])));
+        }
+        if method == "to_string" && args.is_empty() {
+            if !self.concrete_record_names.contains("String") { self.ensure_string()?; }
+            return Ok(Some(Expr::Format("{}".into(), vec![pr.clone()])));
+        }
+        Ok(None)
     }
 
     #[inline(never)]
@@ -4380,7 +5904,7 @@ impl MonoCtx {
                             for (fname, fexpr) in &pfields {
                                 if let Some((_, fty)) = vdef.fields.iter().find(|(k, _)| k == fname) {
                                     if let Some(aty) = self.infer_expr_type(fexpr, env) {
-                                        unify_type(fty, &aty, &tps, &mut subst);
+                                        unify_type(fty, &aty, &tps, &mut subst, &self.record_instances, &self.enum_instances);
                                     }
                                 }
                             }
@@ -4405,7 +5929,7 @@ impl MonoCtx {
                     for (fname, fexpr) in &pfields {
                         if let Some((_, fty)) = rtpl.fields.iter().find(|(k, _)| k == fname) {
                             if let Some(aty) = self.infer_expr_type(fexpr, env) {
-                                unify_type(fty, &aty, &tps, &mut subst);
+                                unify_type(fty, &aty, &tps, &mut subst, &self.record_instances, &self.enum_instances);
                             }
                         }
                     }
@@ -4611,7 +6135,10 @@ impl MonoCtx {
                         Some(t) => Some(self.ensure_type(&t)?),
                         None => None,
                     };
-                    let pe = self.process_expr(expr, concrete_ty.as_deref(), env)?;
+                    let mut pe = self.process_expr(expr, concrete_ty.as_deref(), env)?;
+                    if let Some(ref exp) = concrete_ty {
+                        pe = self.coerce_deref_expr(pe, exp, env)?;
+                    }
                     let eff = concrete_ty.clone().or_else(|| self.infer_expr_type(&pe, env));
                     if let Some(et) = eff { env.insert(name.clone(), et); } else { env.remove(&name); }
                     out.push(if is_mut { Stmt::LetMut(name, concrete_ty, pe) } else { Stmt::Let(name, concrete_ty, pe) });
@@ -4658,7 +6185,7 @@ impl MonoCtx {
                     let elem_ty = ity.as_deref().and_then(|t| {
                         let base = strip_ref_box(t);
                         if let Some((b, args)) = self.record_instances.get(base) {
-                            if b == "Vec" || b == "Slice" { return args.first().cloned(); }
+                            if b == "Vec" || b == "Slice" || b == "VecIter" { return args.first().cloned(); }
                         }
                         if let Some(inner) = base.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
                             if let Some((el, _)) = inner.rsplit_once(';') {
@@ -4693,7 +6220,7 @@ impl MonoCtx {
                     out.push(Stmt::Match(ps, pararms));
                 }
                 Stmt::Print { stderr, newline, format, args } => {
-                    if format.contains("{:?}") {
+                    if format.contains("{:") {
                         self.ensure_string()?;
                     }
                     let mut pargs = Vec::with_capacity(args.len());
@@ -4704,7 +6231,10 @@ impl MonoCtx {
                     out.push(Stmt::Print { stderr, newline, format, args: pargs });
                 }
                 Stmt::Return(Some(e)) => {
-                    let pe = self.process_expr(e, fn_ret, env)?;
+                    let mut pe = self.process_expr(e, fn_ret, env)?;
+                    if let Some(exp) = fn_ret {
+                        pe = self.coerce_deref_expr(pe, exp, env)?;
+                    }
                     out.push(Stmt::Return(Some(pe)));
                 }
                 Stmt::Expr(e) => {
@@ -5324,15 +6854,20 @@ pub fn monomorphize(program: &mut Program) -> Result<(), String> {
             }
             generic_fns.insert(f.name.clone(), f);
         } else {
+            let is_impl_ret = f.result.as_deref().is_some_and(|r| r.starts_with("impl "));
             fn_returns.insert(f.name.clone(), f.result.as_ref().map(|r| mangle_type(r)));
             instantiated_fns.insert(f.name.clone());
-            fn_queue.push_back(f);
+            if is_impl_ret {
+                fn_queue.push_front(f);
+            } else {
+                fn_queue.push_back(f);
+            }
         }
     }
 
     let mut fn_sigs = HashMap::new();
     for f in &fn_queue {
-        if !f.name.contains("::") && f.type_params.is_empty() {
+        if f.type_params.is_empty() {
             let ptys: Vec<String> = f.params.iter().map(|(_, t)| mangle_type(t)).collect();
             let ret = f.result.as_ref().map(|r| mangle_type(r));
             fn_sigs.insert(f.name.clone(), (ptys, ret));
@@ -5404,13 +6939,35 @@ pub fn monomorphize(program: &mut Program) -> Result<(), String> {
         if let Some(ref mut ret) = f.result {
             *ret = ctx.ensure_type(ret)?;
         }
+        let is_impl_ret = f.result.as_deref().is_some_and(|r| r.starts_with("impl "));
         ctx.fn_returns.insert(f.name.clone(), f.result.clone());
         let mut env: HashMap<String, String> = f.params.iter().cloned().collect();
-        let ret_clone = f.result.clone();
+        let ret_clone = if is_impl_ret { None } else { f.result.clone() };
         let stmts = std::mem::take(&mut f.statements);
         f.statements = ctx.process_stmts(stmts, &mut env, ret_clone.as_deref())?;
         if let Some(tail) = f.tail.take() {
-            f.tail = Some(ctx.process_expr(tail, ret_clone.as_deref(), &env)?);
+            let mut pt = ctx.process_expr(tail, ret_clone.as_deref(), &env)?;
+            if let Some(ref exp) = ret_clone {
+                pt = ctx.coerce_deref_expr(pt, exp, &env)?;
+            }
+            f.tail = Some(pt);
+        }
+        if is_impl_ret {
+            let inferred = if let Some(ref t) = f.tail {
+                ctx.infer_expr_type(t, &env)
+            } else {
+                f.statements.iter().find_map(|s| match s {
+                    Stmt::Return(Some(e)) => ctx.infer_expr_type(e, &env),
+                    _ => None,
+                })
+            };
+            if let Some(concrete) = inferred {
+                f.result = Some(concrete.clone());
+                ctx.fn_returns.insert(f.name.clone(), Some(concrete.clone()));
+                if let Some(sig) = ctx.fn_sigs.get_mut(&f.name) {
+                    sig.1 = Some(concrete);
+                }
+            }
         }
         ctx.concrete_fns.push(f);
     }
@@ -5794,8 +7351,9 @@ fn coerce_dyn_expr(
                 if let Some(vty) = env.get(&var) {
                     if vty != dyn_ty {
                         let base = vty.trim().trim_start_matches('&').trim_start_matches("mut ").trim();
-                        if vty.starts_with('&') && impls.get(tname).is_some_and(|list| list.iter().any(|x| x == base)) {
-                            return Ok(Expr::Call(format!("{dyn_ty}::from_{base}"), vec![Expr::Name(var)]));
+                        if impls.get(tname).is_some_and(|list| list.iter().any(|x| x == base)) {
+                            let arg = if vty.starts_with('&') { Expr::Name(var) } else { Expr::Borrow(var, false) };
+                            return Ok(Expr::Call(format!("{dyn_ty}::from_{base}"), vec![arg]));
                         }
                     }
                 }
@@ -5818,6 +7376,11 @@ fn coerce_dyn_expr(
             Ok(Expr::Block(stmts, dt))
         }
         Expr::Call(name, args) => {
+            if name == "$box_new" && args.len() == 1 {
+                let inner_exp = expected.and_then(|t| t.strip_prefix("Box<").and_then(|s| s.strip_suffix('>')));
+                let coerced = coerce_dyn_expr(args.into_iter().next().unwrap(), inner_exp, env, fn_params, dyn_map, impls)?;
+                return Ok(Expr::Call(name, vec![coerced]));
+            }
             let ptypes = fn_params.get(&name);
             let mut out_args = Vec::with_capacity(args.len());
             for (i, a) in args.into_iter().enumerate() {
@@ -5825,6 +7388,19 @@ fn coerce_dyn_expr(
                 out_args.push(coerce_dyn_expr(a, pexp, env, fn_params, dyn_map, impls)?);
             }
             Ok(Expr::Call(name, out_args))
+        }
+        Expr::Record(rname, fields) => {
+            if let Some((dyn_ty, tname)) = expected_dyn {
+                if impls.get(tname).is_some_and(|list| list.iter().any(|x| x == &rname)) {
+                    let tmp_name = format!("__dyn_tmp_{}", rname.replace("::", "_"));
+                    let call = Expr::Call(format!("{dyn_ty}::from_{rname}"), vec![Expr::Borrow(tmp_name.clone(), false)]);
+                    return Ok(Expr::Block(
+                        vec![Stmt::Let(tmp_name, Some(rname.clone()), Expr::Record(rname, fields))],
+                        Some(Box::new(call)),
+                    ));
+                }
+            }
+            Ok(Expr::Record(rname, fields))
         }
         Expr::MethodCall(recv, method, args) => {
             let drecv = coerce_dyn_expr(*recv, None, env, fn_params, dyn_map, impls)?;

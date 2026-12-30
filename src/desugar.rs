@@ -268,7 +268,8 @@ impl DesugarCtx {
                 for t in ["f32", "f64", "i128", "u128", "usize", "isize", "i64", "u64", "u32", "i32", "i16", "u16", "i8", "u8"] {
                     if s.ends_with(t) { return Some(t.to_string()); }
                 }
-                if s.contains('.') { Some("f64".into()) } else { Some("i32".into()) }
+                let is_float = !s.starts_with("0x") && !s.starts_with("0X") && !s.starts_with("0b") && !s.starts_with("0B") && !s.starts_with("0o") && !s.starts_with("0O") && !s.ends_with("usize") && !s.ends_with("isize") && (s.contains('.') || s.contains('e') || s.contains('E'));
+                if is_float { Some("f64".into()) } else { Some("i32".into()) }
             }
             Expr::Field(name, path) => {
                 let mut cur = env.get(name)?.as_str();
@@ -608,6 +609,24 @@ impl DesugarCtx {
                         }
                     });
                 }
+                if method == "$index" && args.len() == 1 {
+                    let rty = self.expr_type(&recv, env);
+                    if let Some(base) = rty.as_deref().map(Self::strip_ref_box) {
+                        if base.starts_with('[') && base.contains(';') {
+                            let dr = self.desugar_expr(*recv, env, prelude)?;
+                            let di = self.desugar_expr(args.into_iter().next().unwrap(), env, prelude)?;
+                            let arr_name = match dr {
+                                Expr::Name(v) => v,
+                                other => {
+                                    let tmp = self.fresh("idx_arr");
+                                    prelude.push(Stmt::Let(tmp.clone(), None, other));
+                                    tmp
+                                }
+                            };
+                            return Ok(Expr::Index(arr_name, vec![di]));
+                        }
+                    }
+                }
                 let rty = self.expr_type(&recv, env)
                     .ok_or_else(|| format!("cannot infer receiver type for method '.{method}()'"))?;
                 let base = Self::strip_ref_box(&rty).to_string();
@@ -670,6 +689,21 @@ impl DesugarCtx {
                     let da = self.desugar_expr(*a, env, prelude)?;
                     let db = self.desugar_expr(*b, env, prelude)?;
                     let borrow_str = |expr: Expr, ty: Option<&str>, pre: &mut Vec<Stmt>, ctx: &mut Self| -> Expr {
+                        let base = ty.map(Self::strip_ref_box);
+                        if base == Some("String") {
+                            let sref = if ty.is_some_and(|t| t.starts_with('&')) {
+                                expr
+                            } else if let Expr::Name(n) = expr {
+                                Expr::Borrow(n, false)
+                            } else {
+                                let st = ctx.fresh("str_own");
+                                pre.push(Stmt::Let(st.clone(), None, expr));
+                                Expr::Borrow(st, false)
+                            };
+                            let view = ctx.fresh("str_view");
+                            pre.push(Stmt::Let(view.clone(), None, Expr::Call("String::as_str".into(), vec![sref])));
+                            return Expr::Borrow(view, false);
+                        }
                         let already_ref = ty.is_some_and(|t| t == "&$str" || t == "&mut $str");
                         if already_ref {
                             expr
@@ -1260,14 +1294,21 @@ impl DesugarCtx {
     fn desugar_format(&mut self, fmt: String, args: Vec<Expr>, env: &HashMap<String, String>, prelude: &mut Vec<Stmt>) -> Result<Expr, String> {
         self.uses_str.set(true);
         let mut segments: Vec<String> = vec![String::new()];
-        let mut is_debug: Vec<bool> = Vec::new();
+        let mut specs: Vec<FormatSpec> = Vec::new();
         let bytes = fmt.as_bytes();
         let mut k = 0;
         while k < bytes.len() {
             if bytes[k] == b'{' {
                 if bytes.get(k + 1) == Some(&b'{') { segments.last_mut().unwrap().push('{'); k += 2; }
-                else if bytes.get(k + 1) == Some(&b'}') { is_debug.push(false); segments.push(String::new()); k += 2; }
-                else if bytes.get(k + 1..k + 4) == Some(b":?}") { is_debug.push(true); segments.push(String::new()); k += 4; }
+                else if bytes.get(k + 1) == Some(&b'}') { specs.push(FormatSpec::default()); segments.push(String::new()); k += 2; }
+                else if bytes.get(k + 1) == Some(&b':') {
+                    let mut end = k + 2;
+                    while end < bytes.len() && bytes[end] != b'}' { end += 1; }
+                    if end >= bytes.len() { return Err("unclosed format specifier in format!".into()); }
+                    specs.push(parse_format_spec(&fmt[k + 2..end])?);
+                    segments.push(String::new());
+                    k = end + 1;
+                }
                 else { return Err("unsupported format specifier in format! (use '{}', '{:?}', or '{{')".into()); }
             } else if bytes[k] == b'}' {
                 if bytes.get(k + 1) == Some(&b'}') { segments.last_mut().unwrap().push('}'); k += 2; }
@@ -1283,7 +1324,7 @@ impl DesugarCtx {
         }
         let out_var = self.fresh("fmt");
         prelude.push(Stmt::LetMut(out_var.clone(), None, Expr::Call("String::new".into(), vec![])));
-        let mut arg_iter = args.into_iter().zip(is_debug.into_iter());
+        let mut arg_iter = args.into_iter().zip(specs.into_iter());
         for seg in segments {
             if !seg.is_empty() {
                 let lit = self.desugar_expr(Expr::StringLit(seg), env, prelude)?;
@@ -1292,93 +1333,159 @@ impl DesugarCtx {
                     vec![Expr::Borrow(out_var.clone(), true), lit],
                 )));
             }
-            if let Some((arg, dbg)) = arg_iter.next() {
+            if let Some((arg, spec)) = arg_iter.next() {
+                let dbg = spec.debug;
                 let aty = self.expr_type(&arg, env);
                 let base_ty = aty.as_deref().map(Self::strip_ref_box).map(str::to_owned);
                 let da = self.desugar_expr(arg, env, prelude)?;
+                let target_var = if spec.width.is_some() {
+                    let av = self.fresh("farg");
+                    prelude.push(Stmt::LetMut(av.clone(), None, Expr::Call("String::new".into(), vec![])));
+                    av
+                } else {
+                    out_var.clone()
+                };
+                let mut handled = false;
                 let fmt_method = if dbg { "debug_str" } else { "fmt_str" };
-                if let Some(ref bty) = base_ty {
-                    if let Some((fmt_fn, _, _)) = self.methods.get(&(bty.clone(), fmt_method.into())).cloned() {
-                        let aref = match da {
-                            Expr::Name(v) if aty.as_deref().is_some_and(|t| t.starts_with('&')) => Expr::Name(v),
-                            Expr::Name(v) => Expr::Borrow(v, false),
-                            other => {
-                                let t = self.fresh("dbg_v");
-                                prelude.push(Stmt::Let(t.clone(), None, other));
-                                Expr::Borrow(t, false)
-                            }
-                        };
-                        let ds_var = self.fresh("dbg_s");
-                        prelude.push(Stmt::LetMut(ds_var.clone(), None, Expr::Call(fmt_fn, vec![aref])));
-                        let slice = Expr::Call("String::as_str".into(), vec![Expr::Borrow(ds_var.clone(), false)]);
-                        prelude.push(Stmt::Expr(Expr::Call(
-                            "String::push_str".into(),
-                            vec![Expr::Borrow(out_var.clone(), true), slice],
-                        )));
-                        prelude.push(Stmt::Expr(Expr::Call(
-                            "String::drop".into(),
-                            vec![Expr::Borrow(ds_var, true)],
-                        )));
-                        continue;
+                if spec.radix.is_none() {
+                    if let Some(ref bty) = base_ty {
+                        if let Some((fmt_fn, _, _)) = self.methods.get(&(bty.clone(), fmt_method.into())).cloned() {
+                            let aref = match da.clone() {
+                                Expr::Name(v) if aty.as_deref().is_some_and(|t| t.starts_with('&')) => Expr::Name(v),
+                                Expr::Name(v) => Expr::Borrow(v, false),
+                                other => {
+                                    let t = self.fresh("dbg_v");
+                                    prelude.push(Stmt::Let(t.clone(), None, other));
+                                    Expr::Borrow(t, false)
+                                }
+                            };
+                            let ds_var = self.fresh("dbg_s");
+                            prelude.push(Stmt::LetMut(ds_var.clone(), None, Expr::Call(fmt_fn, vec![aref])));
+                            let slice = Expr::Call("String::as_str".into(), vec![Expr::Borrow(ds_var.clone(), false)]);
+                            prelude.push(Stmt::Expr(Expr::Call(
+                                "String::push_str".into(),
+                                vec![Expr::Borrow(target_var.clone(), true), slice],
+                            )));
+                            prelude.push(Stmt::Expr(Expr::Call(
+                                "String::drop".into(),
+                                vec![Expr::Borrow(ds_var, true)],
+                            )));
+                            handled = true;
+                        }
                     }
                 }
-                match base_ty.as_deref() {
-                    Some("$str") => {
-                        if dbg {
-                            let q = self.desugar_expr(Expr::StringLit("\"".into()), env, prelude)?;
-                            prelude.push(Stmt::Expr(Expr::Call("String::push_str".into(), vec![Expr::Borrow(out_var.clone(), true), q])));
-                        }
-                        prelude.push(Stmt::Expr(Expr::Call(
-                            "String::push_str".into(),
-                            vec![Expr::Borrow(out_var.clone(), true), da],
-                        )));
-                        if dbg {
-                            let q = self.desugar_expr(Expr::StringLit("\"".into()), env, prelude)?;
-                            prelude.push(Stmt::Expr(Expr::Call("String::push_str".into(), vec![Expr::Borrow(out_var.clone(), true), q])));
-                        }
-                    }
-                    Some("String") => {
-                        if dbg {
-                            let q = self.desugar_expr(Expr::StringLit("\"".into()), env, prelude)?;
-                            prelude.push(Stmt::Expr(Expr::Call("String::push_str".into(), vec![Expr::Borrow(out_var.clone(), true), q])));
-                        }
-                        let sref = match da {
-                            Expr::Name(v) if aty.as_deref().is_some_and(|t| t.starts_with('&')) => Expr::Name(v),
-                            Expr::Name(v) => Expr::Borrow(v, false),
-                            other => {
-                                let t = self.fresh("fmt_s");
-                                prelude.push(Stmt::Let(t.clone(), None, other));
-                                Expr::Borrow(t, false)
+                if !handled {
+                    match base_ty.as_deref() {
+                        Some("$str") => {
+                            if dbg {
+                                let q = self.desugar_expr(Expr::StringLit("\"".into()), env, prelude)?;
+                                prelude.push(Stmt::Expr(Expr::Call("String::push_str".into(), vec![Expr::Borrow(target_var.clone(), true), q])));
                             }
-                        };
-                        let slice = Expr::Call("String::as_str".into(), vec![sref]);
-                        prelude.push(Stmt::Expr(Expr::Call(
-                            "String::push_str".into(),
-                            vec![Expr::Borrow(out_var.clone(), true), slice],
-                        )));
-                        if dbg {
-                            let q = self.desugar_expr(Expr::StringLit("\"".into()), env, prelude)?;
-                            prelude.push(Stmt::Expr(Expr::Call("String::push_str".into(), vec![Expr::Borrow(out_var.clone(), true), q])));
+                            prelude.push(Stmt::Expr(Expr::Call(
+                                "String::push_str".into(),
+                                vec![Expr::Borrow(target_var.clone(), true), da],
+                            )));
+                            if dbg {
+                                let q = self.desugar_expr(Expr::StringLit("\"".into()), env, prelude)?;
+                                prelude.push(Stmt::Expr(Expr::Call("String::push_str".into(), vec![Expr::Borrow(target_var.clone(), true), q])));
+                            }
+                        }
+                        Some("String") => {
+                            if dbg {
+                                let q = self.desugar_expr(Expr::StringLit("\"".into()), env, prelude)?;
+                                prelude.push(Stmt::Expr(Expr::Call("String::push_str".into(), vec![Expr::Borrow(target_var.clone(), true), q])));
+                            }
+                            let sref = match da {
+                                Expr::Name(v) if aty.as_deref().is_some_and(|t| t.starts_with('&')) => Expr::Name(v),
+                                Expr::Name(v) => Expr::Borrow(v, false),
+                                other => {
+                                    let t = self.fresh("fmt_s");
+                                    prelude.push(Stmt::Let(t.clone(), None, other));
+                                    Expr::Borrow(t, false)
+                                }
+                            };
+                            let slice = Expr::Call("String::as_str".into(), vec![sref]);
+                            prelude.push(Stmt::Expr(Expr::Call(
+                                "String::push_str".into(),
+                                vec![Expr::Borrow(target_var.clone(), true), slice],
+                            )));
+                            if dbg {
+                                let q = self.desugar_expr(Expr::StringLit("\"".into()), env, prelude)?;
+                                prelude.push(Stmt::Expr(Expr::Call("String::push_str".into(), vec![Expr::Borrow(target_var.clone(), true), q])));
+                            }
+                        }
+                        Some("bool") => {
+                            prelude.push(Stmt::Expr(Expr::Call(
+                                "String::push_bool".into(),
+                                vec![Expr::Borrow(target_var.clone(), true), da],
+                            )));
+                        }
+                        Some("f32" | "f64") => {
+                            let prec = spec.precision.map(|p| p as i64).unwrap_or(-1);
+                            prelude.push(Stmt::Expr(Expr::Call(
+                                "String::push_f64".into(),
+                                vec![
+                                    Expr::Borrow(target_var.clone(), true),
+                                    Expr::Cast(Box::new(da), "f64".into()),
+                                    Expr::Integer(format!("{prec}i64")),
+                                ],
+                            )));
+                        }
+                        Some("u8" | "u16" | "u32" | "u64" | "usize") => {
+                            if let Some((base, upper)) = spec.radix_args() {
+                                prelude.push(Stmt::Expr(Expr::Call(
+                                    "String::push_u64_radix".into(),
+                                    vec![
+                                        Expr::Borrow(target_var.clone(), true),
+                                        Expr::Cast(Box::new(da), "u64".into()),
+                                        Expr::Integer(format!("{base}u64")),
+                                        Expr::Bool(upper),
+                                    ],
+                                )));
+                            } else {
+                                prelude.push(Stmt::Expr(Expr::Call(
+                                    "String::push_u64".into(),
+                                    vec![Expr::Borrow(target_var.clone(), true), Expr::Cast(Box::new(da), "u64".into())],
+                                )));
+                            }
+                        }
+                        _ => {
+                            if let Some((base, upper)) = spec.radix_args() {
+                                prelude.push(Stmt::Expr(Expr::Call(
+                                    "String::push_u64_radix".into(),
+                                    vec![
+                                        Expr::Borrow(target_var.clone(), true),
+                                        Expr::Cast(Box::new(da), "u64".into()),
+                                        Expr::Integer(format!("{base}u64")),
+                                        Expr::Bool(upper),
+                                    ],
+                                )));
+                            } else {
+                                prelude.push(Stmt::Expr(Expr::Call(
+                                    "String::push_i64".into(),
+                                    vec![Expr::Borrow(target_var.clone(), true), Expr::Cast(Box::new(da), "i64".into())],
+                                )));
+                            }
                         }
                     }
-                    Some("bool") => {
-                        prelude.push(Stmt::Expr(Expr::Call(
-                            "String::push_bool".into(),
-                            vec![Expr::Borrow(out_var.clone(), true), da],
-                        )));
-                    }
-                    Some("u8" | "u16" | "u32" | "u64" | "usize") => {
-                        prelude.push(Stmt::Expr(Expr::Call(
-                            "String::push_u64".into(),
-                            vec![Expr::Borrow(out_var.clone(), true), Expr::Cast(Box::new(da), "u64".into())],
-                        )));
-                    }
-                    _ => {
-                        prelude.push(Stmt::Expr(Expr::Call(
-                            "String::push_i64".into(),
-                            vec![Expr::Borrow(out_var.clone(), true), Expr::Cast(Box::new(da), "i64".into())],
-                        )));
-                    }
+                }
+                if let Some(w) = spec.width {
+                    let default_align = if base_ty.as_deref().is_some_and(|t| matches!(t, "$str" | "String" | "bool")) { b'<' } else { b'>' };
+                    let align = if spec.align == 0 { default_align } else { spec.align };
+                    prelude.push(Stmt::Expr(Expr::Call(
+                        "String::push_padded".into(),
+                        vec![
+                            Expr::Borrow(out_var.clone(), true),
+                            Expr::Borrow(target_var.clone(), false),
+                            Expr::Integer(format!("{w}usize")),
+                            Expr::Integer(format!("{align}u8")),
+                            Expr::Integer(format!("{}u8", spec.fill)),
+                        ],
+                    )));
+                    prelude.push(Stmt::Expr(Expr::Call(
+                        "String::drop".into(),
+                        vec![Expr::Borrow(target_var, true)],
+                    )));
                 }
             }
         }
@@ -1642,8 +1749,38 @@ impl DesugarCtx {
                         ));
                         out.push(Stmt::If(Expr::Bool(true), block, vec![]));
                         self.emit_label_propagation(&mut out);
+                    } else if let Some((next_fn, SelfMode::MutRef, Some(opt_ty))) = self.methods.get(&(base.clone(), "next".into())).cloned() {
+                        if opt_ty.starts_with("Option__") && self.is_enum(&opt_ty) {
+                            let item_ty = self.enums[&opt_ty].variants[0].fields[0].1.clone();
+                            let mut block = Vec::new();
+                            let it_var = self.fresh("iter");
+                            block.push(Stmt::LetMut(it_var.clone(), None, di));
+                            let opt_var = self.fresh("iter_opt");
+                            let mut loop_body = vec![
+                                Stmt::Let(opt_var.clone(), None, Expr::Call(next_fn, vec![Expr::Borrow(it_var.clone(), true)])),
+                                Stmt::If(
+                                    Expr::Compare("!=".into(), Box::new(Expr::Field(opt_var.clone(), "__tag".into())), Box::new(Expr::Integer("0i32".into()))),
+                                    vec![Stmt::Break],
+                                    vec![],
+                                ),
+                                Stmt::Let(var.clone(), None, Expr::Field(opt_var, "v0_0".into())),
+                            ];
+                            let mut inner = env.clone();
+                            inner.insert(var, item_ty);
+                            self.loop_scope_depths.push(self.drop_scopes.len());
+                            loop_body.extend(self.desugar_stmts(body, &mut inner)?);
+                            self.loop_scope_depths.pop();
+                            block.push(Stmt::While(Expr::Bool(true), loop_body));
+                            if self.droppable.contains(&base) {
+                                block.push(Stmt::Expr(Expr::Call(format!("{base}::drop"), vec![Expr::Borrow(it_var, true)])));
+                            }
+                            out.push(Stmt::If(Expr::Bool(true), block, vec![]));
+                            self.emit_label_propagation(&mut out);
+                        } else {
+                            return Err(format!("iterator '{base}::next' must return Option<T>, found '{opt_ty}'"));
+                        }
                     } else {
-                        return Err(format!("cannot iterate over type '{ity}' in `for .. in ..` (supported: ranges, Vec<T>, arrays)"));
+                        return Err(format!("cannot iterate over type '{ity}' in `for .. in ..` (supported: ranges, Vec<T>, arrays, Iterator)"));
                     }
                 }
                 Stmt::If(c, yes, no) => {
@@ -1726,8 +1863,9 @@ impl DesugarCtx {
                     let mut pre = Vec::new();
                     let mut post = Vec::new();
                     let mut dargs = Vec::with_capacity(args.len());
-                    // Parse format placeholders to distinguish `{}` vs `{:?}` and normalize to `{}` for IR.
+                    // Parse format placeholders to distinguish `{}` / `{:?}` from extended specifiers.
                     let mut is_debug: Vec<bool> = Vec::new();
+                    let mut has_extended = false;
                     let mut fmt_parts: Vec<String> = vec![String::new()];
                     let fbytes = format.as_bytes();
                     let mut fk = 0;
@@ -1736,6 +1874,16 @@ impl DesugarCtx {
                             if fbytes.get(fk + 1) == Some(&b'{') { fmt_parts.last_mut().unwrap().push_str("{{"); fk += 2; }
                             else if fbytes.get(fk + 1) == Some(&b'}') { is_debug.push(false); fmt_parts.push(String::new()); fk += 2; }
                             else if fbytes.get(fk + 1..fk + 4) == Some(b":?}") { is_debug.push(true); fmt_parts.push(String::new()); fk += 4; }
+                            else if fbytes.get(fk + 1) == Some(&b':') {
+                                let mut end = fk + 2;
+                                while end < fbytes.len() && fbytes[end] != b'}' { end += 1; }
+                                if end >= fbytes.len() { return Err("unclosed format specifier in print macro".into()); }
+                                let sp = parse_format_spec(&format[fk + 2..end])?;
+                                if !sp.is_plain() { has_extended = true; }
+                                is_debug.push(sp.debug);
+                                fmt_parts.push(String::new());
+                                fk = end + 1;
+                            }
                             else { return Err("unsupported format specifier in print macro (use '{}', '{:?}', or '{{')".into()); }
                         } else if fbytes[fk] == b'}' {
                             if fbytes.get(fk + 1) == Some(&b'}') { fmt_parts.last_mut().unwrap().push_str("}}"); fk += 2; }
@@ -1745,6 +1893,20 @@ impl DesugarCtx {
                             fmt_parts.last_mut().unwrap().push(ch);
                             fk += ch.len_utf8();
                         }
+                    }
+                    if has_extended {
+                        let s_expr = self.desugar_format(format, args, env, &mut pre)?;
+                        let tmp = self.fresh("pfmt");
+                        pre.push(Stmt::LetMut(tmp.clone(), None, s_expr));
+                        dargs.push(Expr::Call(
+                            "$str_slice".into(),
+                            vec![Expr::Field(tmp.clone(), "ptr".into()), Expr::Field(tmp.clone(), "len".into())],
+                        ));
+                        post.push(Stmt::Expr(Expr::Call("String::drop".into(), vec![Expr::Borrow(tmp, true)])));
+                        out.extend(pre);
+                        out.push(Stmt::Print { stderr, newline, format: "{}".into(), args: dargs });
+                        out.extend(post);
+                        continue;
                     }
                     let mut rebuilt_fmt = fmt_parts[0].clone();
                     for (idx, a) in args.into_iter().enumerate() {
@@ -2224,6 +2386,8 @@ pub fn desugar(program: &mut Program) -> Result<(), String> {
             name: "String::as_str".into(),
             source_line: 0,
             is_test: false,
+            test_ignore: false,
+            test_should_panic: false,
             is_extern_c: false,
             type_params: vec![],
             lifetime_bounds: vec![],
@@ -2253,6 +2417,8 @@ pub fn desugar(program: &mut Program) -> Result<(), String> {
             name: "$str::len".into(),
             source_line: 0,
             is_test: false,
+            test_ignore: false,
+            test_should_panic: false,
             is_extern_c: false,
             type_params: vec![],
             lifetime_bounds: vec![],
@@ -2267,6 +2433,8 @@ pub fn desugar(program: &mut Program) -> Result<(), String> {
             name: "$str::is_empty".into(),
             source_line: 0,
             is_test: false,
+            test_ignore: false,
+            test_should_panic: false,
             is_extern_c: false,
             type_params: vec![],
             lifetime_bounds: vec![],
@@ -2285,6 +2453,8 @@ pub fn desugar(program: &mut Program) -> Result<(), String> {
             name: "$str::as_ptr".into(),
             source_line: 0,
             is_test: false,
+            test_ignore: false,
+            test_should_panic: false,
             is_extern_c: false,
             type_params: vec![],
             lifetime_bounds: vec![],
@@ -2299,6 +2469,8 @@ pub fn desugar(program: &mut Program) -> Result<(), String> {
             name: "$str::eq".into(),
             source_line: 0,
             is_test: false,
+            test_ignore: false,
+            test_should_panic: false,
             is_extern_c: false,
             type_params: vec![],
             lifetime_bounds: vec![],
@@ -2340,4 +2512,73 @@ pub fn desugar(program: &mut Program) -> Result<(), String> {
     }
     program.enums.clear();
     Ok(())
+}
+
+#[derive(Clone, Copy, Default)]
+struct FormatSpec {
+    debug: bool,
+    pretty: bool,
+    align: u8,
+    fill: u8,
+    width: Option<usize>,
+    precision: Option<usize>,
+    radix: Option<char>,
+}
+
+impl FormatSpec {
+    fn is_plain(&self) -> bool {
+        !self.pretty && self.align == 0 && self.width.is_none() && self.precision.is_none() && self.radix.is_none()
+    }
+
+    fn radix_args(&self) -> Option<(u64, bool)> {
+        match self.radix {
+            Some('x') => Some((16, false)),
+            Some('X') => Some((16, true)),
+            Some('b') => Some((2, false)),
+            Some('o') => Some((8, false)),
+            _ => None,
+        }
+    }
+}
+
+fn parse_format_spec(raw: &str) -> Result<FormatSpec, String> {
+    let mut spec = FormatSpec { fill: b' ', ..Default::default() };
+    let mut s = raw;
+    if let Some(rest) = s.strip_suffix("#?") {
+        spec.debug = true;
+        spec.pretty = true;
+        s = rest;
+    } else if let Some(rest) = s.strip_suffix('?') {
+        spec.debug = true;
+        s = rest;
+    } else if let Some(last) = s.chars().next_back() {
+        if matches!(last, 'x' | 'X' | 'b' | 'o') {
+            spec.radix = Some(last);
+            s = &s[..s.len() - 1];
+        }
+    }
+    if let Some((head, prec_str)) = s.split_once('.') {
+        let p = prec_str.parse::<usize>().map_err(|_| format!("unsupported precision in format specifier ':{raw}'"))?;
+        spec.precision = Some(p);
+        s = head;
+    }
+    let bytes = s.as_bytes();
+    let mut idx = 0usize;
+    if bytes.len() >= 2 && matches!(bytes[1], b'<' | b'>' | b'^') {
+        spec.fill = bytes[0];
+        spec.align = bytes[1];
+        idx = 2;
+    } else if !bytes.is_empty() && matches!(bytes[0], b'<' | b'>' | b'^') {
+        spec.align = bytes[0];
+        idx = 1;
+    } else if bytes.get(0) == Some(&b'0') && bytes.len() > 1 {
+        spec.fill = b'0';
+        spec.align = b'>';
+        idx = 1;
+    }
+    if idx < bytes.len() {
+        let w = s[idx..].parse::<usize>().map_err(|_| format!("unsupported format specifier ':{raw}'"))?;
+        spec.width = Some(w);
+    }
+    Ok(spec)
 }

@@ -59,8 +59,8 @@ fn parse_tt_until(src: &str, b: &[u8], i: &mut usize, close: Option<u8>) -> Resu
             *i += 1;
             let inner = parse_tt_until(src, b, i, Some(expected))?;
             out.push(Tok::Group(ch as char, inner));
-        } else if ch == b'r' && (b.get(*i + 1) == Some(&b'"') || b.get(*i + 1) == Some(&b'#')) {
-            let mut j = *i + 1;
+        } else if (ch == b'r' || (ch == b'b' && b.get(*i + 1) == Some(&b'r'))) && { let j0 = if ch == b'b' { *i + 2 } else { *i + 1 }; b.get(j0) == Some(&b'"') || b.get(j0) == Some(&b'#') } {
+            let mut j = if ch == b'b' { *i + 2 } else { *i + 1 };
             let mut hashes = 0usize;
             while b.get(j) == Some(&b'#') { hashes += 1; j += 1; }
             if b.get(j) == Some(&b'"') {
@@ -107,12 +107,26 @@ fn parse_tt_until(src: &str, b: &[u8], i: &mut usize, close: Option<u8>) -> Resu
             }
             out.push(Tok::Lit(src[start..*i].to_string()));
         } else if ch == b'\'' {
-            // Distinguish char literal `'a'` / `'\n'` from lifetime/label `'outer`.
-            if b.get(*i + 1) == Some(&b'\\') && b.get(*i + 3) == Some(&b'\'') {
-                *i += 4;
-                out.push(Tok::Lit(src[start..*i].to_string()));
-            } else if b.get(*i + 2) == Some(&b'\'') {
-                *i += 3;
+            // Distinguish char literal `'a'`, `'ä'`, `'\n'`, `'\x41'`, `'\u{1F600}'` from lifetime/label `'outer`.
+            if b.get(*i + 1) == Some(&b'\\') {
+                let mut j = *i + 2;
+                if b.get(j) == Some(&b'u') && b.get(j + 1) == Some(&b'{') {
+                    j += 2;
+                    while j < b.len() && b[j] != b'}' { j += 1; }
+                    if b.get(j) == Some(&b'}') { j += 1; }
+                } else if b.get(j) == Some(&b'x') {
+                    j += 3;
+                } else {
+                    j += 1;
+                }
+                if b.get(j) == Some(&b'\'') {
+                    *i = j + 1;
+                    out.push(Tok::Lit(src[start..*i].to_string()));
+                } else {
+                    return Err("macro_rules: unterminated char escape".into());
+                }
+            } else if let Some(c) = src.get(*i + 1..).and_then(|t| t.chars().next()).filter(|c| *c != '\'' && b.get(*i + 1 + c.len_utf8()) == Some(&b'\'')) {
+                *i += 1 + c.len_utf8() + 1;
                 out.push(Tok::Lit(src[start..*i].to_string()));
             } else {
                 *i += 1;
@@ -128,6 +142,10 @@ fn parse_tt_until(src: &str, b: &[u8], i: &mut usize, close: Option<u8>) -> Resu
             *i += 1;
             while *i < b.len() && (b[*i].is_ascii_alphanumeric() || b[*i] == b'_') { *i += 1; }
             if !radix && b.get(*i) == Some(&b'.') && b.get(*i + 1).is_some_and(u8::is_ascii_digit) {
+                *i += 1;
+                while *i < b.len() && (b[*i].is_ascii_alphanumeric() || b[*i] == b'_') { *i += 1; }
+            }
+            if !radix && !src[start..*i].ends_with("size") && matches!(b.get(i.wrapping_sub(1)), Some(b'e' | b'E')) && matches!(b.get(*i), Some(b'+' | b'-')) {
                 *i += 1;
                 while *i < b.len() && (b[*i].is_ascii_alphanumeric() || b[*i] == b'_') { *i += 1; }
             }
@@ -629,6 +647,49 @@ fn expand_toks(
     Ok(out)
 }
 
+fn is_macro_export_or_allow(toks: &[Tok], idx: usize) -> bool {
+    matches!(toks.get(idx), Some(Tok::Punct(p)) if p == "#")
+        && matches!(toks.get(idx + 1), Some(Tok::Group('[', inner)) if matches!(inner.first(), Some(Tok::Ident(w)) if w == "macro_export" || w == "allow"))
+}
+
+fn extract_macros_toks(
+    toks: &[Tok],
+    macros: &mut HashMap<String, Vec<MacroRule>>,
+) -> Result<Vec<Tok>, String> {
+    let mut remaining = Vec::with_capacity(toks.len());
+    let mut i = 0usize;
+    while i < toks.len() {
+        let mut attr_end = i;
+        while is_macro_export_or_allow(toks, attr_end) {
+            attr_end += 2;
+        }
+        if matches!(toks.get(attr_end), Some(Tok::Ident(w)) if w == "macro_rules")
+            && matches!(toks.get(attr_end + 1), Some(Tok::Punct(p)) if p == "!")
+        {
+            let Some(Tok::Ident(name)) = toks.get(attr_end + 2) else {
+                return Err("macro_rules: expected macro name".into());
+            };
+            let Some(Tok::Group(delim, body)) = toks.get(attr_end + 3) else {
+                return Err("macro_rules: expected `{ ... }`, `( ... )`, or `[ ... ]` body".into());
+            };
+            let rules = parse_macro_rules_def(body)?;
+            macros.insert(name.clone(), rules);
+            i = attr_end + 4;
+            if (*delim == '(' || *delim == '[') && matches!(toks.get(i), Some(Tok::Punct(p)) if p == ";") {
+                i += 1;
+            }
+            continue;
+        }
+        if let Tok::Group(ch, inner) = &toks[i] {
+            remaining.push(Tok::Group(*ch, extract_macros_toks(inner, macros)?));
+        } else {
+            remaining.push(toks[i].clone());
+        }
+        i += 1;
+    }
+    Ok(remaining)
+}
+
 /// Expand all `macro_rules!` definitions and invocations in `source`.
 /// Fast-paths immediately with zero allocation when `macro_rules` is absent.
 pub fn expand_source(source: &str) -> Result<String, String> {
@@ -637,26 +698,7 @@ pub fn expand_source(source: &str) -> Result<String, String> {
     }
     let toks = tokenize_tt(source)?;
     let mut macros = HashMap::<String, Vec<MacroRule>>::new();
-    let mut remaining = Vec::with_capacity(toks.len());
-    let mut i = 0usize;
-    while i < toks.len() {
-        if matches!(&toks[i], Tok::Ident(w) if w == "macro_rules")
-            && matches!(toks.get(i + 1), Some(Tok::Punct(p)) if p == "!")
-        {
-            let Some(Tok::Ident(name)) = toks.get(i + 2) else {
-                return Err("macro_rules: expected macro name".into());
-            };
-            let Some(Tok::Group('{', body)) = toks.get(i + 3) else {
-                return Err("macro_rules: expected `{ ... }` body".into());
-            };
-            let rules = parse_macro_rules_def(body)?;
-            macros.insert(name.clone(), rules);
-            i += 4;
-            continue;
-        }
-        remaining.push(toks[i].clone());
-        i += 1;
-    }
+    let remaining = extract_macros_toks(&toks, &mut macros)?;
     if macros.is_empty() {
         return Ok(source.to_string());
     }

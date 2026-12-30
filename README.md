@@ -2,6 +2,17 @@
 
 Blitz is a zero-dependency Rust compiler and build tool targeting instant zero-linker native compilation on **Linux x86-64 (ELF + DWARF v4)**, **Windows x86-64 (PE64 / COFF)**, **macOS (`x86_64` & `aarch64` Mach-O 64-bit)**, **Linux ARM64 (ELF + built-in ARM64 VM)**, and **WebAssembly / WASI (`wasm32` & `wasm32-wasip1` + built-in Wasm/WASI VM)**, alongside a native `Cargo.toml`/`Blitz.toml` build & sparse-registry layer with built-in SHA-256 caching, parallel crate graphs, project scaffolding, and onefile/onedir packaging.
 
+## Highlights (v1.5.0)
+
+- **Real-world Rust language & stdlib parity (native backend)**:
+  - **Attributes & visibility**: inner crate/module attributes (`#![...]`), `#[cfg_attr(...)]`, tolerated lint/opt attrs (`#[allow]`, `#[warn]`, `#[deny]`, `#[forbid]`, `#[inline]`, `#[must_use]`, `#[doc]`, etc.) across items, struct/enum fields, traits, `impl` blocks, and statements, `#[derive(Hash)]`, `pub(crate)` / `pub(super)` / `pub(self)` / `pub(in ...)`, `let _ = expr;`, inline `mod name { ... }`, and `impl Trait` / `impl Fn(...) -> ...` return types (RPIT).
+  - **Rich `use` trees & `std::` mapping**: brace-grouped imports (`use a::{b, c as d, self};`), globs (`use m::*;`, `use super::*;`), `extern crate`, and built-in `std::`/`core::`/`alloc::` mapping (`HashMap`, `BTreeMap`, `BTreeSet`, `Rc`, `Arc`, `Cell`, `RefCell`, `Mutex`, `cmp::min`/`max`, `mem::swap`/`replace`).
+  - **Lexer & `macro_rules!`**: recursive extraction inside `mod tests`/blocks, `(...)`/`[...]`/`{...}` bodies, `#[macro_export]`, `br"..."` raw byte strings, `\xNN` / `\u{...}` / line-continuation escapes, multibyte UTF-8 char literals, and scientific-notation float literals (`1e-5`).
+  - **Types, iterators & coercions**: polymorphic tuples (`(A, B)` with any element types, `Vec<(A, B)>`), `for (a, b) in ...` / `for _ in ...` / `for mut x in ...`, method turbofish (`.parse::<i32>()`), chained postfix indexing (`expr[i]`), universal `Iterator` `for..in` (any type with `fn next(&mut self) -> Option<T>`), `VecIter` combinators (`nth`, `last`, `rev`, `cloned`, `copied`, `enumerate`, `zip`, `chain`), Deref coercions (`&Vec<T> -> &[T]`, `&String -> &str`, including generic functions), `String == &str`, and `Box<dyn Trait>`.
+  - **Extended formatting & stdlib**: `format!`/`println!`/`eprintln!` specifiers (`{:#?}`, `{:>W}`, `{:<W}`, `{:^W}`, `{:0W}`, `{:.P}`, `{:x}`, `{:X}`, `{:b}`, `{:o}`), rich `String`/`&str` methods (`lines`, `split`, `split_whitespace`, `chars`, `bytes`, `as_bytes`, `strip_prefix`/`suffix`, `trim_start`/`end`, `parse::<T>`), `char`/integer/float methods (`is_alphabetic`, `to_digit`, `sqrt`, `floor`, `ceil`, `round`, `trunc`, `abs`, `clamp`, `pow`, `saturating_sub`, `abs_diff`, `is_power_of_two`), and `Rc<T>`, `Arc<T>`, `Cell<T>`, `RefCell<T>`, `BTreeMap<K, V>`, `BTreeSet<T>`.
+  - **CLI & testing**: `--fast` accepted anywhere before `--`, `--manifest-path <PATH>` (and `=<PATH>`) honored natively, `#[ignore]` and `#[should_panic]` supported in `blitz test --fast`.
+- **v1.4.0 systems & dev tools**: `UdpSocket`, `SystemTime`, `os::random_u64`, WASI clock/random, true source line numbers in DWARF v4 `.debug_line`, Levenshtein `did you mean` diagnostics, `blitz fmt`, `blitz lint`/`clippy`, `blitz doc`, `blitz test --doc`, `blitz watch`, `[[bin]]`/`--bin`/`--example` discovery, and `blitz update`.
+
 ## Highlights (v1.2.0)
 
 - **Zero-linker native & portable backends**:

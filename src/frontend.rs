@@ -3,15 +3,16 @@
 pub enum Kind { Word(String), Integer(String), String(String), Symbol(char), Lifetime(String), Arrow, FatArrow, ColonColon, DotDot, DotDotEq, Compound(char), Compare(String), Logical(String), Eof }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Token { pub kind: Kind, pub start: usize, pub end: usize }
-pub fn lex(s: &str) -> Result<Vec<Token>, String> {
+pub fn lex(s: &str) -> Result<Vec<Token>, String> { lex_mode(s, false) }
+fn lex_mode(s: &str, allow_dollar: bool) -> Result<Vec<Token>, String> {
     let b=s.as_bytes(); let mut i=0; let mut out=Vec::new();
     while i<b.len() {
         let start=i;
         if b[i].is_ascii_whitespace() { i+=1; continue; }
         if b[i..].starts_with(b"//") { while i<b.len() && b[i]!=b'\n' {i+=1;} continue; }
         if b[i..].starts_with(b"/*") { i+=2; let mut depth=1; while i<b.len() && depth>0 { if b[i..].starts_with(b"/*") {depth+=1;i+=2;} else if b[i..].starts_with(b"*/") {depth-=1;i+=2;} else {i+=1;} } if depth!=0 {return Err(format!("byte {start}: unterminated comment"));} continue; }
-        let kind=if b[i]==b'r' && (b.get(i+1)==Some(&b'"') || b.get(i+1)==Some(&b'#')) {
-            let mut j=i+1;
+        let kind=if (b[i]==b'r' || (b[i]==b'b' && b.get(i+1)==Some(&b'r'))) && { let j0=if b[i]==b'b'{i+2}else{i+1}; b.get(j0)==Some(&b'"') || b.get(j0)==Some(&b'#') } {
+            let mut j=if b[i]==b'b'{i+2}else{i+1};
             let mut hashes=0usize;
             while b.get(j)==Some(&b'#') { hashes+=1; j+=1; }
             if b.get(j)==Some(&b'"') {
@@ -87,13 +88,29 @@ pub fn lex(s: &str) -> Result<Vec<Token>, String> {
             i+=1;
             Kind::Integer(format!("{byte}u8"))
         }
-        else if b[i].is_ascii_alphabetic() || b[i]==b'_' { i+=1; while i<b.len() && (b[i].is_ascii_alphanumeric() || b[i]==b'_') {i+=1;} Kind::Word(s[start..i].into()) }
+        else if b[i].is_ascii_alphabetic() || b[i]==b'_' || (allow_dollar && b[i]==b'$') { i+=1; while i<b.len() && (b[i].is_ascii_alphanumeric() || b[i]==b'_' || (allow_dollar && b[i]==b'$')) {i+=1;} Kind::Word(s[start..i].into()) }
         else if b[i]==b'\'' {
             if b.get(i+1)==Some(&b'\\') {
                 i+=2;
                 if i>=b.len() { return Err(format!("byte {start}: unterminated char escape")); }
                 let ch:char=match b[i] {
                     b'n'=>'\n', b'r'=>'\r', b't'=>'\t', b'\\'=>'\\', b'\''=>'\'', b'"'=>'"', b'0'=>'\0',
+                    b'x'=>{
+                        if i+2>=b.len() { return Err(format!("byte {start}: short hex char escape")); }
+                        let hex=&s[i+1..i+3]; i+=2;
+                        let v=u8::from_str_radix(hex,16).map_err(|_|format!("byte {start}: invalid hex char escape"))?;
+                        v as char
+                    }
+                    b'u'=>{
+                        if b.get(i+1)!=Some(&b'{') { return Err(format!("byte {start}: expected '{{' in unicode escape")); }
+                        let hs=i+2; let mut he=hs;
+                        while he<b.len() && b[he]!=b'}' { he+=1; }
+                        if he>=b.len() || he==hs || he-hs>6 { return Err(format!("byte {start}: invalid unicode escape")); }
+                        let hex=&s[hs..he];
+                        let code=u32::from_str_radix(hex,16).map_err(|_|format!("byte {start}: invalid unicode escape"))?;
+                        i=he;
+                        char::from_u32(code).ok_or_else(||format!("byte {start}: invalid unicode scalar value"))?
+                    }
                     _=>return Err(format!("byte {i}: unsupported char escape")),
                 };
                 i+=1;
@@ -123,7 +140,27 @@ pub fn lex(s: &str) -> Result<Vec<Token>, String> {
                     if i>=b.len() { return Err(format!("byte {start}: unterminated string escape")); }
                     match b[i] {
                         b'n'=>text.push('\n'), b'r'=>text.push('\r'), b't'=>text.push('\t'),
-                        b'\\'=>text.push('\\'), b'"'=>text.push('"'), b'0'=>text.push('\0'),
+                        b'\\'=>text.push('\\'), b'"'=>text.push('"'), b'\''=>text.push('\''), b'0'=>text.push('\0'),
+                        b'\n'|b'\r'=>{
+                            while i+1<b.len() && matches!(b[i+1], b'\n'|b'\r'|b' '|b'\t') { i+=1; }
+                        }
+                        b'x'=>{
+                            if i+2>=b.len() { return Err(format!("byte {start}: short hex string escape")); }
+                            let hex=&s[i+1..i+3]; i+=2;
+                            let v=u8::from_str_radix(hex,16).map_err(|_|format!("byte {start}: invalid hex string escape"))?;
+                            text.push(v as char);
+                        }
+                        b'u'=>{
+                            if b.get(i+1)!=Some(&b'{') { return Err(format!("byte {start}: expected '{{' in unicode escape")); }
+                            let hs=i+2; let mut he=hs;
+                            while he<b.len() && b[he]!=b'}' { he+=1; }
+                            if he>=b.len() || he==hs || he-hs>6 { return Err(format!("byte {start}: invalid unicode escape")); }
+                            let hex=&s[hs..he];
+                            let code=u32::from_str_radix(hex,16).map_err(|_|format!("byte {start}: invalid unicode escape"))?;
+                            i=he;
+                            let ch=char::from_u32(code).ok_or_else(||format!("byte {start}: invalid unicode scalar value"))?;
+                            text.push(ch);
+                        }
                         _=>return Err(format!("byte {i}: unsupported string escape")),
                     }
                     i+=1;
@@ -173,7 +210,7 @@ pub enum Expr { Borrow(String,bool), BorrowTemp(Box<Expr>,bool), Deref(String), 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Stmt { DerefAssign(String,Expr), Compound(Expr,char,Expr), Let(String,Option<String>,Expr), LetMut(String,Option<String>,Expr), Assign(String,Expr), FieldAssign(String,String,Expr), IndexAssign(String,Vec<Expr>,Expr), While(Expr,Vec<Stmt>), LabeledWhile(String,Expr,Vec<Stmt>), ForIn(String,Expr,Vec<Stmt>), If(Expr,Vec<Stmt>,Vec<Stmt>), Match(Expr,Vec<(Vec<MatchPat>,Vec<Stmt>)>), Print{stderr:bool,newline:bool,format:String,args:Vec<Expr>}, Break, BreakLabel(String), Continue, ContinueLabel(String), Return(Option<Expr>), Expr(Expr) }
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Function { pub name:String, pub source_line:u32, pub is_test:bool, pub is_extern_c:bool, pub type_params:Vec<(String,Vec<String>)>, pub lifetime_bounds:Vec<(String,String)>, pub param_lifetimes:Vec<Option<String>>, pub result_lifetime:Option<String>, pub params:Vec<(String,String)>, pub result:Option<String>, pub statements:Vec<Stmt>, pub tail:Option<Expr> }
+pub struct Function { pub name:String, pub source_line:u32, pub is_test:bool, pub test_ignore:bool, pub test_should_panic:bool, pub is_extern_c:bool, pub type_params:Vec<(String,Vec<String>)>, pub lifetime_bounds:Vec<(String,String)>, pub param_lifetimes:Vec<Option<String>>, pub result_lifetime:Option<String>, pub params:Vec<(String,String)>, pub result:Option<String>, pub statements:Vec<Stmt>, pub tail:Option<Expr> }
 
 /// Pure-Rust Wagner-Fischer Levenshtein edit distance for helpful `did you mean '...'?` hints.
 pub fn suggest_similar<'a>(name: &str, candidates: impl Iterator<Item = &'a str>) -> Option<String> {
@@ -324,12 +361,14 @@ impl Parser {
         if let Kind::Integer(s)=self.peek(){let n=s.strip_suffix("usize").unwrap_or(s).replace('_', "").parse::<usize>().map_err(|_|self.err("expected decimal array length"))?;self.i+=1;if !(1..=256).contains(&n){return Err(self.err("array length must be 1..=256"));}Ok(n)}else{Err(self.err("expected array length"))}
     }
     fn tuple_type(&mut self, types:Vec<String>)->Result<String,String>{
-        if types.is_empty() || types.len()>256 || types.iter().any(|t|!matches!(t.as_str(),"i8"|"u8"|"i16"|"u16"|"i32"|"i64"|"u32"|"u64"|"usize"|"isize"|"bool")){return Err(self.err("tuple requires 1..=256 scalar fields"));}
-        let name=format!("$tuple_{}",types.join("_"));
-        if !self.tuples.iter().any(|r|r.name==name){self.tuples.push(Record{name:name.clone(),type_params:vec![],fields:types.into_iter().enumerate().map(|(i,t)|(i.to_string(),t)).collect(),repr:RecordRepr::Rust,derives:vec![]});}Ok(name)
+        if types.is_empty() || types.len()>256 {return Err(self.err("tuple requires 1..=256 fields"));}
+        Ok(format!("$tuple<{}>",types.join(",")))
     }
     fn field(&mut self)->Result<String,String>{if let Kind::Integer(n)=self.peek(){if n.parse::<usize>().is_ok() && (n=="0" || !n.starts_with('0')){let n=n.clone();self.i+=1;return Ok(n);}}self.name()}
-    fn tuple_literal(&mut self, values:Vec<Expr>)->Result<Expr,String>{let types=values.iter().map(|e|match e{Expr::Bool(_)=>"bool",Expr::Integer(n)=>["i8","u8","i16","u16","usize","isize","i64","u64","u32","i32"].into_iter().find(|t|n.ends_with(t)).unwrap_or("i32"),_=>"i32"}.to_string()).collect();let name=self.tuple_type(types)?;Ok(Expr::Record(name,values.into_iter().enumerate().map(|(i,e)|(i.to_string(),e)).collect()))}
+    fn tuple_literal(&mut self, values:Vec<Expr>)->Result<Expr,String>{
+        if values.is_empty() || values.len()>256 {return Err(self.err("tuple requires 1..=256 fields"));}
+        Ok(Expr::Call("$tuple_lit".into(),values))
+    }
     fn binding_type(&mut self)->Result<String,String>{
         let saved=self.i;
         if self.sym('&') && self.lifetime().as_deref()==Some("static") {
@@ -351,7 +390,9 @@ impl Parser {
     fn parse_generic_args(&mut self,depth:usize)->Result<Vec<String>,String> {
         let mut args=Vec::new();
         loop {
-            args.push(self.local_type_depth(depth+1)?);
+            if self.lifetime().is_none() {
+                args.push(self.local_type_depth(depth+1)?);
+            }
             if self.eat_gt() { break; }
             self.expect(',')?;
             if self.eat_gt() { break; }
@@ -393,13 +434,13 @@ impl Parser {
         Ok((lifetimes,lifetime_bounds,type_params))
     }
     fn local_type(&mut self)->Result<String,String>{self.local_type_depth(0)}
-    fn local_type_depth(&mut self,depth:usize)->Result<String,String>{if depth>=32{return Err(self.err("array type nesting limit"));}if self.sym('*'){let m=if self.word("mut"){true}else if self.word("const"){false}else{return Err(self.err("expected raw pointer mut or const"));};let t=self.type_name(depth)?;Ok(format!("*{}{t}",if m{"mut "}else{"const "}))}else if self.sym('&'){let m=self.word("mut");let t=self.local_type_depth(depth+1)?;Ok(format!("&{}{t}",if m{"mut "}else{""}))}else if self.word("dyn"){let t=self.type_name_plain()?;Ok(format!("dyn {t}"))}else if self.sym('('){if self.sym(')'){return Ok("()".into());}let mut types=vec![self.local_type_depth(depth+1)?];if !self.sym(','){self.expect(')')?;return Ok(types.remove(0));}while !self.sym(')'){types.push(self.local_type_depth(depth+1)?);if !self.sym(','){self.expect(')')?;break;}}self.tuple_type(types)}else if self.sym('['){let t=self.local_type_depth(depth+1)?;if self.sym(';'){let n=self.array_length()?;self.expect(']')?;Ok(format!("[{t};{n}]"))}else{self.expect(']')?;Ok(format!("[{t}]"))}}else if self.word("Box"){if !self.eat(Kind::Compare("<".into())){return Err(self.err("expected Box<T>"));}let t=self.local_type_depth(depth+1)?;if !self.eat_gt(){return Err(self.err("expected >"));}Ok(format!("Box<{t}>"))}else{self.type_name(depth)}}
+    fn local_type_depth(&mut self,depth:usize)->Result<String,String>{if depth>=32{return Err(self.err("array type nesting limit"));}if self.sym('*'){let m=if self.word("mut"){true}else if self.word("const"){false}else{return Err(self.err("expected raw pointer mut or const"));};let t=self.type_name(depth)?;Ok(format!("*{}{t}",if m{"mut "}else{"const "}))}else if self.sym('&'){let m=self.word("mut");let t=self.local_type_depth(depth+1)?;Ok(format!("&{}{t}",if m{"mut "}else{""}))}else if self.word("dyn"){let t=self.type_name_plain()?;Ok(format!("dyn {t}"))}else if self.word("impl"){let mut first:Option<String>=None;loop{let b=self.type_name_plain()?;if self.sym('('){let mut d=1usize;while d>0 && self.i<self.tokens.len(){if self.sym('('){d+=1;}else if self.sym(')'){d-=1;}else{self.i+=1;}}if self.eat(Kind::Arrow){let _=self.local_type_depth(depth+1)?;}}else if self.eat(Kind::Compare("<".into())){while !self.eat_gt() && self.i<self.tokens.len(){self.i+=1;}}if first.is_none(){first=Some(b);}if !self.sym('+'){break;}}Ok(format!("impl {}",first.unwrap_or_default()))}else if self.sym('('){if self.sym(')'){return Ok("()".into());}let mut types=vec![self.local_type_depth(depth+1)?];if !self.sym(','){self.expect(')')?;return Ok(types.remove(0));}while !self.sym(')'){types.push(self.local_type_depth(depth+1)?);if !self.sym(','){self.expect(')')?;break;}}self.tuple_type(types)}else if self.sym('['){let t=self.local_type_depth(depth+1)?;if self.sym(';'){let n=self.array_length()?;self.expect(']')?;Ok(format!("[{t};{n}]"))}else{self.expect(']')?;Ok(format!("[{t}]"))}}else if self.word("Box"){if !self.eat(Kind::Compare("<".into())){return Err(self.err("expected Box<T>"));}let t=self.local_type_depth(depth+1)?;if !self.eat_gt(){return Err(self.err("expected >"));}Ok(format!("Box<{t}>"))}else{self.type_name(depth)}}
     fn type_name_plain(&mut self)->Result<String,String>{let mut n=self.name()?;while self.eat(Kind::ColonColon){n.push_str("::");n.push_str(&self.name()?);}Ok(n)}
     fn type_name(&mut self,depth:usize)->Result<String,String>{
         let mut n=self.type_name_plain()?;
         if self.eat(Kind::Compare("<".into())) {
             let args=self.parse_generic_args(depth)?;
-            n=format!("{n}<{}>",args.join(","));
+            if !args.is_empty() { n=format!("{n}<{}>",args.join(",")); }
         }
         Ok(n)
     }
@@ -597,14 +638,29 @@ impl Parser {
                         Kind::Integer(k)=>{self.i+=1;k},
                         Kind::Word(_) if !raw && !boxed => format!("$dynamic${}",self.name()?),
                         _=>return Err(self.err("borrow index must be a constant or local identifier")),
-                    };self.expect(']')?;n.push('[');n.push_str(&k);}}if raw{n=format!("$raw${n}");}Expr::Borrow(n,m)}}}else if self.sym('*'){let n=self.name()?;if self.sym('('){let mut args=Vec::new();while !self.sym(')'){args.push(self.expr(0,depth+1)?);if !self.sym(','){self.expect(')')?;break;}}Expr::Call(format!("$deref_call${n}"),args)}else{Expr::Deref(if self.unsafe_depth>0{format!("$unsafe${n}")}else{n})}}else if self.sym('!'){Expr::Not(Box::new(self.expr(11,depth+1)?))}else if self.sym('-'){Expr::Neg(Box::new(self.expr(11,depth+1)?))}else if self.sym('['){let mut a=Vec::new();if self.sym(']'){Expr::Array(a)}else{let first=self.expr(0,depth+1)?;if self.sym(';'){let n=self.array_length()?;self.expect(']')?;Expr::Repeat(Box::new(first),n)}else{a.push(first);while !self.sym(']'){self.expect(',')?;if self.sym(']'){break;}a.push(self.expr(0,depth+1)?);}Expr::Array(a)}}}else if self.sym('('){let e=self.expr(0,depth+1)?;if self.sym(','){let mut values=vec![e];while !self.sym(')'){values.push(self.expr(0,depth+1)?);if !self.sym(','){self.expect(')')?;break;}}self.tuple_literal(values)?}else{self.expect(')')?;e}}else if let Kind::Integer(n)=self.peek(){let n=n.clone();self.i+=1;Expr::Integer(n)}else if let Kind::String(s)=self.peek(){let s=s.clone();self.i+=1;Expr::StringLit(s)}else if matches!(self.peek(),Kind::Word(w) if w=="cfg") && self.tokens.get(self.i+1).is_some_and(|t|t.kind==Kind::Symbol('!')){self.i+=2;self.expect('(')?;let pred=self.parse_cfg_pred()?;self.expect(')')?;Expr::Bool(self.config.eval_cfg(&pred))}else if matches!(self.peek(),Kind::Word(w) if w=="env") && self.tokens.get(self.i+1).is_some_and(|t|t.kind==Kind::Symbol('!')){self.i+=2;self.expect('(')?;let Kind::String(key)=self.peek().clone() else {return Err(self.err("env! expects a string literal key"));};self.i+=1;self.expect(')')?;let val=self.config.env_vars.get(&key).cloned().or_else(||std::env::var(&key).ok()).ok_or_else(||self.err(&format!("environment variable '{key}' not defined at compile time")))?;Expr::StringLit(val)}else if matches!(self.peek(),Kind::Word(w) if w=="include_str") && self.tokens.get(self.i+1).is_some_and(|t|t.kind==Kind::Symbol('!')){self.i+=2;self.expect('(')?;let Kind::String(rel)=self.peek().clone() else {return Err(self.err("include_str! expects a string literal path"));};self.i+=1;self.expect(')')?;let resolved=if let Some(rest)=rel.strip_prefix("$OUT_DIR/") {let out=self.config.env_vars.get("OUT_DIR").ok_or_else(||self.err("OUT_DIR not defined for include_str!"))?;std::path::PathBuf::from(out).join(rest)}else if let Some(ref base)=self.config.base_dir {base.join(&rel)}else{std::path::PathBuf::from(&rel)};let text=std::fs::read_to_string(&resolved).map_err(|e|self.err(&format!("include_str!('{}'): {e}",resolved.display())))?;if let Ok(c)=std::fs::canonicalize(&resolved){self.included_files.push(c);}else{self.included_files.push(resolved);}Expr::StringLit(text)}else if matches!(self.peek(),Kind::Word(w) if w=="format") && self.tokens.get(self.i+1).is_some_and(|t|t.kind==Kind::Symbol('!')){self.i+=2;self.expect('(')?;let Kind::String(fmt)=self.peek().clone() else {return Err(self.err("format! expects a string literal format"));};self.i+=1;let mut fargs=Vec::new();while self.sym(','){if *self.peek()==Kind::Symbol(')'){break;}fargs.push(self.expr(0,depth+1)?);}self.expect(')')?;Expr::Format(fmt,fargs)}else if matches!(self.peek(),Kind::Word(w) if w=="vec") && self.tokens.get(self.i+1).is_some_and(|t|t.kind==Kind::Symbol('!')){self.i+=2;self.expect('[')?;if self.sym(']'){Expr::Call("$vec_lit".into(),vec![])}else{let first=self.expr(0,depth+1)?;if self.sym(';'){let count=self.expr(0,depth+1)?;self.expect(']')?;Expr::Call("$vec_rep".into(),vec![first,count])}else{let mut items=vec![first];while !self.sym(']'){self.expect(',')?;if self.sym(']'){break;}items.push(self.expr(0,depth+1)?);}Expr::Call("$vec_lit".into(),items)}}}else{let mut n=self.name()?;let mut path_segments=Vec::new();while self.eat(Kind::ColonColon){if self.eat(Kind::Compare("<".into())){let args=self.parse_generic_args(0)?;if let Some(last)=path_segments.last_mut(){*last=format!("{last}<{}>",args.join(","));}else{n=format!("{n}<{}>",args.join(","));}}else{path_segments.push(self.name()?);}}if !path_segments.is_empty(){if n=="Box" && path_segments.len()==1 && path_segments[0]=="new" {self.expect('(')?;let mut args=Vec::new();while !self.sym(')'){args.push(self.expr(0,depth+1)?);if !self.sym(','){self.expect(')')?;break;}}Expr::Call("$box_new".into(),args)}else{let full=format!("{n}::{}",path_segments.join("::"));if self.sym('('){let mut args=Vec::new();while !self.sym(')'){args.push(self.expr(0,depth+1)?);if !self.sym(','){self.expect(')')?;break;}}Expr::Call(full,args)}else if *self.peek()==Kind::Symbol('{') && (self.tokens.get(self.i+1).is_some_and(|t|t.kind==Kind::DotDot) || self.tokens.get(self.i+2).is_some_and(|t|t.kind==Kind::Symbol(':')) || (matches!(self.tokens.get(self.i+1).map(|t|&t.kind),Some(Kind::Word(_))) && self.tokens.get(self.i+2).is_some_and(|t|t.kind==Kind::Symbol(',')) && matches!(self.tokens.get(self.i+3).map(|t|&t.kind),Some(Kind::Word(_)|Kind::Symbol('}')|Kind::DotDot)))) {self.i+=1;let mut fields=Vec::new();while !self.sym('}'){if self.eat(Kind::DotDot){let base=self.expr(0,depth+1)?;fields.push(("..".into(),base));self.expect('}')?;break;}let field=self.field()?;let val=if self.sym(':'){self.expr(0,depth+1)?}else{Expr::Name(field.clone())};fields.push((field,val));if !self.sym(','){self.expect('}')?;break;}}Expr::Record(full,fields)}else{let last=path_segments.pop().unwrap();let head=if path_segments.is_empty(){n}else{format!("{n}::{}",path_segments.join("::"))};Expr::Path(head,last)}}}else if self.sym('('){let mut args=Vec::new();while !self.sym(')'){args.push(self.expr(0,depth+1)?);if !self.sym(','){self.expect(')')?;break;}}{let n=if matches!(n.as_str(),"blitz_file_write"|"blitz_file_read"|"blitz_get_cmdline"|"blitz_clock_ns"|"blitz_get_env"|"blitz_stdin_read"|"blitz_fs_remove"|"blitz_fs_mkdir"|"blitz_exec_cmd"|"blitz_sys_op"|"blitz_fn_addr"){if self.unsafe_depth==0{return Err(self.err("OS intrinsics require unsafe"));}format!("$os_{}",n.strip_prefix("blitz_").unwrap())}else if matches!(n.as_str(),"blitz_alloc"|"blitz_free"|"blitz_load_u64"|"blitz_store_u64"|"blitz_alloc_bytes"|"blitz_free_bytes"|"blitz_load_i8"|"blitz_store_i8"|"blitz_load_u8"|"blitz_store_u8"|"blitz_load_i16"|"blitz_store_i16"|"blitz_load_u16"|"blitz_store_u16"|"blitz_load_i32"|"blitz_store_i32"|"blitz_load_u32"|"blitz_store_u32"|"blitz_load_i64"|"blitz_store_i64"|"blitz_load_isize"|"blitz_store_isize"|"blitz_load_usize"|"blitz_store_usize"|"blitz_load_f32"|"blitz_store_f32"|"blitz_load_f64"|"blitz_store_f64"){if self.unsafe_depth==0{return Err(self.err("heap intrinsics require unsafe"));}format!("$heap${n}")}else{if self.unsafe_depth==0{self.safe_calls.push(n.clone());}n};Expr::Call(n,args)}}else if self.sym('.') {let field=self.field()?;if self.sym('('){if matches!(field.as_str(),"add"|"sub"|"offset") && self.unsafe_depth>0 {let offset=self.expr(0,depth+1)?;self.expect(')')?;Expr::Call(format!("$pointer_{field}"),vec![Expr::Name(n),offset])}else{let mut args=Vec::new();while !self.sym(')'){args.push(self.expr(0,depth+1)?);if !self.sym(','){self.expect(')')?;break;}}Expr::MethodCall(Box::new(Expr::Name(n)),field,args)}}else{let mut field=field;while *self.peek()==Kind::Symbol('.') && self.tokens.get(self.i+2).map(|t|&t.kind)!=Some(&Kind::Symbol('(')) {self.i+=1;field.push('.');field.push_str(&self.field()?);}Expr::Field(n,field)}} else if self.sym('['){let index=self.expr(0,depth+1)?;self.expect(']')?;{let mut indices=vec![index];while self.sym('['){indices.push(self.expr(0,depth+1)?);self.expect(']')?;}Expr::Index(n,indices)}}else if *self.peek()==Kind::Symbol('{') && (self.tokens.get(self.i+1).is_some_and(|t|t.kind==Kind::DotDot) || self.tokens.get(self.i+2).is_some_and(|t|t.kind==Kind::Symbol(':')) || (matches!(self.tokens.get(self.i+1).map(|t|&t.kind),Some(Kind::Word(_))) && ((self.tokens.get(self.i+2).is_some_and(|t|t.kind==Kind::Symbol(',')) && matches!(self.tokens.get(self.i+3).map(|t|&t.kind),Some(Kind::Word(_)|Kind::Symbol('}')|Kind::DotDot))) || (self.tokens.get(self.i+2).is_some_and(|t|t.kind==Kind::Symbol('}')) && n.chars().next().is_some_and(char::is_uppercase))))) {self.i+=1;let mut fields=Vec::new();while !self.sym('}'){if self.eat(Kind::DotDot){let base=self.expr(0,depth+1)?;fields.push(("..".into(),base));self.expect('}')?;break;}let field=self.field()?;let val=if self.sym(':'){self.expr(0,depth+1)?}else{Expr::Name(field.clone())};fields.push((field,val));if !self.sym(','){self.expect('}')?;break;}}Expr::Record(n,fields)}else{Expr::Name(n)}};
+                    };self.expect(']')?;n.push('[');n.push_str(&k);}}if raw{n=format!("$raw${n}");}Expr::Borrow(n,m)}}}else if self.sym('*'){let n=self.name()?;if self.sym('('){let mut args=Vec::new();while !self.sym(')'){args.push(self.expr(0,depth+1)?);if !self.sym(','){self.expect(')')?;break;}}Expr::Call(format!("$deref_call${n}"),args)}else{Expr::Deref(if self.unsafe_depth>0{format!("$unsafe${n}")}else{n})}}else if self.sym('!'){Expr::Not(Box::new(self.expr(11,depth+1)?))}else if self.sym('-'){Expr::Neg(Box::new(self.expr(11,depth+1)?))}else if self.sym('['){let mut a=Vec::new();if self.sym(']'){Expr::Array(a)}else{let first=self.expr(0,depth+1)?;if self.sym(';'){let n=self.array_length()?;self.expect(']')?;Expr::Repeat(Box::new(first),n)}else{a.push(first);while !self.sym(']'){self.expect(',')?;if self.sym(']'){break;}a.push(self.expr(0,depth+1)?);}Expr::Array(a)}}}else if self.sym('('){let e=self.expr(0,depth+1)?;if self.sym(','){let mut values=vec![e];while !self.sym(')'){values.push(self.expr(0,depth+1)?);if !self.sym(','){self.expect(')')?;break;}}self.tuple_literal(values)?}else{self.expect(')')?;e}}else if let Kind::Integer(n)=self.peek(){let n=n.clone();self.i+=1;Expr::Integer(n)}else if let Kind::String(s)=self.peek(){let s=s.clone();self.i+=1;Expr::StringLit(s)}else if matches!(self.peek(),Kind::Word(w) if w=="cfg") && self.tokens.get(self.i+1).is_some_and(|t|t.kind==Kind::Symbol('!')){self.i+=2;self.expect('(')?;let pred=self.parse_cfg_pred()?;self.expect(')')?;Expr::Bool(self.config.eval_cfg(&pred))}else if matches!(self.peek(),Kind::Word(w) if w=="env") && self.tokens.get(self.i+1).is_some_and(|t|t.kind==Kind::Symbol('!')){self.i+=2;self.expect('(')?;let Kind::String(key)=self.peek().clone() else {return Err(self.err("env! expects a string literal key"));};self.i+=1;self.expect(')')?;let val=self.config.env_vars.get(&key).cloned().or_else(||std::env::var(&key).ok()).ok_or_else(||self.err(&format!("environment variable '{key}' not defined at compile time")))?;Expr::StringLit(val)}else if matches!(self.peek(),Kind::Word(w) if w=="include_str") && self.tokens.get(self.i+1).is_some_and(|t|t.kind==Kind::Symbol('!')){self.i+=2;self.expect('(')?;let Kind::String(rel)=self.peek().clone() else {return Err(self.err("include_str! expects a string literal path"));};self.i+=1;self.expect(')')?;let resolved=if let Some(rest)=rel.strip_prefix("$OUT_DIR/") {let out=self.config.env_vars.get("OUT_DIR").ok_or_else(||self.err("OUT_DIR not defined for include_str!"))?;std::path::PathBuf::from(out).join(rest)}else if let Some(ref base)=self.config.base_dir {base.join(&rel)}else{std::path::PathBuf::from(&rel)};let text=std::fs::read_to_string(&resolved).map_err(|e|self.err(&format!("include_str!('{}'): {e}",resolved.display())))?;if let Ok(c)=std::fs::canonicalize(&resolved){self.included_files.push(c);}else{self.included_files.push(resolved);}Expr::StringLit(text)}else if matches!(self.peek(),Kind::Word(w) if w=="format") && self.tokens.get(self.i+1).is_some_and(|t|t.kind==Kind::Symbol('!')){self.i+=2;self.expect('(')?;let Kind::String(fmt)=self.peek().clone() else {return Err(self.err("format! expects a string literal format"));};self.i+=1;let mut fargs=Vec::new();while self.sym(','){if *self.peek()==Kind::Symbol(')'){break;}fargs.push(self.expr(0,depth+1)?);}self.expect(')')?;Expr::Format(fmt,fargs)}else if matches!(self.peek(),Kind::Word(w) if w=="vec") && self.tokens.get(self.i+1).is_some_and(|t|t.kind==Kind::Symbol('!')){self.i+=2;self.expect('[')?;if self.sym(']'){Expr::Call("$vec_lit".into(),vec![])}else{let first=self.expr(0,depth+1)?;if self.sym(';'){let count=self.expr(0,depth+1)?;self.expect(']')?;Expr::Call("$vec_rep".into(),vec![first,count])}else{let mut items=vec![first];while !self.sym(']'){self.expect(',')?;if self.sym(']'){break;}items.push(self.expr(0,depth+1)?);}Expr::Call("$vec_lit".into(),items)}}}else{let mut n=self.name()?;let mut path_segments=Vec::new();while self.eat(Kind::ColonColon){if self.eat(Kind::Compare("<".into())){let args=self.parse_generic_args(0)?;if let Some(last)=path_segments.last_mut(){*last=format!("{last}<{}>",args.join(","));}else{n=format!("{n}<{}>",args.join(","));}}else{path_segments.push(self.name()?);}}if !path_segments.is_empty(){if n=="Box" && path_segments.len()==1 && path_segments[0]=="new" {self.expect('(')?;let mut args=Vec::new();while !self.sym(')'){args.push(self.expr(0,depth+1)?);if !self.sym(','){self.expect(')')?;break;}}Expr::Call("$box_new".into(),args)}else{let full=format!("{n}::{}",path_segments.join("::"));if self.sym('('){let mut args=Vec::new();while !self.sym(')'){args.push(self.expr(0,depth+1)?);if !self.sym(','){self.expect(')')?;break;}}Expr::Call(full,args)}else if *self.peek()==Kind::Symbol('{') && (self.tokens.get(self.i+1).is_some_and(|t|t.kind==Kind::DotDot) || self.tokens.get(self.i+2).is_some_and(|t|t.kind==Kind::Symbol(':')) || (matches!(self.tokens.get(self.i+1).map(|t|&t.kind),Some(Kind::Word(_))) && self.tokens.get(self.i+2).is_some_and(|t|t.kind==Kind::Symbol(',')) && matches!(self.tokens.get(self.i+3).map(|t|&t.kind),Some(Kind::Word(_)|Kind::Symbol('}')|Kind::DotDot)))) {self.i+=1;let mut fields=Vec::new();while !self.sym('}'){if self.eat(Kind::DotDot){let base=self.expr(0,depth+1)?;fields.push(("..".into(),base));self.expect('}')?;break;}let field=self.field()?;let val=if self.sym(':'){self.expr(0,depth+1)?}else{Expr::Name(field.clone())};fields.push((field,val));if !self.sym(','){self.expect('}')?;break;}}Expr::Record(full,fields)}else{let last=path_segments.pop().unwrap();let head=if path_segments.is_empty(){n}else{format!("{n}::{}",path_segments.join("::"))};Expr::Path(head,last)}}}else if self.sym('('){let mut args=Vec::new();while !self.sym(')'){args.push(self.expr(0,depth+1)?);if !self.sym(','){self.expect(')')?;break;}}{let n=if matches!(n.as_str(),"blitz_file_write"|"blitz_file_read"|"blitz_get_cmdline"|"blitz_clock_ns"|"blitz_get_env"|"blitz_stdin_read"|"blitz_fs_remove"|"blitz_fs_mkdir"|"blitz_exec_cmd"|"blitz_sys_op"|"blitz_fn_addr"){if self.unsafe_depth==0{return Err(self.err("OS intrinsics require unsafe"));}format!("$os_{}",n.strip_prefix("blitz_").unwrap())}else if matches!(n.as_str(),"blitz_alloc"|"blitz_free"|"blitz_load_u64"|"blitz_store_u64"|"blitz_alloc_bytes"|"blitz_free_bytes"|"blitz_load_i8"|"blitz_store_i8"|"blitz_load_u8"|"blitz_store_u8"|"blitz_load_i16"|"blitz_store_i16"|"blitz_load_u16"|"blitz_store_u16"|"blitz_load_i32"|"blitz_store_i32"|"blitz_load_u32"|"blitz_store_u32"|"blitz_load_i64"|"blitz_store_i64"|"blitz_load_isize"|"blitz_store_isize"|"blitz_load_usize"|"blitz_store_usize"|"blitz_load_f32"|"blitz_store_f32"|"blitz_load_f64"|"blitz_store_f64"){if self.unsafe_depth==0{return Err(self.err("heap intrinsics require unsafe"));}format!("$heap${n}")}else{if self.unsafe_depth==0{self.safe_calls.push(n.clone());}n};Expr::Call(n,args)}}else if self.sym('.') {let field=self.field()?;if self.eat(Kind::ColonColon){if !self.eat(Kind::Compare("<".into())){return Err(self.err("expected turbofish <...> after ::"));}let targs=self.parse_generic_args(0)?;self.expect('(')?;let mut args=Vec::new();while !self.sym(')'){args.push(self.expr(0,depth+1)?);if !self.sym(','){self.expect(')')?;break;}}Expr::MethodCall(Box::new(Expr::Name(n)),format!("{field}::<{}>",targs.join(",")),args)}else if self.sym('('){if matches!(field.as_str(),"add"|"sub"|"offset") && self.unsafe_depth>0 {let offset=self.expr(0,depth+1)?;self.expect(')')?;Expr::Call(format!("$pointer_{field}"),vec![Expr::Name(n),offset])}else{let mut args=Vec::new();while !self.sym(')'){args.push(self.expr(0,depth+1)?);if !self.sym(','){self.expect(')')?;break;}}Expr::MethodCall(Box::new(Expr::Name(n)),field,args)}}else{let mut field=field;while *self.peek()==Kind::Symbol('.') && self.tokens.get(self.i+2).map(|t|&t.kind)!=Some(&Kind::Symbol('(')) && self.tokens.get(self.i+2).map(|t|&t.kind)!=Some(&Kind::ColonColon) {self.i+=1;field.push('.');field.push_str(&self.field()?);}Expr::Field(n,field)}} else if self.sym('['){let index=self.expr(0,depth+1)?;self.expect(']')?;{let mut indices=vec![index];while self.sym('['){indices.push(self.expr(0,depth+1)?);self.expect(']')?;}Expr::Index(n,indices)}}else if *self.peek()==Kind::Symbol('{') && (self.tokens.get(self.i+1).is_some_and(|t|t.kind==Kind::DotDot) || self.tokens.get(self.i+2).is_some_and(|t|t.kind==Kind::Symbol(':')) || (matches!(self.tokens.get(self.i+1).map(|t|&t.kind),Some(Kind::Word(_))) && ((self.tokens.get(self.i+2).is_some_and(|t|t.kind==Kind::Symbol(',')) && matches!(self.tokens.get(self.i+3).map(|t|&t.kind),Some(Kind::Word(_)|Kind::Symbol('}')|Kind::DotDot))) || (self.tokens.get(self.i+2).is_some_and(|t|t.kind==Kind::Symbol('}')) && n.chars().next().is_some_and(char::is_uppercase))))) {self.i+=1;let mut fields=Vec::new();while !self.sym('}'){if self.eat(Kind::DotDot){let base=self.expr(0,depth+1)?;fields.push(("..".into(),base));self.expect('}')?;break;}let field=self.field()?;let val=if self.sym(':'){self.expr(0,depth+1)?}else{Expr::Name(field.clone())};fields.push((field,val));if !self.sym(','){self.expect('}')?;break;}}Expr::Record(n,fields)}else{Expr::Name(n)}};
         loop {
             if self.sym('?') {
                 lhs=Expr::Try(Box::new(lhs));
                 continue;
             }
+            if self.sym('[') {
+                let idx=self.expr(0,depth+1)?;
+                self.expect(']')?;
+                lhs=Expr::MethodCall(Box::new(lhs),"$index".into(),vec![idx]);
+                continue;
+            }
             if self.sym('.') {
                 let method=self.field()?;
+                if self.eat(Kind::ColonColon) {
+                    if !self.eat(Kind::Compare("<".into())) { return Err(self.err("expected turbofish <...> after ::")); }
+                    let targs=self.parse_generic_args(0)?;
+                    self.expect('(')?;
+                    let mut args=Vec::new();
+                    while !self.sym(')'){args.push(self.expr(0,depth+1)?);if !self.sym(','){self.expect(')')?;break;}}
+                    lhs=Expr::MethodCall(Box::new(lhs),format!("{method}::<{}>",targs.join(",")),args);
+                    continue;
+                }
                 if self.sym('(') {
                     let mut args=Vec::new();
                     while !self.sym(')'){args.push(self.expr(0,depth+1)?);if !self.sym(','){self.expect(')')?;break;}}
@@ -639,19 +695,8 @@ impl Parser {
     fn statement(&mut self,depth:u16)->Result<Option<Stmt>,String>{
         if depth>128{return Err(self.err("statement nesting limit exceeded"));}
         if *self.peek()==Kind::Symbol('#') {
-            let mut cfg_active=true;
-            while self.sym('#') {
-                self.expect('[')?;
-                if self.word("cfg") {
-                    self.expect('(')?;
-                    let pred=self.parse_cfg_pred()?;
-                    self.expect(')')?;
-                    self.expect(']')?;
-                    cfg_active&=self.config.eval_cfg(&pred);
-                } else {
-                    return Err(self.err("only #[cfg(...)] is supported on statements"));
-                }
-            }
+            let attrs=self.parse_outer_attrs()?;
+            let cfg_active=attrs.cfg_active;
             let pending_len=self.pending.len();
             let safe_len=self.safe_calls.len();
             let inner=if let Some(s)=self.statement(depth+1)? {
@@ -861,7 +906,7 @@ impl Parser {
                 }
                 self.i = saved;
             }
-            let mutable=self.word("mut");let n=self.name()?;let ty=if self.sym(':'){Some(self.binding_type()?)}else{None};self.expect('=')?;let e=self.expr(0,0)?;self.expect(';')?;return Ok(Some(if mutable{Stmt::LetMut(n,ty,e)}else{Stmt::Let(n,ty,e)}));
+            let mutable=self.word("mut");let n=if self.word("_"){self.temp_counter+=1;format!("$wild_{}",self.temp_counter)}else{self.name()?};let ty=if self.sym(':'){Some(self.binding_type()?)}else{None};self.expect('=')?;let e=self.expr(0,0)?;self.expect(';')?;return Ok(Some(if mutable{Stmt::LetMut(n,ty,e)}else{Stmt::Let(n,ty,e)}));
         }
         if self.word("return"){let e=if self.sym(';'){None}else{let e=self.expr(0,0)?;self.expect(';')?;Some(e)};return Ok(Some(Stmt::Return(e)));}
         if self.word("break"){
@@ -895,12 +940,44 @@ impl Parser {
         if matches!(self.peek(),Kind::Word(w) if w=="for") {
             let saved=self.i;
             self.i+=1;
-            if let Ok(var)=self.name() {
+            let mut bind_prelude:Vec<Stmt>=Vec::new();
+            let loop_var:Option<String>=if self.sym('(') {
+                self.temp_counter+=1;
+                let tv=format!("$for_tup_{}",self.temp_counter);
+                let mut idx=0usize;
+                let mut ok=true;
+                while !self.sym(')') {
+                    let is_mut=self.word("mut");
+                    if self.word("_") {
+                        // ignore element
+                    } else if let Ok(en)=self.name() {
+                        let fe=Expr::Field(tv.clone(),idx.to_string());
+                        bind_prelude.push(if is_mut{Stmt::LetMut(en,None,fe)}else{Stmt::Let(en,None,fe)});
+                    } else { ok=false; break; }
+                    idx+=1;
+                    if !self.sym(',') { if self.expect(')').is_err() { ok=false; } break; }
+                }
+                if ok { Some(tv) } else { None }
+            } else if self.word("_") {
+                self.temp_counter+=1;
+                Some(format!("$for_wild_{}",self.temp_counter))
+            } else if self.word("mut") {
+                if let Ok(vn)=self.name() {
+                    self.temp_counter+=1;
+                    let tv=format!("$for_mut_{}",self.temp_counter);
+                    bind_prelude.push(Stmt::LetMut(vn,None,Expr::Name(tv.clone())));
+                    Some(tv)
+                } else { None }
+            } else {
+                self.name().ok()
+            };
+            if let Some(var)=loop_var {
                 if self.word("in") {
                     let start=self.expr(0,0)?;
                     let range_kind=if self.eat(Kind::DotDotEq){Some(true)}else if self.eat(Kind::DotDot){Some(false)}else{None};
                     let Some(inclusive)=range_kind else {
-                        let body=self.statement_block(depth)?;
+                        let mut body=bind_prelude;
+                        body.extend(self.statement_block(depth)?);
                         return Ok(Some(Stmt::ForIn(var,start,body)));
                     };
                     let end=self.expr(0,0)?;
@@ -924,6 +1001,7 @@ impl Parser {
                                 vec![Stmt::Assign(next_name.clone(),Expr::Binary('+',Box::new(Expr::Name(next_name)),Box::new(Expr::Integer("1".into()))))],
                             ),
                         ];
+                        loop_body.extend(bind_prelude);
                         loop_body.extend(body);
                         block.push(Stmt::While(Expr::Name(go_name),loop_body));
                     } else {
@@ -931,6 +1009,7 @@ impl Parser {
                             Stmt::Let(var,None,Expr::Name(next_name.clone())),
                             Stmt::Assign(next_name.clone(),Expr::Binary('+',Box::new(Expr::Name(next_name.clone())),Box::new(Expr::Integer("1".into())))),
                         ];
+                        loop_body.extend(bind_prelude);
                         loop_body.extend(body);
                         block.push(Stmt::While(Expr::Compare("<".into(),Box::new(Expr::Name(next_name)),Box::new(Expr::Name(end_name))),loop_body));
                     }
@@ -1074,7 +1153,7 @@ impl Parser {
         }
         if lifetime_bounds.iter().any(|(a,b)|!declared.contains(a)||!declared.contains(b)){return Err(self.err("undeclared lifetime bound"));}
         if allow_empty_body && self.sym(';') {
-            return Ok((Function{name,source_line,is_test:false,is_extern_c:false,type_params,params,result,statements:vec![],tail:None,param_lifetimes,result_lifetime,lifetime_bounds},false));
+            return Ok((Function{name,source_line,is_test:false,test_ignore:false,test_should_panic:false,is_extern_c:false,type_params,params,result,statements:vec![],tail:None,param_lifetimes,result_lifetime,lifetime_bounds},false));
         }
         self.expect('{')?;let mut statements=Vec::new();let mut tail=None;
         while !self.sym('}') {if let Some(stmt)=self.statement(0)? {statements.push(stmt);statements.append(&mut self.pending);}else{let e=self.expr(0,0)?;if self.sym(';'){statements.push(Stmt::Expr(e));}else{self.expect('}')?;tail=Some(e);break;}}}
@@ -1082,7 +1161,7 @@ impl Parser {
             for s in &mut statements { rewrite_self_stmt(s,target); }
             if let Some(e)=&mut tail { rewrite_self_expr(e,target); }
         }
-        Ok((Function{name,source_line,is_test:false,is_extern_c:false,type_params,params,result,statements,tail,param_lifetimes,result_lifetime,lifetime_bounds},true))
+        Ok((Function{name,source_line,is_test:false,test_ignore:false,test_should_panic:false,is_extern_c:false,type_params,params,result,statements,tail,param_lifetimes,result_lifetime,lifetime_bounds},true))
     }
 }
 fn replace_self_type(ty:&str,target:&str)->String {
@@ -1152,87 +1231,326 @@ fn rewrite_self_stmt(s:&mut Stmt,target:&str) {
         _=>{}
     }
 }
+struct ItemAttrs {
+    repr: RecordRepr,
+    has_repr: bool,
+    has_inline: bool,
+    no_mangle: bool,
+    is_test: bool,
+    test_ignore: bool,
+    test_should_panic: bool,
+    derives: Vec<String>,
+    link_lib: Option<String>,
+    cfg_active: bool,
+}
+impl Default for ItemAttrs {
+    fn default() -> Self {
+        Self { repr: RecordRepr::Rust, has_repr: false, has_inline: false, no_mangle: false, is_test: false, test_ignore: false, test_should_panic: false, derives: vec![], link_lib: None, cfg_active: true }
+    }
+}
+impl Parser {
+    fn parse_pub(&mut self)->bool{
+        if !self.word("pub"){return false;}
+        if self.sym('('){
+            let mut depth=1usize;
+            while depth>0 && self.i<self.tokens.len(){
+                if self.sym('('){depth+=1;}
+                else if self.sym(')'){depth-=1;}
+                else{self.i+=1;}
+            }
+        }
+        true
+    }
+    fn skip_balanced(&mut self, open: char, close: char) -> Result<(), String> {
+        let mut depth = 1usize;
+        while depth > 0 {
+            if *self.peek() == Kind::Eof { return Err(self.err(&format!("unclosed '{open}'"))); }
+            if self.sym(open) { depth += 1; }
+            else if self.sym(close) { depth -= 1; }
+            else { self.i += 1; }
+        }
+        Ok(())
+    }
+    fn skip_attr_payload(&mut self) -> Result<(), String> {
+        if self.sym('(') { self.skip_balanced('(', ')')?; }
+        else if self.sym('=') {
+            while !matches!(self.peek(), Kind::Symbol(']' | ',' | ')') | Kind::Eof) {
+                if self.sym('(') { self.skip_balanced('(', ')')?; }
+                else if self.sym('[') { self.skip_balanced('[', ']')?; }
+                else if self.sym('{') { self.skip_balanced('{', '}')?; }
+                else { self.i += 1; }
+            }
+        }
+        Ok(())
+    }
+    fn parse_one_attr(&mut self, attrs: &mut ItemAttrs) -> Result<(), String> {
+        let key = if self.word("cfg") { "cfg".to_string() }
+            else if self.word("cfg_attr") { "cfg_attr".to_string() }
+            else { self.name()? };
+        match key.as_str() {
+            "cfg" => {
+                self.expect('(')?;
+                let pred = self.parse_cfg_pred()?;
+                self.expect(')')?;
+                attrs.cfg_active &= self.config.eval_cfg(&pred);
+            }
+            "cfg_attr" => {
+                self.expect('(')?;
+                let pred = self.parse_cfg_pred()?;
+                if self.config.eval_cfg(&pred) {
+                    while self.sym(',') {
+                        if *self.peek() == Kind::Symbol(')') { break; }
+                        self.parse_one_attr(attrs)?;
+                    }
+                    self.expect(')')?;
+                } else {
+                    self.skip_balanced('(', ')')?;
+                }
+            }
+            "repr" => {
+                if attrs.has_repr { return Err(self.err("duplicate repr attribute")); }
+                self.expect('(')?;
+                if !self.word("C") { return Err(self.err("only repr(C) is supported")); }
+                self.expect(')')?;
+                attrs.repr = RecordRepr::C;
+                attrs.has_repr = true;
+            }
+            "no_mangle" => {
+                if attrs.no_mangle { return Err(self.err("duplicate no_mangle attribute")); }
+                attrs.no_mangle = true;
+            }
+            "test" => {
+                if attrs.is_test { return Err(self.err("duplicate test attribute")); }
+                attrs.is_test = true;
+            }
+            "ignore" => {
+                attrs.test_ignore = true;
+                self.skip_attr_payload()?;
+            }
+            "should_panic" => {
+                attrs.test_should_panic = true;
+                self.skip_attr_payload()?;
+            }
+            "derive" => {
+                self.expect('(')?;
+                while !self.sym(')') {
+                    let mut d = self.name()?;
+                    while self.eat(Kind::ColonColon) { d = self.name()?; }
+                    if !matches!(d.as_str(),"Clone"|"Copy"|"PartialEq"|"Eq"|"PartialOrd"|"Ord"|"Default"|"Debug"|"Hash") {
+                        return Err(self.err(&format!("unsupported derive trait '{d}' (supported: Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Debug, Hash)")));
+                    }
+                    if d != "Hash" && !attrs.derives.contains(&d) { attrs.derives.push(d); }
+                    if !self.sym(',') { self.expect(')')?; break; }
+                }
+            }
+            "link" => {
+                if attrs.link_lib.is_some() { return Err(self.err("duplicate link attribute")); }
+                self.expect('(')?;
+                if !self.word("name") { return Err(self.err("expected name = \"...\" inside #[link(...)]")); }
+                self.expect('=')?;
+                let Kind::String(lib) = self.peek().clone() else { return Err(self.err("expected string literal in #[link(name = \"...\")]")); };
+                self.i += 1;
+                self.expect(')')?;
+                attrs.link_lib = Some(lib);
+            }
+            "inline" => {
+                attrs.has_inline = true;
+                self.skip_attr_payload()?;
+            }
+            "allow"|"warn"|"deny"|"forbid"|"cold"|"must_use"|"track_caller"|"doc"|"non_exhaustive"|"default"|"macro_export"|"macro_use"|"path"|"rustfmt"|"clippy"|"no_std"|"no_main"|"feature"|"deprecated"|"cfg_trace" => {
+                while self.eat(Kind::ColonColon) { let _ = self.name()?; }
+                self.skip_attr_payload()?;
+            }
+            _ => {
+                if self.eat(Kind::ColonColon) {
+                    while { let _ = self.name()?; self.eat(Kind::ColonColon) } {}
+                    self.skip_attr_payload()?;
+                } else {
+                    return Err(self.err(&format!("unsupported attribute '#[{key}]' (supported: cfg, cfg_attr, repr, no_mangle, test, ignore, should_panic, derive, link, allow, warn, deny, inline, must_use, doc, ...)")));
+                }
+            }
+        }
+        Ok(())
+    }
+    fn parse_outer_attrs(&mut self) -> Result<ItemAttrs, String> {
+        let mut attrs = ItemAttrs::default();
+        while *self.peek() == Kind::Symbol('#') && self.tokens.get(self.i + 1).is_some_and(|t| t.kind == Kind::Symbol('[')) {
+            self.i += 2;
+            self.parse_one_attr(&mut attrs)?;
+            self.expect(']')?;
+        }
+        Ok(attrs)
+    }
+    fn parse_use_tree(&mut self, prefix: &str, uses: &mut Vec<(String, String)>) -> Result<(), String> {
+        if prefix.is_empty() { let _ = self.eat(Kind::ColonColon); }
+        if self.sym('*') {
+            if !prefix.is_empty() && !matches!(prefix, "super"|"crate"|"self") && !prefix.starts_with("std::") && !prefix.starts_with("core::") && !prefix.starts_with("alloc::") && !matches!(prefix, "std"|"core"|"alloc") {
+                uses.push(("$glob$".into(), prefix.to_owned()));
+            }
+            return Ok(());
+        }
+        if self.sym('{') {
+            while !self.sym('}') {
+                if self.word("self") {
+                    if !prefix.is_empty() {
+                        let clean = prefix.strip_prefix("crate::").or_else(|| prefix.strip_prefix("self::")).unwrap_or(prefix);
+                        let alias = if self.word("as") { self.name()? } else { clean.rsplit("::").next().unwrap_or(clean).to_owned() };
+                        if let Some(pair) = map_use_item(&alias, clean) { uses.push(pair); }
+                    }
+                } else {
+                    self.parse_use_tree(prefix, uses)?;
+                }
+                if !self.sym(',') { self.expect('}')?; break; }
+            }
+            return Ok(());
+        }
+        let mut seg = self.name()?;
+        while self.eat(Kind::ColonColon) {
+            if *self.peek() == Kind::Symbol('{') || *self.peek() == Kind::Symbol('*') {
+                let next_prefix = if prefix.is_empty() { seg } else { format!("{prefix}::{seg}") };
+                return self.parse_use_tree(&next_prefix, uses);
+            }
+            seg.push_str("::");
+            seg.push_str(&self.name()?);
+        }
+        let mut full = if prefix.is_empty() { seg } else { format!("{prefix}::{seg}") };
+        if let Some(rest) = full.strip_prefix("crate::") { full = rest.to_owned(); }
+        else if let Some(rest) = full.strip_prefix("self::") { full = rest.to_owned(); }
+        else if let Some(rest) = full.strip_prefix("super::") { full = rest.to_owned(); }
+        let alias = if self.word("as") { self.name()? } else { full.rsplit("::").next().unwrap().to_owned() };
+        if let Some(pair) = map_use_item(&alias, &full) { uses.push(pair); }
+        Ok(())
+    }
+}
+fn map_use_item(alias: &str, full: &str) -> Option<(String, String)> {
+    let std_rest = full.strip_prefix("std::").or_else(|| full.strip_prefix("core::")).or_else(|| full.strip_prefix("alloc::"));
+    if let Some(rest) = std_rest {
+        let leaf = rest.rsplit("::").next().unwrap_or(rest);
+        let mapped = match rest {
+            "cmp::min" => "$std_cmp_min",
+            "cmp::max" => "$std_cmp_max",
+            "mem::swap" => "$std_mem_swap",
+            "mem::replace" => "$std_mem_replace",
+            "option::Option::Some" | "Option::Some" => "Some",
+            "option::Option::None" | "Option::None" => "None",
+            "result::Result::Ok" | "Result::Ok" => "Ok",
+            "result::Result::Err" | "Result::Err" => "Err",
+            _ => match leaf {
+                "Vec"|"String"|"Box"|"Option"|"Result"|"HashMap"|"HashSet"|"BTreeMap"|"BTreeSet"|"VecDeque"|"Mutex"|"Arc"|"Rc"|"Cell"|"RefCell"|"AtomicI64"|"AtomicBool"|"Instant"|"SystemTime"|"Command"|"Output"|"JoinHandle"|"TcpStream"|"TcpListener"|"UdpSocket"|"fs"|"env"|"os"|"thread" => leaf,
+                _ => return None,
+            },
+        };
+        if alias == mapped && !mapped.starts_with('$') { return None; }
+        return Some((alias.to_owned(), mapped.to_owned()));
+    }
+    if alias == full { return None; }
+    Some((alias.to_owned(), full.to_owned()))
+}
+fn apply_uses_with_globs(prog: &mut Program, uses: Vec<(String, String)>) {
+    let mut alias_map = std::collections::HashMap::<String, String>::new();
+    let mut globs = Vec::<String>::new();
+    for (k, v) in uses {
+        if k == "$glob$" { globs.push(v); }
+        else { alias_map.insert(k, v); }
+    }
+    for gm in globs {
+        let pfx = format!("{gm}::");
+        for r in &prog.records {
+            if let Some(short) = r.name.strip_prefix(&pfx) {
+                if !short.contains("::") { alias_map.entry(short.to_owned()).or_insert_with(|| r.name.clone()); }
+            }
+        }
+        for e in &prog.enums {
+            if let Some(short) = e.name.strip_prefix(&pfx) {
+                if !short.contains("::") { alias_map.entry(short.to_owned()).or_insert_with(|| e.name.clone()); }
+            }
+        }
+        for f in &prog.functions {
+            if let Some(short) = f.name.strip_prefix(&pfx) {
+                if !short.contains("::") { alias_map.entry(short.to_owned()).or_insert_with(|| f.name.clone()); }
+            }
+        }
+        for (c, _, _) in &prog.constants {
+            if let Some(short) = c.strip_prefix(&pfx) {
+                if !short.contains("::") { alias_map.entry(short.to_owned()).or_insert_with(|| c.clone()); }
+            }
+        }
+    }
+    if !alias_map.is_empty() {
+        apply_aliases_program(prog, &alias_map);
+    }
+}
 pub fn parse_program(s:&str)->Result<Program,String>{
     parse_program_with_config(s,&CompileConfig::host_default())
 }
 pub fn parse_program_with_config(s:&str,config:&CompileConfig)->Result<Program,String>{
-    Ok(parse_program_inner(s,config)?.0)
+    let (mut prog, _)=parse_program_inner(s,config)?;
+    let uses=std::mem::take(&mut prog.uses);
+    if !uses.is_empty(){
+        apply_uses_with_globs(&mut prog,uses);
+    }
+    Ok(prog)
+}
+pub fn parse_internal_program(s:&str)->Result<Program,String>{
+    let tokens=lex_mode(s,true)?;
+    Ok(parse_program_tokens(s,tokens,&CompileConfig::host_default())?.0)
 }
 fn parse_program_inner(s:&str,config:&CompileConfig)->Result<(Program,Vec<std::path::PathBuf>),String>{
     let expanded=crate::macros::expand_source(s)?;
-    let s=expanded.as_str();
-    let mut p=Parser{source:s.to_owned(),tokens:lex(s)?,i:0,tuples:vec![],pending:vec![],unsafe_depth:0,temp_counter:0,safe_calls:vec![],config:config.clone(),included_files:vec![]};
+    let tokens=lex(&expanded)?;
+    parse_program_tokens(&expanded,tokens,config)
+}
+fn parse_program_tokens(s:&str,tokens:Vec<Token>,config:&CompileConfig)->Result<(Program,Vec<std::path::PathBuf>),String>{
+    let mut p=Parser{source:s.to_owned(),tokens,i:0,tuples:vec![],pending:vec![],unsafe_depth:0,temp_counter:0,safe_calls:vec![],config:config.clone(),included_files:vec![]};
     let mut functions=Vec::new();let mut records=Vec::new();let mut enums=Vec::new();let mut traits=Vec::new();let mut trait_impls=Vec::new();let mut externs=Vec::new();let mut type_aliases=Vec::new();let mut constants=Vec::new();let mut statics=Vec::new();let mut mods=Vec::new();let mut uses=Vec::new();
     while *p.peek()!=Kind::Eof{
-        let mut repr=RecordRepr::Rust;
-        let mut has_repr=false;
-        let mut no_mangle=false;
-        let mut is_test=false;
-        let mut derives:Vec<String>=Vec::new();
-        let mut link_lib:Option<String>=None;
-        let mut cfg_active=true;
-        while p.sym('#') {
-            p.expect('[')?;
+        if *p.peek()==Kind::Symbol('#') && p.tokens.get(p.i+1).is_some_and(|t|t.kind==Kind::Symbol('!')) && p.tokens.get(p.i+2).is_some_and(|t|t.kind==Kind::Symbol('[')) {
+            p.i+=3;
+            let ia=ItemAttrs::default();
             if p.word("cfg") {
                 p.expect('(')?;
                 let pred=p.parse_cfg_pred()?;
                 p.expect(')')?;
                 p.expect(']')?;
-                cfg_active&=p.config.eval_cfg(&pred);
-            } else if p.word("repr") {
-                if has_repr { return Err(p.err("duplicate repr attribute")); }
-                p.expect('(')?;
-                if !p.word("C") { return Err(p.err("only repr(C) is supported")); }
-                p.expect(')')?;
-                p.expect(']')?;
-                repr=RecordRepr::C;
-                has_repr=true;
-            } else if p.word("no_mangle") {
-                if no_mangle { return Err(p.err("duplicate no_mangle attribute")); }
-                p.expect(']')?;
-                no_mangle=true;
-            } else if p.word("test") {
-                if is_test { return Err(p.err("duplicate test attribute")); }
-                p.expect(']')?;
-                is_test=true;
-            } else if p.word("derive") {
-                p.expect('(')?;
-                while !p.sym(')') {
-                    let d=p.name()?;
-                    if !matches!(d.as_str(),"Clone"|"Copy"|"PartialEq"|"Eq"|"PartialOrd"|"Ord"|"Default"|"Debug") {
-                        return Err(p.err(&format!("unsupported derive trait '{d}' (supported: Clone, Copy, PartialEq, Eq, Default, Debug)")));
-                    }
-                    if !derives.contains(&d) { derives.push(d); }
-                    if !p.sym(',') { p.expect(')')?; break; }
+                if !p.config.eval_cfg(&pred) {
+                    return Ok((Program{records:vec![],enums:vec![],traits:vec![],trait_impls:vec![],externs:vec![],type_aliases:vec![],functions:vec![],constants:vec![],statics:vec![],mods:vec![],uses:vec![]}, p.included_files));
                 }
-                p.expect(']')?;
-            } else if p.word("link") {
-                if link_lib.is_some() { return Err(p.err("duplicate link attribute")); }
-                p.expect('(')?;
-                if !p.word("name") { return Err(p.err("expected name = \"...\" inside #[link(...)]")); }
-                p.expect('=')?;
-                let Kind::String(lib)=p.peek().clone() else { return Err(p.err("expected string literal in #[link(name = \"...\")]")); };
-                p.i+=1;
-                p.expect(')')?;
-                p.expect(']')?;
-                link_lib=Some(lib);
             } else {
-                return Err(p.err("unsupported attribute (supported: #[cfg(...)], #[repr(C)], #[no_mangle], #[test], #[derive(...)], #[link(name = \"...\")])"));
+                p.skip_balanced('[',']')?;
+                let _ = ia;
             }
+            continue;
         }
+        let attrs=p.parse_outer_attrs()?;
+        let repr=attrs.repr;
+        let has_inline=attrs.has_inline;
+        let no_mangle=attrs.no_mangle;
+        let is_test=attrs.is_test;
+        let test_ignore=attrs.test_ignore;
+        let test_should_panic=attrs.test_should_panic;
+        let derives=attrs.derives;
+        let link_lib=attrs.link_lib;
+        let cfg_active=attrs.cfg_active;
         let safe_len=p.safe_calls.len();
         let tuple_len=p.tuples.len();
-        let _pub=p.word("pub");
+        let _pub=p.parse_pub();
         if p.word("extern") {
+            if p.word("crate") {
+                let _cname = p.name()?;
+                if p.word("as") { let _alias = p.name()?; }
+                p.expect(';')?;
+                continue;
+            }
             if let Kind::String(abi)=p.peek().clone() {
                 p.i+=1;
                 if abi!="C" { return Err(p.err("only extern \"C\" ABI is supported")); }
             }
             if *p.peek()==Kind::Symbol('{') {
+                if has_inline { return Err(p.err("#[inline] is only valid on functions")); }
                 if repr!=RecordRepr::Rust || no_mangle { return Err(p.err("extern block only supports #[link(name = \"...\")] attribute")); }
                 p.expect('{')?;
                 while !p.sym('}') {
-                    let _epub=p.word("pub");
+                    let _epub=p.parse_pub();
                     let (f,has_body)=p.function(None,&[],true)?;
                     if has_body { return Err(p.err("extern \"C\" declaration cannot have a function body")); }
                     if !f.type_params.is_empty() { return Err(p.err("extern \"C\" functions cannot be generic")); }
@@ -1252,6 +1570,7 @@ fn parse_program_inner(s:&str,config:&CompileConfig)->Result<(Program,Vec<std::p
         }
         if link_lib.is_some() { return Err(p.err("#[link(...)] is only valid on extern blocks")); }
         if p.word("type") {
+            if has_inline { return Err(p.err("#[inline] is only valid on functions")); }
             if repr!=RecordRepr::Rust || no_mangle {return Err(p.err("invalid attribute on type alias"));}
             let alias=p.name()?;
             p.expect('=')?;
@@ -1259,22 +1578,65 @@ fn parse_program_inner(s:&str,config:&CompileConfig)->Result<(Program,Vec<std::p
             p.expect(';')?;
             if cfg_active { type_aliases.push((alias,target)); }
         } else if p.word("mod"){
+            if has_inline { return Err(p.err("#[inline] is only valid on functions")); }
             if repr!=RecordRepr::Rust || no_mangle {return Err(p.err("invalid attribute on mod declaration"));}
-            let m=p.name()?;p.expect(';')?;if cfg_active { mods.push(m); }
+            let m=p.name()?;
+            if p.sym('{'){
+                let mut depth=1usize;
+                let mut sub_tokens=Vec::new();
+                while depth>0 && p.i<p.tokens.len(){
+                    let tok=p.tokens[p.i].clone();
+                    p.i+=1;
+                    match tok.kind {
+                        Kind::Symbol('{') => { depth+=1; sub_tokens.push(tok); }
+                        Kind::Symbol('}') => {
+                            depth-=1;
+                            if depth>0 { sub_tokens.push(tok); }
+                            else { sub_tokens.push(Token{kind:Kind::Eof,start:tok.start,end:tok.end}); }
+                        }
+                        Kind::Eof => return Err(p.err("unclosed inline mod block")),
+                        _ => sub_tokens.push(tok),
+                    }
+                }
+                if depth>0 { return Err(p.err("unclosed inline mod block")); }
+                let (mut sub_prog, sub_inc)=parse_program_tokens(&p.source,sub_tokens,&p.config)?;
+                p.included_files.extend(sub_inc);
+                let sub_uses=std::mem::take(&mut sub_prog.uses);
+                if !sub_uses.is_empty(){
+                    apply_uses_with_globs(&mut sub_prog,sub_uses);
+                }
+                namespace_program(&mut sub_prog,&m,true);
+                if cfg_active {
+                    records.extend(sub_prog.records);
+                    enums.extend(sub_prog.enums);
+                    traits.extend(sub_prog.traits);
+                    trait_impls.extend(sub_prog.trait_impls);
+                    externs.extend(sub_prog.externs);
+                    type_aliases.extend(sub_prog.type_aliases);
+                    functions.extend(sub_prog.functions);
+                    constants.extend(sub_prog.constants);
+                    statics.extend(sub_prog.statics);
+                }
+            } else {
+                p.expect(';')?;
+                if cfg_active { mods.push(m); }
+            }
         } else if p.word("use"){
+            if has_inline { return Err(p.err("#[inline] is only valid on functions")); }
             if repr!=RecordRepr::Rust{return Err(p.err("repr(C) requires a struct declaration"));}
-            let mut full=p.name()?;
-            while p.eat(Kind::ColonColon){full.push_str("::");full.push_str(&p.name()?);}
-            let alias=if p.word("as"){p.name()?}else{full.rsplit("::").next().unwrap().to_owned()};
+            let mut parsed_uses=Vec::new();
+            p.parse_use_tree("",&mut parsed_uses)?;
             p.expect(';')?;
-            if cfg_active { uses.push((alias,full)); }
+            if cfg_active { uses.extend(parsed_uses); }
         } else if (p.peek()==&Kind::Word("const".into()) && p.tokens.get(p.i+1).is_some_and(|t|t.kind!=Kind::Word("fn".into()))) || p.peek()==&Kind::Word("static".into()){
+            if has_inline { return Err(p.err("#[inline] is only valid on functions")); }
             if repr!=RecordRepr::Rust{return Err(p.err("repr(C) requires a struct declaration"));}
             let is_static=p.word("static");
             if !is_static { let _ = p.word("const"); }
             let n=p.name()?;p.expect(':')?;let t=p.local_type()?;p.expect('=')?;let e=p.expr(0,0)?;p.expect(';')?;
             if cfg_active { if is_static{statics.push(n.clone());} constants.push((n,t,e)); }
         } else if p.word("struct"){
+            if has_inline { return Err(p.err("#[inline] is only valid on functions")); }
             if no_mangle || is_test {return Err(p.err("#[no_mangle] and #[test] are only valid on functions"));}
             let name=p.name()?;
             let (_,_,tp)=p.parse_generic_params()?;
@@ -1285,9 +1647,10 @@ fn parse_program_inner(s:&str,config:&CompileConfig)->Result<(Program,Vec<std::p
                 is_tuple=true;
                 let mut idx=0usize;
                 while !p.sym(')') {
-                    let _fpub=p.word("pub");
-                    fields.push((idx.to_string(),p.local_type()?));
-                    idx+=1;
+                    let fa=p.parse_outer_attrs()?;
+                    let _fpub=p.parse_pub();
+                    let fty=p.local_type()?;
+                    if fa.cfg_active { fields.push((idx.to_string(),fty)); idx+=1; }
                     if !p.sym(','){p.expect(')')?;break;}
                 }
                 p.expect(';')?;
@@ -1295,7 +1658,13 @@ fn parse_program_inner(s:&str,config:&CompileConfig)->Result<(Program,Vec<std::p
                 fields.push(("_u".into(),"i32".into()));
             } else {
                 p.expect('{')?;
-                while !p.sym('}'){let _fpub=p.word("pub");let field=p.name()?;p.expect(':')?;fields.push((field,p.local_type()?));if !p.sym(','){p.expect('}')?;break;}}
+                while !p.sym('}'){
+                    let fa=p.parse_outer_attrs()?;
+                    let _fpub=p.parse_pub();
+                    let field=p.name()?;p.expect(':')?;let fty=p.local_type()?;
+                    if fa.cfg_active { fields.push((field,fty)); }
+                    if !p.sym(','){p.expect('}')?;break;}
+                }
             }
             if cfg_active {
                 if is_tuple {
@@ -1304,7 +1673,7 @@ fn parse_program_inner(s:&str,config:&CompileConfig)->Result<(Program,Vec<std::p
                     let ctor_inits:Vec<(String,Expr)>=fields.iter().map(|(k,_)|(k.clone(),Expr::Name(format!("_{k}")))).collect();
                     let param_lifetimes=vec![None;ctor_params.len()];
                     functions.push(Function{
-                        name:name.clone(),source_line:0,is_test:false,is_extern_c:false,
+                        name:name.clone(),source_line:0,is_test:false,test_ignore:false,test_should_panic:false,is_extern_c:false,
                         type_params:tp,lifetime_bounds:vec![],param_lifetimes,result_lifetime:None,
                         params:ctor_params,result:Some(ret_ty.clone()),
                         statements:vec![],tail:Some(Expr::Record(ret_ty,ctor_inits)),
@@ -1313,19 +1682,22 @@ fn parse_program_inner(s:&str,config:&CompileConfig)->Result<(Program,Vec<std::p
                 records.push(Record{name,type_params,fields,repr,derives});
             }
         } else if p.word("enum"){
+            if has_inline { return Err(p.err("#[inline] is only valid on functions")); }
             if repr!=RecordRepr::Rust || no_mangle || is_test {return Err(p.err("invalid attribute on enum declaration"));}
             let name=p.name()?;
             let (_,_,tp)=p.parse_generic_params()?;
             let type_params:Vec<String>=tp.into_iter().map(|(t,_)|t).collect();
             p.expect('{')?;let mut variants:Vec<EnumVariant>=Vec::new();let mut next_val=0i32;
             while !p.sym('}'){
+                let va=p.parse_outer_attrs()?;
                 let vname=p.name()?;
-                if variants.iter().any(|v|v.name==vname){return Err(p.err("duplicate enum variant"));}
+                if va.cfg_active && variants.iter().any(|v|v.name==vname){return Err(p.err("duplicate enum variant"));}
                 let mut fields=Vec::new();
                 let mut is_struct=false;
                 if p.sym('(') {
                     let mut idx=0usize;
                     while !p.sym(')') {
+                        let _fa=p.parse_outer_attrs()?;
                         let fty=p.local_type()?;
                         fields.push((idx.to_string(),fty));
                         idx+=1;
@@ -1334,9 +1706,10 @@ fn parse_program_inner(s:&str,config:&CompileConfig)->Result<(Program,Vec<std::p
                 } else if p.sym('{') {
                     is_struct=true;
                     while !p.sym('}') {
-                        let _fpub=p.word("pub");
+                        let fa=p.parse_outer_attrs()?;
+                        let _fpub=p.parse_pub();
                         let fname=p.name()?;p.expect(':')?;let fty=p.local_type()?;
-                        fields.push((fname,fty));
+                        if fa.cfg_active { fields.push((fname,fty)); }
                         if !p.sym(','){p.expect('}')?;break;}
                     }
                 }
@@ -1351,31 +1724,34 @@ fn parse_program_inner(s:&str,config:&CompileConfig)->Result<(Program,Vec<std::p
                     i32::try_from(signed).map_err(|_|p.err("enum discriminant out of i32 range"))?
                 }else{next_val};
                 next_val=disc.checked_add(1).ok_or_else(||p.err("enum discriminant overflow"))?;
-                variants.push(EnumVariant{name:vname,discriminant:disc,fields,is_struct});
+                if va.cfg_active { variants.push(EnumVariant{name:vname,discriminant:disc,fields,is_struct}); }
                 if !p.sym(','){p.expect('}')?;break;}
             }
             if variants.is_empty(){return Err(p.err("enum requires at least one variant"));}
             if cfg_active { enums.push(EnumDef{name,type_params,variants,derives}); }
         } else if p.word("trait"){
+            if has_inline { return Err(p.err("#[inline] is only valid on functions")); }
             if repr!=RecordRepr::Rust{return Err(p.err("repr(C) requires a struct declaration"));}
             let name=p.name()?;
             p.expect('{')?;
             let mut assoc_types=Vec::new();
             let mut methods=Vec::new();
             while !p.sym('}') {
-                let _mpub=p.word("pub");
+                let ma=p.parse_outer_attrs()?;
+                let _mpub=p.parse_pub();
                 if p.word("type") {
                     let aname=p.name()?;
                     p.expect(';')?;
-                    assoc_types.push(aname);
+                    if ma.cfg_active { assoc_types.push(aname); }
                     continue;
                 }
                 let (mut f,has_body)=p.function(Some("Self"),&[],true)?;
                 if let Some(m)=f.name.strip_prefix("Self::") { f.name=m.to_owned(); }
-                methods.push((f,has_body));
+                if ma.cfg_active { methods.push((f,has_body)); }
             }
             if cfg_active { traits.push(TraitDef{name,assoc_types,methods}); }
         } else if p.word("impl"){
+            if has_inline { return Err(p.err("#[inline] is only valid on functions")); }
             if repr!=RecordRepr::Rust{return Err(p.err("repr(C) requires a struct declaration"));}
             let (_,_,impl_tp)=p.parse_generic_params()?;
             let first=p.type_name(0)?;
@@ -1385,31 +1761,36 @@ fn parse_program_inner(s:&str,config:&CompileConfig)->Result<(Program,Vec<std::p
                 let mut assoc_types=Vec::new();
                 let mut methods=Vec::new();
                 while !p.sym('}') {
-                    let _mpub=p.word("pub");
+                    let ma=p.parse_outer_attrs()?;
+                    let _mpub=p.parse_pub();
                     if p.word("type") {
                         let aname=p.name()?;
                         p.expect('=')?;
                         let aty=p.binding_type()?;
                         p.expect(';')?;
-                        assoc_types.push((aname,aty));
+                        if ma.cfg_active { assoc_types.push((aname,aty)); }
                         continue;
                     }
-                    methods.push(p.function(Some(&target),&impl_tp,false)?.0);
+                    let m=p.function(Some(&target),&impl_tp,false)?.0;
+                    if ma.cfg_active { methods.push(m); }
                 }
                 if cfg_active { trait_impls.push(TraitImpl{type_params:impl_tp,trait_name:first,target,assoc_types,methods}); }
             } else {
                 let target=first;
                 p.expect('{')?;
                 while !p.sym('}'){
-                    let _mpub=p.word("pub");
+                    let ma=p.parse_outer_attrs()?;
+                    let _mpub=p.parse_pub();
                     let m=p.function(Some(&target),&impl_tp,false)?.0;
-                    if cfg_active { functions.push(m); }
+                    if cfg_active && ma.cfg_active { functions.push(m); }
                 }
             }
         } else {
             if repr!=RecordRepr::Rust || !derives.is_empty() {return Err(p.err("repr(C) and derive require a struct or enum declaration"));}
             let mut f=p.function(None,&[],false)?.0;
             f.is_test=is_test;
+            f.test_ignore=test_ignore;
+            f.test_should_panic=test_should_panic;
             if cfg_active && (!is_test || p.config.cfgs.contains("test")) { functions.push(f); }
             else { p.safe_calls.truncate(safe_len); p.tuples.truncate(tuple_len); }
         }
@@ -1482,8 +1863,7 @@ fn load_module(
     let uses=std::mem::take(&mut prog.uses);
     // Apply `use a::b;` aliases within this module before prefixing.
     if !uses.is_empty() {
-        let alias_map:std::collections::HashMap<String,String>=uses.into_iter().collect();
-        apply_aliases_program(&mut prog,&alias_map);
+        apply_uses_with_globs(&mut prog,uses);
     }
     // Load child modules and merge them.
     for m in mods {
@@ -1503,27 +1883,41 @@ fn load_module(
         prog.statics.extend(child.statics);
     }
     if !prefix.is_empty() {
-        // Namespace all items defined in this module and rewrite intra-module references.
-        let mut local_map=std::collections::HashMap::new();
-        for r in &prog.records { if !r.name.starts_with('$') && !r.name.contains("::") { local_map.insert(r.name.clone(),format!("{prefix}::{}",r.name)); } }
-        for e in &prog.enums { if !e.name.contains("::") { local_map.insert(e.name.clone(),format!("{prefix}::{}",e.name)); } }
-        for f in &prog.functions {
-            if !f.name.starts_with('$') && !f.name.contains("::") { local_map.insert(f.name.clone(),format!("{prefix}::{}",f.name)); }
-        }
-        for (c,_,_) in &prog.constants { if !c.contains("::") { local_map.insert(c.clone(),format!("{prefix}::{c}")); } }
-        apply_aliases_program(&mut prog,&local_map);
-        for r in &mut prog.records { if let Some(n)=local_map.get(&r.name) { r.name=n.clone(); } }
-        for e in &mut prog.enums { if let Some(n)=local_map.get(&e.name) { e.name=n.clone(); } }
-        for f in &mut prog.functions {
-            if let Some(n)=local_map.get(&f.name) { f.name=n.clone(); }
-            else if let Some((ty,method))=f.name.split_once("::") {
-                if let Some(nt)=local_map.get(ty) { f.name=format!("{nt}::{method}"); }
-            }
-        }
-        for (c,_,_) in &mut prog.constants { if let Some(n)=local_map.get(c) { *c=n.clone(); } }
-        for s in &mut prog.statics { if let Some(n)=local_map.get(s) { *s=n.clone(); } }
+        namespace_program(&mut prog,prefix,false);
     }
     Ok(prog)
+}
+fn namespace_program(prog:&mut Program,prefix:&str,include_nested:bool){
+    let mut local_map=std::collections::HashMap::new();
+    let mut type_names=std::collections::HashSet::new();
+    for r in &prog.records {
+        type_names.insert(r.name.clone());
+        if !r.name.starts_with('$') && (include_nested || !r.name.contains("::")) { local_map.insert(r.name.clone(),format!("{prefix}::{}",r.name)); }
+    }
+    for e in &prog.enums {
+        type_names.insert(e.name.clone());
+        if include_nested || !e.name.contains("::") { local_map.insert(e.name.clone(),format!("{prefix}::{}",e.name)); }
+    }
+    for f in &prog.functions {
+        if !f.name.starts_with('$') && (include_nested || !f.name.contains("::")) {
+            let is_method=f.name.split_once("::").is_some_and(|(ty,_)|type_names.contains(ty));
+            if !is_method {
+                local_map.insert(f.name.clone(),format!("{prefix}::{}",f.name));
+            }
+        }
+    }
+    for (c,_,_) in &prog.constants { if include_nested || !c.contains("::") { local_map.insert(c.clone(),format!("{prefix}::{c}")); } }
+    apply_aliases_program(prog,&local_map);
+    for r in &mut prog.records { if let Some(n)=local_map.get(&r.name) { r.name=n.clone(); } }
+    for e in &mut prog.enums { if let Some(n)=local_map.get(&e.name) { e.name=n.clone(); } }
+    for f in &mut prog.functions {
+        if let Some(n)=local_map.get(&f.name) { f.name=n.clone(); }
+        else if let Some((ty,method))=f.name.split_once("::") {
+            if let Some(nt)=local_map.get(ty) { f.name=format!("{nt}::{method}"); }
+        }
+    }
+    for (c,_,_) in &mut prog.constants { if let Some(n)=local_map.get(c) { *c=n.clone(); } }
+    for s in &mut prog.statics { if let Some(n)=local_map.get(s) { *s=n.clone(); } }
 }
 fn alias_type(ty:&str,map:&std::collections::HashMap<String,String>)->String {
     if let Some(n)=map.get(ty) { n.clone() }
@@ -1534,6 +1928,22 @@ fn alias_type(ty:&str,map:&std::collections::HashMap<String,String>)->String {
     else if let Some(r)=ty.strip_prefix('[').and_then(|s|s.strip_suffix(']')) {
         if let Some((el,len))=r.rsplit_once(';') { format!("[{};{len}]",alias_type(el,map)) }
         else { format!("[{}]",alias_type(r,map)) }
+    }
+    else if let Some((base,rest))=ty.split_once('<').and_then(|(b,r)|r.strip_suffix('>').map(|inner|(b,inner))) {
+        let new_base=map.get(base).map(String::as_str).unwrap_or(base);
+        let mut args=Vec::new();
+        let mut depth=0usize;
+        let mut start=0usize;
+        for (i,ch) in rest.char_indices() {
+            match ch {
+                '<'|'['|'('=>depth+=1,
+                '>'|']'|')'=>depth=depth.saturating_sub(1),
+                ',' if depth==0 => { args.push(alias_type(rest[start..i].trim(),map)); start=i+1; }
+                _=>{}
+            }
+        }
+        args.push(alias_type(rest[start..].trim(),map));
+        format!("{new_base}<{}>",args.join(","))
     }
     else { ty.into() }
 }

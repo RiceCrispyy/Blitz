@@ -47,6 +47,7 @@ pub struct BuildFlags {
     pub example: Option<String>,
     pub examples: bool,
     pub doc: bool,
+    pub manifest_path: Option<PathBuf>,
     pub filter: Option<String>,
     pub prog_args: Vec<OsString>,
 }
@@ -238,7 +239,17 @@ pub fn parse_manifest(path: &Path) -> io::Result<Manifest> {
     let mut logical_lines: Vec<String> = Vec::new();
     let mut pending = String::new();
     let mut bracket_depth: i32 = 0;
+    let mut in_ml_str = false;
     for raw in text.lines() {
+        if in_ml_str {
+            if raw.contains("\"\"\"") { in_ml_str = false; }
+            continue;
+        }
+        if raw.contains("\"\"\"") {
+            let count = raw.matches("\"\"\"").count();
+            if count % 2 == 1 { in_ml_str = true; }
+            continue;
+        }
         let mut clean = String::new();
         let mut in_str = false;
         for ch in raw.chars() {
@@ -476,6 +487,14 @@ pub fn parse_build_flags(args: &[OsString]) -> io::Result<BuildFlags> {
             }
             Some("--examples") => f.examples = true,
             Some("--doc") => f.doc = true,
+            Some("--manifest-path") => {
+                if i + 1 >= args.len() { return Err(err("--manifest-path requires a path")); }
+                f.manifest_path = Some(PathBuf::from(&args[i + 1]));
+                i += 1;
+            }
+            Some(s) if s.starts_with("--manifest-path=") => {
+                f.manifest_path = Some(PathBuf::from(&s["--manifest-path=".len()..]));
+            }
             Some(s) if !s.starts_with('-') && f.filter.is_none() => {
                 f.filter = Some(s.to_string());
             }
@@ -1593,35 +1612,51 @@ fn order_workspace_members(ws_dir: &Path, members: &[String]) -> io::Result<Vec<
 /// Handle `build`, `run`, `check`, `release`, `test`, `clean`, `tree`, `lock`
 /// inside a `Blitz.toml` or `Cargo.toml` package or `[workspace]`.
 pub fn run_manifest_action(action: &str, args: &[OsString], force_fast: bool) -> io::Result<Option<ExitCode>> {
-    let blitz_path = Path::new("Blitz.toml");
-    let cargo_path = Path::new("Cargo.toml");
-    let manifest_path = if blitz_path.is_file() {
-        // If Cargo.toml also exists and user didn't pass `--fast`, let Cargo handle Cargo projects.
-        if cargo_path.is_file() && !force_fast && !matches!(action, "tree" | "lock") {
+    let flags = parse_build_flags(args)?;
+    let (manifest_path, root_dir) = if let Some(ref mp) = flags.manifest_path {
+        if !mp.is_file() {
+            return Err(err(format!("manifest file not found: {}", mp.display())));
+        }
+        if mp.file_name().is_some_and(|n| n == "Cargo.toml")
+            && !force_fast
+            && !matches!(action, "tree" | "lock")
+        {
             return Ok(None);
         }
-        blitz_path
-    } else if cargo_path.is_file() && (force_fast || matches!(action, "tree" | "lock")) {
-        // Native Cargo.toml parsing mode!
-        cargo_path
+        let parent = mp.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")).to_path_buf();
+        (mp.clone(), parent)
     } else {
-        return Ok(None);
+        let blitz_path = Path::new("Blitz.toml");
+        let cargo_path = Path::new("Cargo.toml");
+        let mp = if blitz_path.is_file() {
+            // If Cargo.toml also exists and user didn't pass `--fast`, let Cargo handle Cargo projects.
+            if cargo_path.is_file() && !force_fast && !matches!(action, "tree" | "lock") {
+                return Ok(None);
+            }
+            blitz_path.to_path_buf()
+        } else if cargo_path.is_file() && (force_fast || matches!(action, "tree" | "lock")) {
+            // Native Cargo.toml parsing mode!
+            cargo_path.to_path_buf()
+        } else {
+            return Ok(None);
+        };
+        (mp, PathBuf::from("."))
     };
-    let manifest = parse_manifest(manifest_path)?;
-    let flags = parse_build_flags(args)?;
+    let manifest = parse_manifest(&manifest_path)?;
 
     if action == "clean" {
         for dir in ["target", ".blitz-cache", ".blitz-graph"] {
-            if Path::new(dir).exists() {
-                fs::remove_dir_all(dir)?;
+            let p = root_dir.join(dir);
+            if p.exists() {
+                fs::remove_dir_all(&p)?;
             }
         }
         eprintln!("blitz: cleaned build and cache directories");
         return Ok(Some(ExitCode::SUCCESS));
     }
 
-    let root_dir = Path::new(".");
-    let target_root = PathBuf::from("target");
+    let root_dir = root_dir.as_path();
+    let target_root = root_dir.join("target");
 
     if !manifest.workspace_members.is_empty() {
         let ordered = order_workspace_members(root_dir, &manifest.workspace_members)?;
@@ -1684,78 +1719,36 @@ pub fn run_native_tests_with_config(
     use crate::frontend::{Expr, Function, Stmt};
 
     let started = Instant::now();
-    let (mut program, _) = crate::frontend::parse_file_with_config(source_path, deps, config).map_err(err)?;
-    let tests: Vec<String> = program
+    let (program, _) = crate::frontend::parse_file_with_config(source_path, deps, config).map_err(err)?;
+    let matched: Vec<_> = program
         .functions
         .iter()
         .filter(|f| f.is_test && filter.is_none_or(|flt| f.name.contains(flt)))
-        .map(|f| f.name.clone())
         .collect();
-    for f in &program.functions {
-        if f.is_test && (!f.params.is_empty() || f.result.is_some()) {
+    for f in &matched {
+        if !f.params.is_empty() || f.result.is_some() {
             return Err(err(format!(
                 "#[test] function '{}' must take no parameters and return ()",
                 f.name
             )));
         }
     }
-    if tests.is_empty() {
-        println!("\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed");
+    if matched.is_empty() {
+        println!("\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored");
         return Ok(ExitCode::SUCCESS);
     }
+    let ignored: Vec<String> = matched.iter().filter(|f| f.test_ignore).map(|f| f.name.clone()).collect();
+    let normal: Vec<String> = matched.iter().filter(|f| !f.test_ignore && !f.test_should_panic).map(|f| f.name.clone()).collect();
+    let should_panic: Vec<String> = matched.iter().filter(|f| !f.test_ignore && f.test_should_panic).map(|f| f.name.clone()).collect();
+    let total = matched.len();
+    let mut passed = 0usize;
+    let mut failed = 0usize;
 
-    program.functions.retain(|f| f.name != "main");
-    let count = tests.len();
-    let mut stmts = Vec::new();
-    stmts.push(Stmt::Print {
-        stderr: false,
-        newline: true,
-        format: format!("\nrunning {count} test{}", if count == 1 { "" } else { "s" }),
-        args: vec![],
-    });
-    for tname in &tests {
-        stmts.push(Stmt::Print {
-            stderr: false,
-            newline: false,
-            format: format!("test {tname} ... "),
-            args: vec![],
-        });
-        stmts.push(Stmt::Expr(Expr::Call(tname.clone(), vec![])));
-        stmts.push(Stmt::Print {
-            stderr: false,
-            newline: true,
-            format: "ok".into(),
-            args: vec![],
-        });
+    println!("\nrunning {total} test{}", if total == 1 { "" } else { "s" });
+    for tname in &ignored {
+        println!("test {tname} ... ignored");
     }
-    stmts.push(Stmt::Print {
-        stderr: false,
-        newline: true,
-        format: format!("\ntest result: ok. {count} passed; 0 failed"),
-        args: vec![],
-    });
-    program.functions.push(Function {
-        name: "main".into(),
-        source_line: 0,
-        is_test: false,
-        is_extern_c: false,
-        type_params: vec![],
-        lifetime_bounds: vec![],
-        param_lifetimes: vec![],
-        result_lifetime: None,
-        params: vec![],
-        result: Some("i32".into()),
-        statements: stmts,
-        tail: Some(Expr::Integer("0i32".into())),
-    });
 
-    let mut module = crate::ir::compile_program(program).map_err(err)?;
-    crate::optimizer::optimize(&mut module);
-    let bytes = if cfg!(target_os = "windows") {
-        crate::native::pe_executable(&module).map_err(err)?
-    } else {
-        crate::native::executable(&module).map_err(err)?
-    };
     let scratch_dir = std::env::temp_dir().join(format!(
         "blitz-test-{}-{}",
         std::process::id(),
@@ -1765,17 +1758,89 @@ pub fn run_native_tests_with_config(
             .as_nanos()
     ));
     fs::create_dir_all(&scratch_dir)?;
-    let exe = scratch_dir.join(format!("test_runner{}", std::env::consts::EXE_SUFFIX));
-    write_executable_atomic(&exe, &bytes).map_err(err)?;
-    let compile_ms = started.elapsed().as_secs_f64() * 1000.0;
-    eprintln!(
-        "blitz: compiled {count} test{} natively in {compile_ms:.2} ms",
-        if count == 1 { "" } else { "s" }
-    );
-    let status = Command::new(&exe).status();
+
+    let compile_one = |mut prog: crate::frontend::Program, stmts: Vec<Stmt>, exe_name: &str| -> io::Result<PathBuf> {
+        prog.functions.retain(|f| f.name != "main");
+        prog.functions.push(Function {
+            name: "main".into(),
+            source_line: 0,
+            is_test: false,
+            test_ignore: false,
+            test_should_panic: false,
+            is_extern_c: false,
+            type_params: vec![],
+            lifetime_bounds: vec![],
+            param_lifetimes: vec![],
+            result_lifetime: None,
+            params: vec![],
+            result: Some("i32".into()),
+            statements: stmts,
+            tail: Some(Expr::Integer("0i32".into())),
+        });
+        let mut module = crate::ir::compile_program(prog).map_err(err)?;
+        crate::optimizer::optimize(&mut module);
+        let bytes = if cfg!(target_os = "windows") {
+            crate::native::pe_executable(&module).map_err(err)?
+        } else {
+            crate::native::executable(&module).map_err(err)?
+        };
+        let exe = scratch_dir.join(format!("{exe_name}{}", std::env::consts::EXE_SUFFIX));
+        write_executable_atomic(&exe, &bytes).map_err(err)?;
+        Ok(exe)
+    };
+
+    if !normal.is_empty() {
+        let mut stmts = Vec::new();
+        for tname in &normal {
+            stmts.push(Stmt::Print {
+                stderr: false,
+                newline: false,
+                format: format!("test {tname} ... "),
+                args: vec![],
+            });
+            stmts.push(Stmt::Expr(Expr::Call(tname.clone(), vec![])));
+            stmts.push(Stmt::Print {
+                stderr: false,
+                newline: true,
+                format: "ok".into(),
+                args: vec![],
+            });
+        }
+        let exe = compile_one(program.clone(), stmts, "test_runner")?;
+        let status = Command::new(&exe).status()?;
+        if status.success() {
+            passed += normal.len();
+        } else {
+            let _ = fs::remove_dir_all(&scratch_dir);
+            return Ok(ExitCode::from(status.code().and_then(|c| u8::try_from(c).ok()).unwrap_or(1)));
+        }
+    }
+
+    for (idx, tname) in should_panic.iter().enumerate() {
+        let stmts = vec![Stmt::Expr(Expr::Call(tname.clone(), vec![]))];
+        let exe = compile_one(program.clone(), stmts, &format!("test_panic_{idx}"))?;
+        let out = Command::new(&exe).output()?;
+        if !out.status.success() {
+            println!("test {tname} - should panic ... ok");
+            passed += 1;
+        } else {
+            println!("test {tname} - should panic ... FAILED (did not panic)");
+            failed += 1;
+        }
+    }
+
     let _ = fs::remove_dir_all(&scratch_dir);
-    let status = status?;
-    Ok(ExitCode::from(status.code().and_then(|c| u8::try_from(c).ok()).unwrap_or(1)))
+    let compile_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let status_word = if failed == 0 { "ok" } else { "FAILED" };
+    println!(
+        "\ntest result: {status_word}. {passed} passed; {failed} failed; {} ignored",
+        ignored.len()
+    );
+    eprintln!(
+        "blitz: compiled and ran {total} test{} natively in {compile_ms:.2} ms",
+        if total == 1 { "" } else { "s" }
+    );
+    Ok(if failed == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }
 
 /// Built-in compiler benchmark (`blitz bench FILE.rs`): compares Blitz's

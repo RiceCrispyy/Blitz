@@ -4,9 +4,17 @@ use std::{ffi::OsStr, process::ExitCode};
 fn main() -> ExitCode {
     let mut args: Vec<_> = std::env::args_os().skip(1).collect();
     let mut fast_mode = std::env::var_os("BLITZ_FAST").is_some();
-    if args.first().is_some_and(|a| a == "--fast") {
-        fast_mode = true;
-        args.remove(0);
+    let sep = args.iter().position(|a| a == "--").unwrap_or(args.len());
+    let mut i = 0usize;
+    let mut limit = sep;
+    while i < limit {
+        if args[i] == "--fast" {
+            fast_mode = true;
+            args.remove(i);
+            limit -= 1;
+        } else {
+            i += 1;
+        }
     }
     if args.first().is_some_and(|a| a == "--backend") {
         if args.len() < 3 || !matches!(args[1].to_str(), Some("auto" | "llvm" | "cranelift")) {
@@ -16,6 +24,17 @@ fn main() -> ExitCode {
         unsafe { std::env::set_var("BLITZ_BACKEND", &args[1]); }
         args.drain(..2);
     }
+    // Windows defaults to a 1 MB main-thread stack (vs. 8 MB on Linux); match rustc's driver stack size.
+    std::thread::Builder::new()
+        .name("blitz-main".into())
+        .stack_size(8 * 1024 * 1024)
+        .spawn(move || run_cli(args, fast_mode))
+        .expect("spawn blitz driver thread")
+        .join()
+        .unwrap_or(ExitCode::FAILURE)
+}
+
+fn run_cli(mut args: Vec<std::ffi::OsString>, fast_mode: bool) -> ExitCode {
     if args.first().is_some_and(|a| a == "native-host") {
         if args.len()!=4 || args[2]!="-o" || !blitz::backend::cargo_allowed() {
             eprintln!("usage: blitz native-host SOURCE.rs -o OUTPUT (no explicit compatibility backend)"); return ExitCode::from(2);
