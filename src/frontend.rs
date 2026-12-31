@@ -367,6 +367,18 @@ impl Parser {
             Expr::Integer(s) => s.strip_suffix("usize").unwrap_or(s).replace('_', "").parse::<usize>().ok(),
             Expr::Name(n) => self.const_ints.get(n).copied(),
             Expr::Path(h, m) => self.const_ints.get(&format!("{h}::{m}")).copied(),
+            Expr::Cast(inner, _) => self.eval_const_usize(inner),
+            Expr::Call(cn, args) if args.is_empty() && cn.contains("size_of::<") => {
+                let inner = cn.split_once("size_of::<").and_then(|(_, r)| r.strip_suffix('>')).unwrap_or("");
+                Some(match inner.trim() {
+                    "i8" | "u8" | "bool" => 1,
+                    "i16" | "u16" => 2,
+                    "i32" | "u32" | "f32" | "char" => 4,
+                    "i128" | "u128" => 16,
+                    "()" => 0,
+                    _ => 8,
+                })
+            }
             Expr::Binary(op, a, b) => {
                 let x = self.eval_const_usize(a)?;
                 let y = self.eval_const_usize(b)?;
@@ -1248,6 +1260,12 @@ impl Parser {
                 return Ok(Some(Stmt::While(Expr::Bool(true),vec![Stmt::Match(scrut,vec![(pats,body),(vec![MatchPat::Wildcard],vec![Stmt::Break])])])));
             }
             let cond=self.expr(0,0)?;self.expect('{')?;let mut body=Vec::new();while !self.sym('}'){if let Some(stmt)=self.statement(depth+1)?{body.push(stmt);body.append(&mut self.pending);}else{let e=self.expr(0,0)?;self.expect(';')?;body.push(Stmt::Expr(e));}}return Ok(Some(Stmt::While(cond,body)));
+        }
+        if self.word("mod") {
+            let _mn = self.name()?;
+            if self.sym('{') { self.skip_balanced('{', '}')?; }
+            else { self.expect(';')?; }
+            return Ok(Some(Stmt::If(Expr::Bool(false), vec![], vec![])));
         }
         if self.word("struct") {
             let sname = self.name()?;
@@ -2446,12 +2464,17 @@ fn parse_program_tokens(s:&str,tokens:Vec<Token>,config:&CompileConfig)->Result<
                     }
                     if p.peek()==&Kind::Word("const".into()) && p.tokens.get(p.i+1).is_some_and(|t|t.kind!=Kind::Word("fn".into())) {
                         p.i+=1;
-                        let _cn=p.name()?;
+                        let cn=p.name()?;
                         p.expect(':')?;
                         let _ct=p.local_type()?;
                         p.expect('=')?;
-                        let _ce=p.expr(0,0)?;
+                        let ce=p.expr(0,0)?;
                         p.expect(';')?;
+                        if let Some(cv)=p.eval_const_usize(&ce) {
+                            p.const_ints.insert(cn.clone(),cv);
+                            p.const_ints.insert(format!("{target}::{cn}"),cv);
+                            p.const_ints.insert(format!("Self::{cn}"),cv);
+                        }
                         continue;
                     }
                     let m=p.function(Some(&target),&impl_tp,false)?.0;
@@ -2469,12 +2492,17 @@ fn parse_program_tokens(s:&str,tokens:Vec<Token>,config:&CompileConfig)->Result<
                     let _mpub=p.parse_pub();
                     if p.peek()==&Kind::Word("const".into()) && p.tokens.get(p.i+1).is_some_and(|t|t.kind!=Kind::Word("fn".into())) {
                         p.i+=1;
-                        let _cn=p.name()?;
+                        let cn=p.name()?;
                         p.expect(':')?;
                         let _ct=p.local_type()?;
                         p.expect('=')?;
-                        let _ce=p.expr(0,0)?;
+                        let ce=p.expr(0,0)?;
                         p.expect(';')?;
+                        if let Some(cv)=p.eval_const_usize(&ce) {
+                            p.const_ints.insert(cn.clone(),cv);
+                            p.const_ints.insert(format!("{target}::{cn}"),cv);
+                            p.const_ints.insert(format!("Self::{cn}"),cv);
+                        }
                         continue;
                     }
                     let m=p.function(Some(&target),&impl_tp,false)?.0;

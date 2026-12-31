@@ -98,6 +98,10 @@ fn main() {
 #[test]
 fn v19_cow_cursor_vec_iter_inspect_and_io_traits() {
     let src = r#"
+struct BufSpec { _u: i32 }
+impl BufSpec {
+    const LEN: usize = (2usize as usize) + 2usize;
+}
 struct Wrapper {
     val: i32,
 }
@@ -138,6 +142,12 @@ fn main() {
     let mut uninit_u64: u64;
     uninit_u64 = 99u64;
     assert_eq!(uninit_u64, 99u64);
+
+    mod local_kw {
+        pub const X: i32 = 1;
+    }
+    let arr: [i32; BufSpec::LEN] = [10, 20, 30, 40];
+    assert_eq!(arr[0] + arr[3], 50);
     println!("v19_stdlib_ok");
 }
 "#;
