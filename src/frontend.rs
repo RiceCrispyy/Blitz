@@ -315,7 +315,7 @@ pub enum ProcMacroKind { Func, Derive(String), Attribute }
 pub struct ProcMacroDecl { pub kind: ProcMacroKind, pub fn_name: String }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Program { pub records:Vec<Record>, pub enums:Vec<EnumDef>, pub traits:Vec<TraitDef>, pub trait_impls:Vec<TraitImpl>, pub externs:Vec<ExternFn>, pub type_aliases:Vec<(String,String)>, pub functions:Vec<Function>, pub constants:Vec<(String,String,Expr)>, pub statics:Vec<String>, pub mods:Vec<String>, pub uses:Vec<(String,String)>, pub proc_macros:Vec<ProcMacroDecl> }
-struct Parser { source:String, tokens:Vec<Token>, i:usize, gt_half_pos:Option<usize>, tuples:Vec<Record>, pending:Vec<Stmt>, unsafe_depth:usize, temp_counter:usize, safe_calls:Vec<String>, config:CompileConfig, included_files:Vec<std::path::PathBuf>, impl_lifetimes:Vec<String> }
+struct Parser { source:String, tokens:Vec<Token>, i:usize, gt_half_pos:Option<usize>, tuples:Vec<Record>, pending:Vec<Stmt>, unsafe_depth:usize, temp_counter:usize, safe_calls:Vec<String>, config:CompileConfig, included_files:Vec<std::path::PathBuf>, impl_lifetimes:Vec<String>, const_ints:std::collections::HashMap<String,usize> }
 impl Parser {
     fn peek(&self)->&Kind {&self.tokens[self.i].kind}
     fn err(&self,msg:&str)->String {
@@ -362,8 +362,39 @@ impl Parser {
             }
         }
     }
+    fn eval_const_usize(&self, e: &Expr) -> Option<usize> {
+        match e {
+            Expr::Integer(s) => s.strip_suffix("usize").unwrap_or(s).replace('_', "").parse::<usize>().ok(),
+            Expr::Name(n) => self.const_ints.get(n).copied(),
+            Expr::Path(h, m) => self.const_ints.get(&format!("{h}::{m}")).copied(),
+            Expr::Binary(op, a, b) => {
+                let x = self.eval_const_usize(a)?;
+                let y = self.eval_const_usize(b)?;
+                match op {
+                    '+' => x.checked_add(y),
+                    '-' => x.checked_sub(y),
+                    '*' => x.checked_mul(y),
+                    '/' => if y == 0 { None } else { Some(x / y) },
+                    '%' => if y == 0 { None } else { Some(x % y) },
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
     fn array_length(&mut self)->Result<usize,String>{
-        if let Kind::Integer(s)=self.peek(){let n=s.strip_suffix("usize").unwrap_or(s).replace('_', "").parse::<usize>().map_err(|_|self.err("expected decimal array length"))?;self.i+=1;if !(1..=256).contains(&n){return Err(self.err("array length must be 1..=256"));}Ok(n)}else{Err(self.err("expected array length"))}
+        if let Kind::Integer(s)=self.peek(){let n=s.strip_suffix("usize").unwrap_or(s).replace('_', "").parse::<usize>().map_err(|_|self.err("expected decimal array length"))?;self.i+=1;if !(1..=256).contains(&n){return Err(self.err("array length must be 1..=256"));}Ok(n)}
+        else {
+            let saved = self.i;
+            if let Ok(e) = self.expr(0, 0) {
+                if let Some(n) = self.eval_const_usize(&e) {
+                    if !(1..=256).contains(&n) { return Err(self.err("array length must be 1..=256")); }
+                    return Ok(n);
+                }
+            }
+            self.i = saved;
+            Err(self.err("expected array length"))
+        }
     }
     fn tuple_type(&mut self, types:Vec<String>)->Result<String,String>{
         if types.is_empty() || types.len()>256 {return Err(self.err("tuple requires 1..=256 fields"));}
@@ -534,7 +565,7 @@ impl Parser {
         Ok((lifetimes,lifetime_bounds,type_params))
     }
     fn local_type(&mut self)->Result<String,String>{self.local_type_depth(0)}
-    fn local_type_depth(&mut self,depth:usize)->Result<String,String>{if depth>=32{return Err(self.err("array type nesting limit"));}if self.sym('*'){let m=if self.word("mut"){true}else if self.word("const"){false}else{return Err(self.err("expected raw pointer mut or const"));};let t=self.type_name(depth)?;Ok(format!("*{}{t}",if m{"mut "}else{"const "}))}else if self.sym('&'){let _life=self.lifetime();let m=self.word("mut");let t=self.local_type_depth(depth+1)?;Ok(format!("&{}{t}",if m{"mut "}else{""}))}else if self.word("dyn"){let t=self.type_name_plain()?;Ok(format!("dyn {t}"))}else if self.word("impl"){let mut first:Option<String>=None;loop{let b=self.type_name_plain()?;if self.sym('('){let mut d=1usize;while d>0 && self.i<self.tokens.len(){if self.sym('('){d+=1;}else if self.sym(')'){d-=1;}else{self.i+=1;}}if self.eat(Kind::Arrow){let _=self.local_type_depth(depth+1)?;}}else if self.eat(Kind::Compare("<".into())){while !self.eat_gt() && self.i<self.tokens.len(){self.i+=1;}}if first.is_none(){first=Some(b);}if !self.sym('+'){break;}}Ok(format!("impl {}",first.unwrap_or_default()))}else if self.sym('('){if self.sym(')'){return Ok("()".into());}let mut types=vec![self.local_type_depth(depth+1)?];if !self.sym(','){self.expect(')')?;return Ok(types.remove(0));}while !self.sym(')'){types.push(self.local_type_depth(depth+1)?);if !self.sym(','){self.expect(')')?;break;}}self.tuple_type(types)}else if self.sym('['){let t=self.local_type_depth(depth+1)?;if self.sym(';'){let n=self.array_length()?;self.expect(']')?;Ok(format!("[{t};{n}]"))}else{self.expect(']')?;Ok(format!("[{t}]"))}}else if self.word("Box"){if !self.eat(Kind::Compare("<".into())){return Err(self.err("expected Box<T>"));}let t=self.local_type_depth(depth+1)?;if !self.eat_gt(){return Err(self.err("expected >"));}Ok(format!("Box<{t}>"))}else{self.type_name(depth)}}
+    fn local_type_depth(&mut self,depth:usize)->Result<String,String>{if depth>=32{return Err(self.err("array type nesting limit"));}if self.sym('*'){let m=if self.word("mut"){true}else if self.word("const"){false}else{return Err(self.err("expected raw pointer mut or const"));};let t=self.type_name(depth)?;Ok(format!("*{}{t}",if m{"mut "}else{"const "}))}else if self.sym('&'){let _life=self.lifetime();let m=self.word("mut");let t=self.local_type_depth(depth+1)?;Ok(format!("&{}{t}",if m{"mut "}else{""}))}else if self.word("dyn"){let t=self.type_name_plain()?;Ok(format!("dyn {t}"))}else if self.word("impl"){let mut first:Option<String>=None;loop{let b=self.type_name_plain()?;if self.sym('('){let mut d=1usize;while d>0 && self.i<self.tokens.len(){if self.sym('('){d+=1;}else if self.sym(')'){d-=1;}else{self.i+=1;}}if self.eat(Kind::Arrow){let _=self.local_type_depth(depth+1)?;}}else if self.eat(Kind::Compare("<".into())){while !self.eat_gt() && self.i<self.tokens.len(){self.i+=1;}}if first.is_none(){first=Some(b);}if !self.sym('+'){break;}}Ok(format!("impl {}",first.unwrap_or_default()))}else if self.sym('('){if self.sym(')'){return Ok("()".into());}let mut types=vec![self.local_type_depth(depth+1)?];if !self.sym(','){self.expect(')')?;return Ok(types.remove(0));}while !self.sym(')'){types.push(self.local_type_depth(depth+1)?);if !self.sym(','){self.expect(')')?;break;}}self.tuple_type(types)}else if self.sym('['){let t=self.local_type_depth(depth+1)?;if self.sym(';'){let n=self.array_length()?;self.expect(']')?;Ok(format!("[{t};{n}]"))}else{self.expect(']')?;Ok(format!("[{t}]"))}}else if self.word("Box"){if !self.eat(Kind::Compare("<".into())){return Err(self.err("expected Box<T>"));}let t=self.local_type_depth(depth+1)?;if !self.eat_gt(){return Err(self.err("expected >"));}Ok(format!("Box<{t}>"))}else if self.word("_"){Ok("_".into())}else{self.type_name(depth)}}
     fn type_name_plain(&mut self)->Result<String,String>{let mut n=self.name()?;while self.eat(Kind::ColonColon){n.push_str("::");n.push_str(&self.name()?);}Ok(n)}
     fn type_name(&mut self,depth:usize)->Result<String,String>{
         let mut n=self.type_name_plain()?;
@@ -639,7 +670,7 @@ impl Parser {
     }
     fn expr(&mut self,min:u8,depth:u16)->Result<Expr,String>{
         if depth>128{return Err(self.err("expression nesting limit exceeded"));}
-        let mut lhs=if self.word("true"){Expr::Bool(true)}else if self.word("false"){Expr::Bool(false)}else if *self.peek()==Kind::Symbol('{'){self.block_expr(depth+1)?}else if (*self.peek()==Kind::Symbol('|') || *self.peek()==Kind::Logical("||".into())) || (matches!(self.peek(),Kind::Word(w) if w=="move") && matches!(self.tokens.get(self.i+1).map(|t|&t.kind),Some(Kind::Symbol('|')|Kind::Logical(_)))) {
+        let mut lhs=if *self.peek()==Kind::Symbol('#') && self.tokens.get(self.i+1).is_some_and(|t|t.kind==Kind::Symbol('[')){let ea=self.parse_outer_attrs()?;if ea.cfg_active{self.expr(min,depth+1)?}else{if self.sym('{'){self.skip_balanced('{','}')?;}else{while !matches!(self.peek(),Kind::Symbol(','|'}'|')'|';')|Kind::Eof){if self.sym('('){self.skip_balanced('(',')')?;}else if self.sym('['){self.skip_balanced('[',']')?;}else if self.sym('{'){self.skip_balanced('{','}')?;break;}else{self.i+=1;}}}Expr::Record("$Unit".into(),vec![("_u".into(),Expr::Integer("0i32".into()))])}}else if self.word("true"){Expr::Bool(true)}else if self.word("false"){Expr::Bool(false)}else if *self.peek()==Kind::Symbol('{'){self.block_expr(depth+1)?}else if (*self.peek()==Kind::Symbol('|') || *self.peek()==Kind::Logical("||".into())) || (matches!(self.peek(),Kind::Word(w) if w=="move") && matches!(self.tokens.get(self.i+1).map(|t|&t.kind),Some(Kind::Symbol('|')|Kind::Logical(_)))) {
             let is_move=self.word("move");
             let mut params=Vec::new();
             let mut pre_stmts=Vec::new();
@@ -1219,11 +1250,35 @@ impl Parser {
             let cond=self.expr(0,0)?;self.expect('{')?;let mut body=Vec::new();while !self.sym('}'){if let Some(stmt)=self.statement(depth+1)?{body.push(stmt);body.append(&mut self.pending);}else{let e=self.expr(0,0)?;self.expect(';')?;body.push(Stmt::Expr(e));}}return Ok(Some(Stmt::While(cond,body)));
         }
         if self.word("struct") {
-            let _sname = self.name()?;
+            let sname = self.name()?;
             let _ = self.parse_generic_params()?;
-            if self.sym('(') { self.skip_balanced('(', ')')?; self.expect(';')?; }
-            else if self.sym('{') { self.skip_balanced('{', '}')?; }
-            else { self.expect(';')?; }
+            let mut fields = Vec::new();
+            if self.sym('(') {
+                let mut idx = 0usize;
+                while !self.sym(')') {
+                    let _ = self.parse_outer_attrs()?;
+                    let _ = self.parse_pub();
+                    let fty = self.local_type()?;
+                    fields.push((idx.to_string(), fty));
+                    idx += 1;
+                    if !self.sym(',') { self.expect(')')?; break; }
+                }
+                self.expect(';')?;
+            } else if self.sym('{') {
+                while !self.sym('}') {
+                    let _ = self.parse_outer_attrs()?;
+                    let _ = self.parse_pub();
+                    let fnm = self.name()?;
+                    self.expect(':')?;
+                    let fty = self.local_type()?;
+                    fields.push((fnm, fty));
+                    if !self.sym(',') { self.expect('}')?; break; }
+                }
+            } else {
+                self.expect(';')?;
+                fields.push(("_u".into(), "i32".into()));
+            }
+            self.tuples.push(Record { name: sname, type_params: vec![], fields, repr: RecordRepr::Rust, derives: vec![] });
             return Ok(Some(Stmt::If(Expr::Bool(false), vec![], vec![])));
         }
         if self.peek()==&Kind::Word("const".into()) && self.tokens.get(self.i+1).is_some_and(|t|t.kind!=Kind::Word("fn".into())){
@@ -1234,6 +1289,7 @@ impl Parser {
             self.expect('=')?;
             let ce=self.expr(0,0)?;
             self.expect(';')?;
+            if let Some(cv) = self.eval_const_usize(&ce) { self.const_ints.insert(cn.clone(), cv); }
             return Ok(Some(Stmt::Let(cn,Some(ct),ce)));
         }
         if matches!(self.peek(),Kind::Word(w) if w=="unsafe"){let saved=self.i;self.i+=1;self.unsafe_depth+=1;let body=self.statement_block(depth);self.unsafe_depth-=1;if let Ok(body)=body{self.sym(';');return Ok(Some(Stmt::If(Expr::Bool(true),body,vec![])));}self.i=saved;}
@@ -2025,7 +2081,12 @@ fn parse_program_inner(s:&str,config:&CompileConfig)->Result<(Program,Vec<std::p
     parse_program_tokens(&expanded,tokens,config)
 }
 fn parse_program_tokens(s:&str,tokens:Vec<Token>,config:&CompileConfig)->Result<(Program,Vec<std::path::PathBuf>),String>{
-    let mut p=Parser{source:s.to_owned(),tokens,i:0,gt_half_pos:None,tuples:vec![],pending:vec![],unsafe_depth:0,temp_counter:0,safe_calls:vec![],config:config.clone(),included_files:vec![],impl_lifetimes:vec![]};
+    let mut const_ints = std::collections::HashMap::new();
+    const_ints.insert("i128::MAX_STR_LEN".into(), 40usize);
+    const_ints.insert("u128::MAX_STR_LEN".into(), 39usize);
+    const_ints.insert("i64::MAX_STR_LEN".into(), 20usize);
+    const_ints.insert("u64::MAX_STR_LEN".into(), 20usize);
+    let mut p=Parser{source:s.to_owned(),tokens,i:0,gt_half_pos:None,tuples:vec![],pending:vec![],unsafe_depth:0,temp_counter:0,safe_calls:vec![],config:config.clone(),included_files:vec![],impl_lifetimes:vec![],const_ints};
     let mut functions=Vec::new();let mut records=Vec::new();let mut enums=Vec::new();let mut traits=Vec::new();let mut trait_impls=Vec::new();let mut externs=Vec::new();let mut type_aliases=Vec::new();let mut constants=Vec::new();let mut statics=Vec::new();let mut mods=Vec::new();let mut uses=Vec::new();let mut proc_macros=Vec::new();
     while *p.peek()!=Kind::Eof{
         if p.sym(';') { continue; }
@@ -2169,7 +2230,12 @@ fn parse_program_tokens(s:&str,tokens:Vec<Token>,config:&CompileConfig)->Result<
             let is_static=p.word("static");
             if !is_static { let _ = p.word("const"); }
             let n=p.name()?;p.expect(':')?;let t=p.local_type()?;p.expect('=')?;let e=p.expr(0,0)?;p.expect(';')?;
-            if cfg_active { if is_static{statics.push(n.clone());} constants.push((n,t,e)); }
+            if cfg_active {
+                if !is_static {
+                    if let Some(cv) = p.eval_const_usize(&e) { p.const_ints.insert(n.clone(), cv); }
+                }
+                if is_static{statics.push(n.clone());} constants.push((n,t,e));
+            }
         } else if p.word("struct"){
             if has_inline { return Err(p.err("#[inline] is only valid on functions")); }
             if no_mangle || is_test {return Err(p.err("#[no_mangle] and #[test] are only valid on functions"));}
