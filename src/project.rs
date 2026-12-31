@@ -59,6 +59,8 @@ pub struct BuildFlags {
 struct BuildScriptOutput {
     cfgs: Vec<String>,
     envs: Vec<(String, String)>,
+    link_libs: Vec<String>,
+    link_search: Vec<String>,
     rerun_if_changed: Vec<PathBuf>,
 }
 
@@ -714,6 +716,10 @@ fn run_build_script(
                 if let Some((k, v)) = kv.split_once('=') {
                     parsed.envs.push((k.trim().to_string(), v.to_string()));
                 }
+            } else if let Some(lib) = d.strip_prefix("rustc-link-lib=") {
+                parsed.link_libs.push(lib.trim().to_string());
+            } else if let Some(search) = d.strip_prefix("rustc-link-search=") {
+                parsed.link_search.push(search.trim().to_string());
             } else if let Some(p) = d.strip_prefix("rerun-if-changed=") {
                 let full = pkg_dir.join(p.trim());
                 parsed.rerun_if_changed.push(fs::canonicalize(&full).unwrap_or(full));

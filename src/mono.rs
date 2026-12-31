@@ -1431,6 +1431,33 @@ impl Span {
     fn call_site() -> Span {
         Span { line: 0usize }
     }
+    fn join(&self, _other: Span) -> Option<Span> {
+        Option::Some(Span { line: self.line })
+    }
+}
+struct Group {
+    delim: u8,
+    text: String,
+}
+impl Group {
+    fn new(delim: Delimiter, stream: TokenStream) -> Group {
+        let d = match delim {
+            Delimiter::Parenthesis => 1u8,
+            Delimiter::Brace => 2u8,
+            Delimiter::Bracket => 3u8,
+            Delimiter::None => 0u8,
+        };
+        let inner = stream.to_string();
+        let mut out = String::new();
+        if d == 1u8 { out.push_str("("); out.push_str(inner.as_str()); out.push_str(")"); }
+        else if d == 2u8 { out.push_str("{"); out.push_str(inner.as_str()); out.push_str("}"); }
+        else if d == 3u8 { out.push_str("["); out.push_str(inner.as_str()); out.push_str("]"); }
+        else { out.push_str(inner.as_str()); }
+        Group { delim: d, text: out }
+    }
+    fn to_string(&self) -> String {
+        self.text.clone()
+    }
 }
 struct Ident {
     text: String,
@@ -3302,6 +3329,10 @@ impl Cursor {
     fn remaining(&self) -> usize {
         if self.pos >= self.data.len() { 0usize } else { self.data.len() - self.pos }
     }
+    fn seek(&mut self, pos: usize) -> usize {
+        self.pos = if pos > self.data.len() { self.data.len() } else { pos };
+        self.pos
+    }
 }
 "#;
 
@@ -3439,6 +3470,73 @@ impl {mangled} {{
     }}
     fn into_inner(self) -> {ptr_ty} {{
         self.pointer
+    }}
+}}
+"#)
+}
+
+fn generate_maybe_uninit_source(mangled: &str, val_ty: &str, zero_expr: &str) -> String {
+    format!(r#"
+struct {mangled} {{
+    val: {val_ty},
+}}
+impl {mangled} {{
+    fn new(val: {val_ty}) -> {mangled} {{
+        {mangled} {{ val: val }}
+    }}
+    fn uninit() -> {mangled} {{
+        {mangled} {{ val: {zero_expr} }}
+    }}
+    fn zeroed() -> {mangled} {{
+        {mangled} {{ val: {zero_expr} }}
+    }}
+    fn write(&mut self, val: {val_ty}) {{
+        self.val = val;
+    }}
+    fn assume_init(self) -> {val_ty} {{
+        self.val
+    }}
+}}
+"#)
+}
+
+fn generate_manually_drop_source(mangled: &str, val_ty: &str) -> String {
+    format!(r#"
+struct {mangled} {{
+    val: {val_ty},
+}}
+impl {mangled} {{
+    fn new(val: {val_ty}) -> {mangled} {{
+        {mangled} {{ val: val }}
+    }}
+    fn into_inner(self) -> {val_ty} {{
+        self.val
+    }}
+    fn take(&mut self) -> {val_ty} {{
+        self.val
+    }}
+}}
+"#)
+}
+
+fn generate_nonnull_source(mangled: &str) -> String {
+    format!(r#"
+struct {mangled} {{
+    ptr: usize,
+}}
+impl {mangled} {{
+    fn new(ptr: usize) -> Option<{mangled}> {{
+        if ptr == 0usize {{ Option::<{mangled}>::None }}
+        else {{ Option::Some({mangled} {{ ptr: ptr }}) }}
+    }}
+    fn new_unchecked(ptr: usize) -> {mangled} {{
+        {mangled} {{ ptr: ptr }}
+    }}
+    fn dangling() -> {mangled} {{
+        {mangled} {{ ptr: 8usize }}
+    }}
+    fn as_ptr(&self) -> usize {{
+        self.ptr
     }}
 }}
 "#)
@@ -3944,6 +4042,9 @@ fn normalize_builtin_type(ty: &str) -> &str {
         "FromStr" | "std::str::FromStr" | "core::str::FromStr" => "FromStr",
         "proc_macro::TokenStream" | "TokenStream" => "TokenStream",
         "Pin" | "std::pin::Pin" | "core::pin::Pin" => "Pin",
+        "MaybeUninit" | "std::mem::MaybeUninit" | "core::mem::MaybeUninit" => "MaybeUninit",
+        "ManuallyDrop" | "std::mem::ManuallyDrop" | "core::mem::ManuallyDrop" => "ManuallyDrop",
+        "NonNull" | "std::ptr::NonNull" | "core::ptr::NonNull" => "NonNull",
         "BinaryHeap" | "std::collections::BinaryHeap" | "alloc::collections::BinaryHeap" => "BinaryHeap",
         "LinkedList" | "std::collections::LinkedList" | "alloc::collections::LinkedList" => "LinkedList",
         "OnceLock" | "std::sync::OnceLock" => "OnceLock",
@@ -4835,7 +4936,7 @@ impl MonoCtx {
                 return Ok(mangled);
             }
 
-            if matches!(base, "Pin" | "BinaryHeap" | "LinkedList" | "OnceLock" | "RwLock") && !self.generic_records.contains_key(base) {
+            if matches!(base, "Pin" | "MaybeUninit" | "ManuallyDrop" | "NonNull" | "BinaryHeap" | "LinkedList" | "OnceLock" | "RwLock") && !self.generic_records.contains_key(base) {
                 if concrete_args.len() != 1 {
                     return Err(format!("{base} expects 1 type argument, got {}", concrete_args.len()));
                 }
@@ -4843,6 +4944,12 @@ impl MonoCtx {
                     self.bump_instantiations()?;
                     let src = match base {
                         "Pin" => generate_pin_source(&mangled, &concrete_args[0]),
+                        "MaybeUninit" => {
+                            let z = default_zero_src(&concrete_args[0], &self.concrete_record_fields);
+                            generate_maybe_uninit_source(&mangled, &concrete_args[0], &z)
+                        }
+                        "ManuallyDrop" => generate_manually_drop_source(&mangled, &concrete_args[0]),
+                        "NonNull" => generate_nonnull_source(&mangled),
                         "BinaryHeap" => {
                             let vt = self.ensure_type(&format!("Vec<{}>", concrete_args[0]))?;
                             generate_binary_heap_source(&mangled, &concrete_args[0], &vt)
@@ -6231,7 +6338,16 @@ impl MonoCtx {
                 }
                 return Ok(Expr::Call(ch_fn, vec![]));
             }
-            if (head == "Rc" || head == "Arc" || head == "Cell" || head == "RefCell" || head == "BTreeMap" || head == "BTreeSet" || head == "Pin" || head == "BinaryHeap" || head == "LinkedList" || head == "OnceLock" || head == "RwLock") && !self.generic_records.contains_key(head) {
+            if matches!(head, "std::hint" | "core::hint" | "hint") && member == "unreachable_unchecked" && args.is_empty() {
+                self.ensure_unit();
+                return Ok(Expr::Record("$Unit".into(), vec![("_u".into(), Expr::Integer("0i32".into()))]));
+            }
+            if matches!(head, "std::mem" | "core::mem" | "mem") && member == "forget" && args.len() == 1 {
+                self.ensure_unit();
+                let _ = self.process_expr(args.into_iter().next().unwrap(), None, env)?;
+                return Ok(Expr::Record("$Unit".into(), vec![("_u".into(), Expr::Integer("0i32".into()))]));
+            }
+            if (head == "Rc" || head == "Arc" || head == "Cell" || head == "RefCell" || head == "BTreeMap" || head == "BTreeSet" || head == "Pin" || head == "MaybeUninit" || head == "ManuallyDrop" || head == "NonNull" || head == "BinaryHeap" || head == "LinkedList" || head == "OnceLock" || head == "RwLock") && !self.generic_records.contains_key(head) {
                 let mut pargs = Vec::with_capacity(args.len());
                 for a in args { pargs.push(self.process_expr(a, None, env)?); }
                 if (head == "Rc" || head == "Arc") && member == "clone" && pargs.len() == 1 {
@@ -6259,7 +6375,7 @@ impl MonoCtx {
                         self.infer_expr_type(&pargs[0], env).map(|t| vec![t])
                     } else { None }
                 }).or_else(|| {
-                    if matches!(head, "Pin" | "RwLock") && member == "new" {
+                    if matches!(head, "Pin" | "RwLock" | "MaybeUninit" | "ManuallyDrop") && member == "new" {
                         pargs.first().and_then(|a| self.infer_expr_type(a, env)).map(|t| vec![t])
                     } else { None }
                 }).ok_or_else(|| format!("cannot infer type argument(s) for '{head}::{member}'; add a type annotation or use '{head}::<T>::{member}(...)'"))?;
@@ -9246,6 +9362,7 @@ pub fn monomorphize(program: &mut Program) -> Result<(), String> {
         ("Read", "trait Read { fn read_byte(&mut self) -> Option<u8>; }"),
         ("Write", "trait Write { fn write_str(&mut self, s: &str) -> Result<usize, i32>; fn flush(&mut self) -> Result<i32, i32>; }"),
         ("BufRead", "trait BufRead { fn read_line(&mut self, buf: &mut String) -> usize; }"),
+        ("Seek", "trait Seek { fn seek(&mut self, pos: usize) -> usize; }"),
     ] {
         if !program.traits.iter().any(|t| t.name == tname) {
             if let Ok(mut parsed) = frontend::parse_program(tsrc) {

@@ -368,6 +368,10 @@ impl Parser {
             Expr::Name(n) => self.const_ints.get(n).copied(),
             Expr::Path(h, m) => self.const_ints.get(&format!("{h}::{m}")).copied(),
             Expr::Cast(inner, _) => self.eval_const_usize(inner),
+            Expr::MethodCall(recv, method, args) if args.is_empty() && method == "ilog10" => {
+                let v = self.eval_const_usize(recv)?;
+                if v == 0 { None } else { Some(v.ilog10() as usize) }
+            }
             Expr::Call(cn, args) if args.is_empty() && cn.contains("size_of::<") => {
                 let inner = cn.split_once("size_of::<").and_then(|(_, r)| r.strip_suffix('>')).unwrap_or("");
                 Some(match inner.trim() {
@@ -388,6 +392,11 @@ impl Parser {
                     '*' => x.checked_mul(y),
                     '/' => if y == 0 { None } else { Some(x / y) },
                     '%' => if y == 0 { None } else { Some(x % y) },
+                    '&' => Some(x & y),
+                    '|' => Some(x | y),
+                    '^' => Some(x ^ y),
+                    '<' => Some(x.wrapping_shl(y as u32)),
+                    '>' => Some(x.wrapping_shr(y as u32)),
                     _ => None,
                 }
             }
@@ -1267,6 +1276,11 @@ impl Parser {
             else { self.expect(';')?; }
             return Ok(Some(Stmt::If(Expr::Bool(false), vec![], vec![])));
         }
+        if self.word("trait") || self.word("impl") {
+            while !matches!(self.peek(), Kind::Symbol('{') | Kind::Eof) { self.i += 1; }
+            if self.sym('{') { self.skip_balanced('{', '}')?; }
+            return Ok(Some(Stmt::If(Expr::Bool(false), vec![], vec![])));
+        }
         if self.word("struct") {
             let sname = self.name()?;
             let _ = self.parse_generic_params()?;
@@ -1884,15 +1898,21 @@ impl Parser {
             "repr" => {
                 if attrs.has_repr { return Err(self.err("duplicate repr attribute")); }
                 self.expect('(')?;
-                if !self.word("C") { return Err(self.err("only repr(C) is supported")); }
-                if self.sym(',') {
-                    if !self.word("align") { return Err(self.err("only repr(C) or repr(C, align(N)) is supported")); }
-                    self.expect('(')?;
-                    self.skip_balanced('(', ')')?;
+                if self.word("transparent") {
+                    self.expect(')')?;
+                    attrs.repr = RecordRepr::C;
+                    attrs.has_repr = true;
+                } else {
+                    if !self.word("C") { return Err(self.err("only repr(C) is supported")); }
+                    if self.sym(',') {
+                        if !self.word("align") { return Err(self.err("only repr(C) or repr(C, align(N)) is supported")); }
+                        self.expect('(')?;
+                        self.skip_balanced('(', ')')?;
+                    }
+                    self.expect(')')?;
+                    attrs.repr = RecordRepr::C;
+                    attrs.has_repr = true;
                 }
-                self.expect(')')?;
-                attrs.repr = RecordRepr::C;
-                attrs.has_repr = true;
             }
             "no_mangle" => {
                 if attrs.no_mangle { return Err(self.err("duplicate no_mangle attribute")); }
@@ -2104,6 +2124,12 @@ fn parse_program_tokens(s:&str,tokens:Vec<Token>,config:&CompileConfig)->Result<
     const_ints.insert("u128::MAX_STR_LEN".into(), 39usize);
     const_ints.insert("i64::MAX_STR_LEN".into(), 20usize);
     const_ints.insert("u64::MAX_STR_LEN".into(), 20usize);
+    const_ints.insert("u8::MAX".into(), 255usize);
+    const_ints.insert("i8::MAX".into(), 127usize);
+    const_ints.insert("u16::MAX".into(), 65535usize);
+    const_ints.insert("i16::MAX".into(), 32767usize);
+    const_ints.insert("u32::MAX".into(), 4294967295usize);
+    const_ints.insert("i32::MAX".into(), 2147483647usize);
     let mut p=Parser{source:s.to_owned(),tokens,i:0,gt_half_pos:None,tuples:vec![],pending:vec![],unsafe_depth:0,temp_counter:0,safe_calls:vec![],config:config.clone(),included_files:vec![],impl_lifetimes:vec![],const_ints};
     let mut functions=Vec::new();let mut records=Vec::new();let mut enums=Vec::new();let mut traits=Vec::new();let mut trait_impls=Vec::new();let mut externs=Vec::new();let mut type_aliases=Vec::new();let mut constants=Vec::new();let mut statics=Vec::new();let mut mods=Vec::new();let mut uses=Vec::new();let mut proc_macros=Vec::new();
     while *p.peek()!=Kind::Eof{
@@ -2247,10 +2273,15 @@ fn parse_program_tokens(s:&str,tokens:Vec<Token>,config:&CompileConfig)->Result<
             if repr!=RecordRepr::Rust{return Err(p.err("repr(C) requires a struct declaration"));}
             let is_static=p.word("static");
             if !is_static { let _ = p.word("const"); }
-            let n=p.name()?;p.expect(':')?;let t=p.local_type()?;p.expect('=')?;let e=p.expr(0,0)?;p.expect(';')?;
+            let n=p.name()?;p.expect(':')?;let t=p.local_type()?;p.expect('=')?;let mut e=p.expr(0,0)?;p.expect(';')?;
             if cfg_active {
                 if !is_static {
-                    if let Some(cv) = p.eval_const_usize(&e) { p.const_ints.insert(n.clone(), cv); }
+                    if let Some(cv) = p.eval_const_usize(&e) {
+                        p.const_ints.insert(n.clone(), cv);
+                        if t == "usize" {
+                            e = Expr::Integer(format!("{cv}usize"));
+                        }
+                    }
                 }
                 if is_static{statics.push(n.clone());} constants.push((n,t,e));
             }

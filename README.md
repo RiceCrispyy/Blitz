@@ -2,6 +2,13 @@
 
 Blitz is a zero-dependency Rust compiler and build tool targeting instant zero-linker native compilation on **Linux x86-64 (ELF + DWARF v4)**, **Windows x86-64 (PE64 / COFF)**, **macOS (`x86_64` & `aarch64` Mach-O 64-bit)**, **Linux ARM64 (ELF + built-in ARM64 VM)**, and **WebAssembly / WASI (`wasm32` & `wasm32-wasip1` + built-in Wasm/WASI VM)**, alongside a native `Cargo.toml`/`Blitz.toml` build & sparse-registry layer with built-in SHA-256 caching, parallel crate graphs, project scaffolding, and onefile/onedir packaging.
 
+## Highlights (v2.0.0)
+
+- **CTFE, `core` Primitives & Proc-Macro Groups**:
+  - **Const Evaluation & Attributes**: `eval_const_usize` supports bitwise ops (`<<`, `>>`, `&`, `|`, `^`), `.ilog10()`, `u8::MAX`–`i32::MAX` bounds, casts, `size_of::<T>()`, and folding `const NAME: usize`; added `#[repr(transparent)]` and local `trait`/`impl` items inside functions.
+  - **`core` / `no_std` Primitives & I/O**: `MaybeUninit<T>`, `ManuallyDrop<T>`, `NonNull<T>`, `core::hint::unreachable_unchecked()`, `std::mem::forget()`, `Seek` trait, and `Cursor::seek()`.
+  - **Proc-Macro & Build Scripts**: `Group::new(Delimiter, TokenStream)`, `Span::join()`, and `cargo::rustc-link-lib` / `cargo::rustc-link-search` directive parsing in `build.rs`.
+
 ## Highlights (v1.9.0)
 
 - **Macros, Stdlib & Cargo Workspace Parity**:
